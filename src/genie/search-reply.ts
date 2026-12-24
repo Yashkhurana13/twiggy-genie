@@ -2,6 +2,16 @@ import type { SearchOut } from '@/core/catalogue';
 import type { ReplyLanguage } from './prompt';
 
 type Feedback = Pick<SearchOut, 'reason' | 'relax_filter'>;
+export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
+  const query = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
+  if (!query) return false;
+  const words: string[] = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return replies.some(text => {
+    const spoken = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+    return words.every(word => spoken.has(word))
+      && /\b(?:not|isn['’]t|aren['’]t)\s+(?:available|sold|served)|\bunavailable\b|\bno\b.*\b(?:sold|available)\b|\bnahi\b|नहीं\s*(?:मिल|बिक|है)/iu.test(text);
+  });
+}
 const filterNames = {
   english: { query: 'dish', cuisine: 'cuisine', max_price: 'price', max_total: 'budget', min_spice: 'spice level', max_spice: 'spice level', min_rating: 'rating', max_eta_minutes: 'delivery time', include_closed: 'open restaurants' },
   hinglish: { query: 'dish', cuisine: 'cuisine', max_price: 'price', max_total: 'budget', min_spice: 'teekhapan', max_spice: 'teekhapan', min_rating: 'rating', max_eta_minutes: 'delivery time', include_closed: 'khule restaurants' },
@@ -19,9 +29,9 @@ export function emptySearchReply(feedback: Feedback | null, city: string, langua
     : `${city} mein ${unavailable[1]} milta nahi hai. Koi aur dish try karein.`;
   if (/matching restaurants.*are closed\./i.test(reason)) return language === 'hindi'
     ? `${city} में इस खोज के रेस्टोरेंट अभी बंद हैं। दूसरी डिश या रेस्टोरेंट चुनें।`
-    : `${city} ke matching restaurants abhi band hain. Koi aur dish ya restaurant chunein.`;
+    : `${city} mein yeh dish dene wale restaurants abhi band hain. Koi aur dish ya restaurant chunein.`;
   const filter = relax_filter ? filterNames[language][relax_filter] : filterNames[language].query;
   return language === 'hindi'
-    ? `${city} में इन शर्तों पर डिश नहीं मिली। ${filter} बदलकर देखें; खाने और एलर्जी के नियम बने रहेंगे।`
-    : `${city} mein in filters se dish nahi mili. ${filter} badal kar dekhein; diet aur allergy ke rules wahi rahenge.`;
+    ? `${city} में आपके हिसाब की डिश नहीं मिली। ${filter} बदलकर देखें; आपके खानपान और एलर्जी का ध्यान रखूँगा।`
+    : `${city} mein aapke hisaab ki dish nahi mili. ${filter} badal kar dekhein; aapke khane aur allergy ka dhyaan rakhunga.`;
 }

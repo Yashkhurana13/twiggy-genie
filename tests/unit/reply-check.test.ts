@@ -12,6 +12,15 @@ const facts: KnownFacts = {
 };
 
 describe('reply check', () => {
+  it.each(['Try D2114.', 'Restaurant R123 is open.', '{ "message": "Hello" }', 'Call show_options now.', 'Use add_to_cart.', 'dish_id is ready.', 'max_total is 300.', '```json\n{}\n```', '<|tool_call|>', '<tool_call>', '`const x = 1;`', 'const x = 1;', 'function choose() {}'])('rejects internal syntax: %s', sentence => {
+    expect(checkSentence(sentence, facts).ok).toBe(false);
+  });
+  it.each(['{ “message”: “Hello” }', '{ other: 1, "message": "Hello" }', 'max_total_rupees is 300.'])('also rejects quoted keys and internal argument variants: %s', sentence => {
+    expect(checkSentence(sentence, facts).ok).toBe(false);
+  });
+  it.each(['Pav Bhaji (Special) sounds good.', 'These [mild] options look good.'])('allows ordinary brackets: %s', sentence => {
+    expect(checkSentence(sentence, { ...facts, dishes: [...facts.dishes, { name: 'Pav Bhaji (Special)', price: 200 }] })).toEqual({ ok: true });
+  });
   it.each(['Mysore Masala Dosa costs ₹260.', '₹260, and ready soon.', 'Two would be ₹520.', 'Two cost Rs 520.', 'Twenty cost ₹5,200.', 'Your cart is ₹1,200.', 'The cart total is Rs. 1,200.', 'Your budget is INR 650.', 'Fish Fry sounds good.'])('accepts grounded facts: %s', (sentence) => {
     expect(checkSentence(sentence, facts)).toEqual({ ok: true });
   });

@@ -18,10 +18,9 @@ import { allowedTools, buildPrompt, chooseSkill, detectLanguage } from './prompt
 import { answerQuestion } from './questions';
 import { sanitiseMessage } from './sanitise';
 import { smallTalk } from './small-talk';
+import { isConfirmation, readReplyText, replySentences } from './reply-text';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
-
-
 
 // Injectable by server-side callers only. HTTP bodies cannot choose a model or an origin.
 export type TurnEnvironment = { origin: string; ip?: string; signal?: AbortSignal; model?: LanguageModel };
@@ -36,8 +35,8 @@ export function turnError(error: unknown): string {
       CART_HAS_OTHER_RESTAURANT: 'Tell me whether to replace those items.',
       OVER_MAX_TOTAL: 'Remove an item or tell me a new budget.',
       CART_ITEMS_CONFLICT: 'Remove the named items before continuing.',
-      CONFIRMATION_INVALID: 'Ask for a fresh preview and confirm again.',
-      ACKNOWLEDGEMENT_REQUIRED: 'Check the preview total and tap Confirm again.',
+      CONFIRMATION_INVALID: 'Ask for a new bill and confirm again.',
+      ACKNOWLEDGEMENT_REQUIRED: 'Check the bill total and tap Confirm again.',
     };
     return `${error.message} ${next[error.code] ?? error.nextStep}`.replace(/\s+/g, ' ').trim();
   }
@@ -115,9 +114,10 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
       emit(event);
       if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
     };
-    if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein catalogue mein check nahi ho sakti.' : 'I’ll use veg dishes without dairy or egg. Honey and similar ingredients can’t be checked in this catalogue.');
+    if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein check karne ki jaankari nahi hai.' : 'I’ll use veg dishes without dairy or egg. I don’t have the ingredient details to check honey and similar things.');
     if (await answerQuestion(tools, input)) return;
     if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
+      if (tools.previewFresh && state.pending) tools.confirmationSpoken = true;
       if (!state.pending && state.latestOrder) await tools.call('view_cart', {});
       state.clarifyStreak = 0; return;
     }
@@ -160,9 +160,8 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         await tools.settled();
         // This also runs after browser cancellation; reload must recover a changed cart’s preview.
         if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length && !state.pendingQuestion) await tools.preview().catch(error => { reportError(error); emit({ type: 'error', message: turnError(error) }); });
-        if (!tools.spoken && !env.signal.aborted) {
-          if (tools.previewFresh) tools.confirm(); else tools.say(tools.factualLine());
-        }
+        if (!env.signal.aborted && tools.previewFresh) tools.confirm();
+        else if (!tools.spoken && !env.signal.aborted) tools.say(tools.factualLine());
         trimDishes(state, tools.cart);
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
@@ -208,13 +207,16 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     onError: () => {},
   });
   let buffer = '';
+  let structured = false;
   let blockedQuestion = false;
   const sentence = async (text: string) => {
     if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
     tools.modelOutput = true;
-    if ((/\bconfirm\b|\bshall (?:i|we)\b|पुष्टि|कन्फर्म/u.test(text.toLowerCase()) || (/[?？]$/u.test(text) && /\b(order|checkout|proceed|go ahead|kar du|kar doon)\b|कर दू[ँं]/iu.test(text))) && !tools.state.pending) {
+    text = tools.checked(text, tools.factualLine());
+    if (isConfirmation(text)) {
       if (!tools.cart.items.length) { tools.say(tools.lines.empty); return; }
-      await tools.preview();
+      if (!tools.state.pending) await tools.preview();
+      return;
     }
     if (/[?？]$/u.test(text) && !tools.state.pending) {
       if (tools.lastAlternatives.length) return;
@@ -223,19 +225,25 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     }
     tools.say(text);
   };
+  const prose = async (text: string) => {
+    for (const part of replySentences(text)) await sentence(/[.!?।]$/u.test(part) ? part : `${part}.`);
+  };
+  const flush = async () => {
+    structured = await readReplyText(buffer, prose, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
+    buffer = '';
+  };
   for await (const part of result.fullStream) {
     if (part.type === 'error') throw part.error;
-    if (part.type === 'text-delta' && !tools.ended) {
-      buffer += part.text;
-      let match: RegExpExecArray | null;
-      while ((match = /^([\s\S]*?[.!?।])(?=\s)/u.exec(buffer))) {
-        await sentence(match[1].trim()); buffer = buffer.slice(match[0].length).trimStart();
-      }
-    }
+    if (part.type === 'text-delta' && !tools.ended) buffer += part.text;
+    if (part.type === 'text-end') await flush();
   }
   signal.throwIfAborted();
-  if (/[\p{L}\p{N}]/u.test(buffer) && !tools.ended) await sentence(/[.!?।]$/u.test(buffer.trim()) ? buffer.trim() : `${buffer.trim()}.`);
+  if (buffer && !tools.ended) await flush();
   if (tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !tools.state.pending) await showSearchOptions(tools, []);
+  if (structured && !tools.ended && !tools.cartChanged && !tools.state.pending) {
+    if (tools.turnDishes.length) await showSearchOptions(tools, tools.turnDishes);
+    else await basicMode(tools, '');
+  }
   if (blockedQuestion && !tools.ended && !tools.state.pending) await basicMode(tools, '');
   const [usage, steps] = await Promise.all([result.usage, result.steps]);
   if (usage.inputTokens === undefined && usage.outputTokens === undefined) return;

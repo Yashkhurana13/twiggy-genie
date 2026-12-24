@@ -193,7 +193,8 @@ describe('skills and prompts', () => {
     expect(SKILLS.voice).toMatch(/vary[^\n]*openings/i);
     expect(SKILLS.voice).toMatch(/internal steps/i);
     expect(SKILLS.voice).toMatch(/before confirmation[^\n]*never[^\n]*place[^\n]*placed/i);
-    expect(SKILLS.voice).toContain('Confirm karein?');
+    expect(SKILLS.voice).toContain('Code adds the confirmation question in the reply language; leave that question to code.');
+    expect(SKILLS.voice.split('\n## Examples\n')[0]).not.toContain('Confirm karein?');
     const examples = SKILLS.voice.split('\n## Examples\n')[1];
     expect(examples).toBeDefined();
     const replies = examples.split('\n').filter((line) => line.startsWith('Genie:')).map((line) => line.match(/"([^"]+)"/)![1]);

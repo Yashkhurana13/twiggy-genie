@@ -12,9 +12,9 @@ export type ConfirmationContext = {
   renew: () => Promise<void>; emit: (event: GenieEvent) => void;
 };
 const lines = {
-  english: { rejected: 'Preview cancelled. Tell me what you’d like to change.', again: 'This preview changed or expired. Please check the fresh preview and confirm again.', tap: 'Please tap the Confirm button for this second confirmation.', missing: 'There’s no waiting preview. Choose a dish to get one.', existing: 'You already have this order. You can track it below.' },
-  hinglish: { rejected: 'Preview hata diya. Kya badalna hai?', again: 'Preview badal gaya ya expire ho gaya. Naya preview dekhkar phir confirm karein.', tap: 'Is doosre confirmation ke liye Confirm button tap karein.', missing: 'Abhi preview nahi hai. Pehle dish chunein.', existing: 'Yeh order pehle hi ho chuka hai. Neeche track kar sakte hain.' },
-  hindi: { rejected: 'प्रीव्यू हटा दिया। बताइए क्या बदलना है।', again: 'प्रीव्यू बदल गया या समय खत्म हो गया। नया प्रीव्यू देखकर फिर पुष्टि करें।', tap: 'दूसरी पुष्टि के लिए Confirm बटन दबाएँ।', missing: 'अभी कोई प्रीव्यू नहीं है। पहले डिश चुनें।', existing: 'यह ऑर्डर पहले ही हो चुका है। नीचे स्थिति देख सकते हैं।' },
+  english: { rejected: "No problem, I haven't ordered anything. Want something else?", again: 'The bill changed or needs refreshing. Please check the new bill and confirm again.', tap: 'Please tap the Confirm button for this second confirmation.', missing: 'There’s no bill to confirm yet. Choose a dish first.', existing: 'You already have this order. You can track it below.' },
+  hinglish: { rejected: 'Theek hai, order nahi kiya. Kuch aur dikhaun?', again: 'Bill badal gaya ya purana ho gaya. Naya bill dekhkar phir confirm karein.', tap: 'Is doosre confirmation ke liye Confirm button tap karein.', missing: 'Abhi bill tayyar nahi hai. Pehle dish chunein.', existing: 'Yeh order pehle hi ho chuka hai. Neeche track kar sakte hain.' },
+  hindi: { rejected: 'ठीक है, ऑर्डर नहीं किया। कुछ और दिखाऊँ?', again: 'बिल बदल गया या पुराना हो गया। नया बिल देखकर फिर पुष्टि करें।', tap: 'दूसरी पुष्टि के लिए Confirm बटन दबाएँ।', missing: 'अभी बिल तैयार नहीं है। पहले डिश चुनें।', existing: 'यह ऑर्डर पहले ही हो चुका है। नीचे स्थिति देख सकते हैं।' },
 };
 
 export async function confirmationGate(ctx: ConfirmationContext, input: Turn): Promise<boolean> {

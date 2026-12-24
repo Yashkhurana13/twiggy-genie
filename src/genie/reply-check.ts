@@ -103,6 +103,9 @@ function placeAction(text: string): boolean {
 
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
   sentence = sentence.normalize('NFKC');
+  if (/\b[DR]\d+\b|`|<\||<\/?tool_call\b|\{[^{}]*["'“‘][^"'”’]+["'”’]\s*:|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|=>|\b[a-z][a-z\d]*_[a-z\d_]+\b/iu.test(sentence)) {
+    return { ok: false, reason: 'Internal tool syntax.' };
+  }
   const tokens = words(sentence);
   if (tokens.some((_, i) => copiedPhrases.has(tokens.slice(i, i + 8).join(' ')))) {
     return { ok: false, reason: 'Text copied from a skill.' };

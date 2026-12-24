@@ -13,13 +13,14 @@ import { basicParse } from './basic-parse';
 import { cancellationQuestion, replacementQuestion, type PendingQuestion } from './questions';
 import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
+import { isConfirmation, replySentences } from './reply-text';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
 const copy = {
-  english: { picks: 'Here are safe options. Choose one.', question: 'What would you like to eat?', fallback: 'Tell me a dish, cuisine or budget to find food.', confirm: 'Ready to confirm?', empty: 'Your cart is empty. Choose a dish first.', reason: 'Matches your saved food rules.' },
-  hinglish: { picks: 'Yeh options aapke rules se match karte hain. Ek chunein.', question: 'Kya khana chahiye?', fallback: 'Dish, cuisine ya budget batayein.', confirm: 'Confirm karein?', empty: 'Cart khali hai. Pehle dish chunein.', reason: 'Aapke food rules se match karta hai.' },
-  hindi: { picks: 'ये विकल्प आपके नियमों के अनुसार हैं। एक चुनें।', question: 'क्या खाना चाहेंगे?', fallback: 'डिश, पकवान या बजट बताइए।', confirm: 'पुष्टि करें?', empty: 'कार्ट खाली है। पहले डिश चुनें।', reason: 'आपके खाने के नियमों के अनुसार।' },
+  english: { picks: 'These fit what you can eat. Which one would you like?', question: 'What would you like to eat?', fallback: 'Tell me a dish, cuisine or budget to find food.', confirm: 'Ready to confirm?', empty: 'Your cart is empty. Choose a dish first.', reason: 'Fits what you can eat, with your allergies checked.' },
+  hinglish: { picks: 'Yeh aapke khane ke hisaab se hain. Kaunsa lein?', question: 'Kya khana chahiye?', fallback: 'Dish, cuisine ya budget batayein.', confirm: 'Confirm karein?', empty: 'Cart khali hai. Pehle dish chunein.', reason: 'Aapke khane aur allergy ka dhyaan rakha hai.' },
+  hindi: { picks: 'ये आपके खानपान के हिसाब से हैं। कौन सा लेंगे?', question: 'क्या खाना चाहेंगे?', fallback: 'डिश, पकवान या बजट बताइए।', confirm: 'पुष्टि करें?', empty: 'कार्ट खाली है। पहले डिश चुनें।', reason: 'आपके खानपान और एलर्जी का ध्यान रखा है।' },
 };
 const writes = new Set(['add_to_cart', 'update_cart_item']);
 const ruleTools = new Set(['search_restaurants', ...writes, 'preview_order']);
@@ -35,6 +36,7 @@ export class TurnTools {
   cartChanged = false;
   mutationAttempted = false;
   previewFresh = false;
+  confirmationSpoken = false;
   ended = false;
   output = false;
   spoken = false;
@@ -43,6 +45,7 @@ export class TurnTools {
   searchFailures = 0;
   lastSearch: SavedDish[] = [];
   lastAlternatives: SavedDish[] = [];
+  replies: string[] = [];
   nothingFound: boolean;
   additionalFacts: Omit<SavedDish, 'eta_minutes'>[] = [];
   private approvedReplacement: string | null = null;
@@ -50,6 +53,7 @@ export class TurnTools {
   private searches = new Set<string>();
   private basicSearches = new Set<string>();
   private basicSearchFailures = 0;
+  private turnDishIds = new Set<string>();
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
@@ -60,6 +64,7 @@ export class TurnTools {
   }
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
+  get turnDishes() { return this.state.dishes.filter(row => this.turnDishIds.has(row.dish.id)); }
 
   facts(): KnownFacts {
     return {
@@ -80,21 +85,29 @@ export class TurnTools {
     console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
     return fallback;
   }
+  private displayCopy(text: string, fallback: string): string {
+    const filtered = this.previewFresh ? replySentences(text).filter(line => !isConfirmation(line)).join(' ') : text;
+    return this.checked(filtered || fallback, fallback);
+  }
   say(text: string): void {
     const safe = this.checked(text, this.factualLine());
     this.settings.emit({ type: 'text', text: safe }); this.output = true; this.spoken = true;
     addMessage(this.state, { role: 'assistant', text: safe });
+    this.replies.push(safe);
   }
   confirm(): void {
+    if (this.confirmationSpoken) return;
+    this.confirmationSpoken = true;
     const variants = {
-      english: ['Ready to confirm?', 'Check the preview, then confirm.', 'Shall we confirm this?'],
-      hinglish: ['Confirm karein?', 'Preview theek lage toh confirm karein.', 'Yeh total dekhkar confirm karein.'],
-      hindi: ['पुष्टि करें?', 'प्रीव्यू देखकर पुष्टि करें।', 'यह कुल रकम देखकर पुष्टि करें।'],
+      english: ['Ready to confirm?', 'Check the bill, then confirm.', 'Shall we confirm this?'],
+      hinglish: ['Confirm karein?', 'Bill theek lage toh confirm karein.', 'Yeh total dekhkar confirm karein.'],
+      hindi: ['पुष्टि करें?', 'बिल देखकर पुष्टि करें।', 'यह कुल रकम देखकर पुष्टि करें।'],
     };
     const previous = this.state.messages.filter(message => message.role === 'assistant').at(-1)?.text;
     this.say(variants[this.state.language].find(line => line !== previous)!);
   }
   private remember(rows: SavedDish[]): void {
+    for (const row of rows) this.turnDishIds.add(row.dish.id);
     const saved = new Map(this.state.dishes.map(row => [row.dish.id, row]));
     for (const row of rows) { saved.delete(row.dish.id); saved.set(row.dish.id, row); }
     this.state.dishes = [...saved.values()];
@@ -112,7 +125,7 @@ export class TurnTools {
       if (violations.length) throw new AppError(violations[0].code, `${dish.name}: ${violations[0].message}`, 'Remove this item or choose another dish.');
     }
     const max = this.state.rules.maxTotal;
-    if (max !== null && this.cart.total > max) throw new AppError('OVER_MAX_TOTAL', 'Your cart exceeds the saved budget.', 'Remove an item or tell me a new budget.');
+    if (max !== null && this.cart.total > max) throw new AppError('OVER_MAX_TOTAL', 'The total is more than your budget.', 'Remove an item or tell me a new budget.');
   }
   private async persistDiets(args: Record<string, unknown>): Promise<void> {
     if (!this.cart.items.length) return;
@@ -130,7 +143,7 @@ export class TurnTools {
       const diet = this.state.rules.diets.includes('veg') || this.settings.profile.diet === 'veg' ? 'veg ' : '';
       return `Looking for ${spice}${diet}dishes${args.max_total !== undefined ? ` under ₹${args.max_total}` : ''}`;
     }
-    return ({ get_menu: 'Reading the menu', add_to_cart: 'Adding your choice', update_cart_item: 'Updating your cart', view_cart: 'Checking your cart', preview_order: 'Checking your order preview', place_order: 'Confirming your order', track_order: 'Checking your order status', cancel_order: 'Cancelling your order' } as Record<string, string>)[name] ?? 'Checking that for you';
+    return ({ get_menu: 'Reading the menu', add_to_cart: 'Adding your choice', update_cart_item: 'Updating your cart', view_cart: 'Checking your cart', preview_order: 'Checking your bill', place_order: 'Confirming your order', track_order: 'Checking your order status', cancel_order: 'Cancelling your order' } as Record<string, string>)[name] ?? 'Checking that for you';
   }
 
   call(name: string, args: Record<string, unknown>, source: 'model' | 'basic' = 'model'): Promise<unknown> {
@@ -166,10 +179,10 @@ export class TurnTools {
         if (typeof args.max_price === 'number' && !userSaidNumber(this.state, args.max_price)) delete args.max_price;
       }
     }
-    if (name === 'search_restaurants' && (source === 'basic' ? this.basicSearchFailures : this.searchFailures) >= 2) throw new AppError('INVALID_INPUT', 'We have already tried those searches.', 'Choose an option or change your filters.');
+    if (name === 'search_restaurants' && (source === 'basic' ? this.basicSearchFailures : this.searchFailures) >= 2) throw new AppError('INVALID_INPUT', 'We have already looked for those dishes.', 'Choose one of these or tell me what you’d like to change.');
     if (name === 'add_to_cart') {
       const known = this.state.dishes.find(row => row.dish.id === args.dish_id);
-      if (!known || !this.safe(known)) throw new AppError('DIET_BLOCKED', 'That choice is not in your safe results.', 'Choose one of the shown dishes.');
+      if (!known || !this.safe(known)) throw new AppError('DIET_BLOCKED', 'That dish isn’t one of the choices I can offer you.', 'Choose one of the shown dishes.');
       const different = this.cart.restaurant && this.cart.restaurant.id !== known.restaurant.id;
       if (different && this.approvedReplacement !== known.dish.id) return this.decision(replacementQuestion(known, Number(args.quantity ?? 1), this.cart, this.state.language));
       args.replace_cart = Boolean(different && this.approvedReplacement === known.dish.id);
@@ -235,7 +248,7 @@ export class TurnTools {
           this.settings.emit({ type: 'preview', preview, stage: 'first' });
         }
         result = compactCart(cart); detail = { items: cart.items.length, total: cart.total };
-        label = name === 'preview_order' ? 'Your preview is ready' : name === 'view_cart' ? 'Checked your cart' : 'Updated your cart';
+        label = name === 'preview_order' ? 'Your bill is ready' : name === 'view_cart' ? 'Checked your cart' : 'Updated your cart';
       } else {
         const order = OrderOut.parse(raw); this.state.latestOrder = order;
         result = order;
@@ -285,25 +298,36 @@ export class TurnTools {
     const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const rows = picks.map(pick => {
       const row = this.state.dishes.find(row => row.dish.id === pick.dish_id);
-      if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish was not returned in your safe results.', 'Choose from the shown dishes.');
-      return { ...row, reason: this.checked(pick.reason, this.lines.reason) };
+      if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish isn’t one of the choices I can offer you.', 'Choose from the shown dishes.');
+      return { ...row, reason: this.displayCopy(pick.reason, this.lines.reason) };
     });
     this.state.options = rows;
     trimDishes(this.state, this.cart);
-    this.say(this.checked(parsed.message, this.lines.picks));
+    this.say(this.displayCopy(parsed.message, this.lines.picks));
     this.settings.emit({ type: 'options', options: rows }); this.output = true; this.spoken = true; this.ended = true;
     return { shown: rows.length };
   }
   askUser(input: z.infer<typeof askSchema>): unknown {
-    if (this.lastAlternatives.length) throw new AppError('INVALID_INPUT', 'There are safe alternatives to show.', 'Show the alternative dishes instead of asking another question.');
+    if (this.lastAlternatives.length) throw new AppError('INVALID_INPUT', 'I found some other dishes you can eat.', 'Take a look at those dishes first.');
     if (this.state.clarifyStreak > 0 || this.asked) throw new AppError('INVALID_INPUT', 'I have enough to try a search.', 'Choose from the food options.');
     const parsed = askSchema.parse(input);
+    if (this.previewFresh && isConfirmation(parsed.question)) { this.confirm(); this.ended = true; return { asked: false }; }
     const question = this.checked(parsed.question, this.lines.question);
     const choices = parsed.choices.map(choice => this.checked(choice, this.lines.reason));
     this.settings.emit({ type: 'question', question, choices });
     addMessage(this.state, { role: 'assistant', text: question });
     this.output = true; this.spoken = true; this.ended = true; this.asked = true;
     return { asked: true };
+  }
+  async recoverDisplay(name: string, input: unknown, signal: AbortSignal): Promise<void> {
+    if (this.ended || !['show_options', 'ask_user'].includes(name)) return;
+    const parsed = name === 'show_options' ? showSchema.safeParse(input) : askSchema.safeParse(input);
+    if (!parsed.success) return;
+    // Reuse the same lane, schemas, dish checks and question limit as actual tools.
+    await this.modelAction(signal, async () => {
+      if (name === 'show_options') return this.showOptions(showSchema.parse(parsed.data));
+      return this.askUser(askSchema.parse(parsed.data));
+    }).catch(error => { if (signal.aborted || !(error instanceof AppError)) throw error; });
   }
   modelTools(names: string[], signal: AbortSignal): ToolSet {
     const output: ToolSet = {};

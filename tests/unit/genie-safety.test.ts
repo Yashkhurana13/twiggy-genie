@@ -88,6 +88,16 @@ describe('code-only confirmation gate', () => {
     expect(s.call).toHaveBeenCalledWith('place_order', { confirmation_id: preview.confirmation_id, acknowledge_total: preview.total });
     expect(s.state.rules).toEqual({ diets: [], allergens: [], maxTotal: null });
   });
+  it.each([
+    { language: 'english', text: "No problem, I haven't ordered anything. Want something else?" },
+    { language: 'hinglish', text: 'Theek hai, order nahi kiya. Kuch aur dikhaun?' },
+    { language: 'hindi', text: 'ठीक है, ऑर्डर नहीं किया। कुछ और दिखाऊँ?' },
+  ] as const)('declines the bill naturally in $language without ordering', async ({ language, text }) => {
+    const s = setup();
+    await confirmationGate({ ...s.ctx, language }, { text: 'nahi rehne do', via: 'typed' });
+    expect(s.events).toContainEqual({ type: 'text', text });
+    expect(s.state.pending).toBeNull(); expect(s.call).not.toHaveBeenCalled();
+  });
   it('renews an expired preview once and asks again without placing', async () => {
     const s = setup();
     s.state.pending!.preview.expires_at = '2000-01-01T00:00:00.000Z';
