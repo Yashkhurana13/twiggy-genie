@@ -34,6 +34,7 @@ describe('MCP over HTTP', () => {
     const menu = await tool(client, 'get_menu', { restaurant_id: entry.restaurant.id }, catalogue.MenuOut);
     expect(menu.restaurant.id).toBe(entry.restaurant.id);
     const dish = entry.dishes[0];
+    expect(menu.dishes.find(item => item.id === dish.id)).toEqual(dish);
     const cart = await tool(client, 'add_to_cart', { dish_id: dish.id, quantity: 1 }, CartOut);
     expect(cart.items[0].dish.id).toBe(dish.id);
     const updated = await tool(client, 'update_cart_item', { dish_id: dish.id, quantity: 2 }, CartOut);

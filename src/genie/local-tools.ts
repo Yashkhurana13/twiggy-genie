@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { dynamicTool, jsonSchema, type ToolSet } from 'ai';
 import { z } from 'zod';
-import { MenuOut, SearchOut } from '@/core/catalogue';
+import { MenuOut } from '@/core/catalogue';
 import { AppError } from '@/core/errors';
-import { checkDish } from '@/core/guardrails';
+import { checkDish, mergeRules } from '@/core/guardrails';
 import { CartOut, OrderOut, PreviewOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
-import { addMessage, mergeToolRules, type Conversation, type SavedDish } from './conversation';
+import { addMessage, mergeToolRules, trimDishes, userSaidNumber, type Conversation, type SavedDish } from './conversation';
 import type { GenieEvent } from './events';
 import { modelSchema, type McpConnection } from './mcp-client';
+import { basicParse } from './basic-parse';
+import { cancellationQuestion, replacementQuestion, type PendingQuestion } from './questions';
 import { checkSentence, type KnownFacts } from './reply-check';
+import { searchWithAlternatives } from './search';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -34,15 +37,27 @@ export class TurnTools {
   previewFresh = false;
   ended = false;
   output = false;
+  spoken = false;
   modelOutput = false;
   asked = false;
   searchFailures = 0;
   lastSearch: SavedDish[] = [];
+  lastAlternatives: SavedDish[] = [];
+  nothingFound: boolean;
   additionalFacts: Omit<SavedDish, 'eta_minutes'>[] = [];
+  private approvedReplacement: string | null = null;
+  private approvedCancellation: string | null = null;
   private searches = new Set<string>();
+  private basicSearches = new Set<string>();
+  private basicSearchFailures = 0;
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
-  constructor(readonly settings: Settings) { this.cart = settings.cart; }
+  constructor(readonly settings: Settings) {
+    this.cart = settings.cart;
+    trimDishes(settings.state, this.cart);
+    this.nothingFound = settings.state.nothingFound;
+    settings.state.nothingFound = false;
+  }
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
 
@@ -50,7 +65,7 @@ export class TurnTools {
     return {
       dishes: [...this.state.dishes, ...this.additionalFacts].map(({ dish }) => dish), restaurants: [...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant),
       cart: this.cart, latestOrder: this.state.latestOrder,
-      etas: [...this.state.dishes.map(d => d.eta_minutes).filter(n => n >= 0), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
+      etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
       userWords: this.state.messages.filter(m => m.role === 'user').map(m => m.text),
     };
   }
@@ -62,21 +77,32 @@ export class TurnTools {
   checked(text: string, fallback: string): string {
     const check = checkSentence(text, this.facts());
     if (check.ok) return text;
-    console.warn({ reason: check.reason });
+    console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
     return fallback;
   }
   say(text: string): void {
     const safe = this.checked(text, this.factualLine());
-    this.settings.emit({ type: 'text', text: safe }); this.output = true;
+    this.settings.emit({ type: 'text', text: safe }); this.output = true; this.spoken = true;
     addMessage(this.state, { role: 'assistant', text: safe });
+  }
+  confirm(): void {
+    const variants = {
+      english: ['Ready to confirm?', 'Check the preview, then confirm.', 'Shall we confirm this?'],
+      hinglish: ['Confirm karein?', 'Preview theek lage toh confirm karein.', 'Yeh total dekhkar confirm karein.'],
+      hindi: ['पुष्टि करें?', 'प्रीव्यू देखकर पुष्टि करें।', 'यह कुल रकम देखकर पुष्टि करें।'],
+    };
+    const previous = this.state.messages.filter(message => message.role === 'assistant').at(-1)?.text;
+    this.say(variants[this.state.language].find(line => line !== previous)!);
   }
   private remember(rows: SavedDish[]): void {
     const saved = new Map(this.state.dishes.map(row => [row.dish.id, row]));
-    for (const row of rows) saved.set(row.dish.id, row);
+    for (const row of rows) { saved.delete(row.dish.id); saved.set(row.dish.id, row); }
     this.state.dishes = [...saved.values()];
+    trimDishes(this.state, this.cart);
   }
-  private safe(row: SavedDish): boolean {
-    return checkDish(this.settings.profile, this.state.rules, row.dish, row.restaurant).length === 0
+  private safe(row: SavedDish, diet?: string): boolean {
+    const rules = diet ? mergeRules(this.state.rules, { diet }) : this.state.rules;
+    return checkDish(this.settings.profile, rules, row.dish, row.restaurant).length === 0
       && (this.state.rules.maxTotal === null || row.dish.price <= this.state.rules.maxTotal);
   }
   private checkCart(): void {
@@ -107,8 +133,8 @@ export class TurnTools {
     return ({ get_menu: 'Reading the menu', add_to_cart: 'Adding your choice', update_cart_item: 'Updating your cart', view_cart: 'Checking your cart', preview_order: 'Checking your order preview', place_order: 'Confirming your order', track_order: 'Checking your order status', cancel_order: 'Cancelling your order' } as Record<string, string>)[name] ?? 'Checking that for you';
   }
 
-  call(name: string, args: Record<string, unknown>): Promise<unknown> {
-    const work = this.lane.then(() => this.execute(name, args));
+  call(name: string, args: Record<string, unknown>, source: 'model' | 'basic' = 'model'): Promise<unknown> {
+    const work = this.lane.then(() => this.execute(name, args, source));
     this.lane = work.catch(() => {});
     return work;
   }
@@ -124,55 +150,77 @@ export class TurnTools {
     return work;
   }
 
-  private async execute(name: string, original: Record<string, unknown>): Promise<unknown> {
+  private async execute(name: string, original: Record<string, unknown>, source: 'model' | 'basic'): Promise<unknown> {
     await this.settings.guard();
     const args = { ...original };
-    if (ruleTools.has(name)) Object.assign(args, mergeToolRules(this.state, {
-      diet: typeof args.diet === 'string' ? args.diet : undefined,
-      exclude_allergens: Array.isArray(args.exclude_allergens) ? z.array(z.string()).parse(args.exclude_allergens) : undefined,
-      max_total: typeof args.max_total === 'number' ? args.max_total : undefined,
-    }));
-    if (name === 'search_restaurants' && this.searchFailures >= 2) throw new AppError('INVALID_INPUT', 'We have already tried those searches.', 'Choose an option or change your filters.');
+    if (ruleTools.has(name)) {
+      const rules = mergeToolRules(this.state, {
+        diet: typeof args.diet === 'string' ? args.diet : undefined,
+        exclude_allergens: Array.isArray(args.exclude_allergens) ? z.array(z.string()).parse(args.exclude_allergens) : undefined,
+        max_total: typeof args.max_total === 'number' ? args.max_total : undefined,
+      });
+      delete args.diet; delete args.max_total;
+      Object.assign(args, rules);
+      if (name === 'search_restaurants') {
+        if (!rules.diet && typeof original.diet === 'string') args.diet = original.diet;
+        if (typeof args.max_price === 'number' && !userSaidNumber(this.state, args.max_price)) delete args.max_price;
+      }
+    }
+    if (name === 'search_restaurants' && (source === 'basic' ? this.basicSearchFailures : this.searchFailures) >= 2) throw new AppError('INVALID_INPUT', 'We have already tried those searches.', 'Choose an option or change your filters.');
     if (name === 'add_to_cart') {
       const known = this.state.dishes.find(row => row.dish.id === args.dish_id);
       if (!known || !this.safe(known)) throw new AppError('DIET_BLOCKED', 'That choice is not in your safe results.', 'Choose one of the shown dishes.');
-      if (args.replace_cart && !/\b(replace|swap|instead|discard|start over)\b/i.test(this.settings.text)) {
-        throw new AppError('INVALID_INPUT', 'Your cart has not been replaced.', 'Say whether to replace the existing items.');
-      }
+      const different = this.cart.restaurant && this.cart.restaurant.id !== known.restaurant.id;
+      if (different && this.approvedReplacement !== known.dish.id) return this.decision(replacementQuestion(known, Number(args.quantity ?? 1), this.cart, this.state.language));
+      args.replace_cart = Boolean(different && this.approvedReplacement === known.dish.id);
     }
     if (name === 'preview_order') this.checkCart();
-    if (name === 'cancel_order' && !/\b(cancel|nahi chahiye|mat bhejo)\b|रद्द/u.test(this.settings.text.toLowerCase())) {
-      throw new AppError('INVALID_INPUT', 'Cancellation needs your request.', 'Tell me if you want to cancel your order.');
+    if (name === 'cancel_order' && this.approvedCancellation !== args.order_id && basicParse(this.settings.text).intent !== 'cancel') {
+      const order = OrderOut.parse(await this.settings.mcp.call('track_order', { order_id: args.order_id }));
+      this.state.latestOrder = order; this.settings.emit({ type: 'order', order });
+      return this.decision(cancellationQuestion(order.id, this.state.language));
     }
     const id = randomUUID();
     this.settings.emit({ type: 'tool_start', id, label: this.startLabel(name, args) });
     try {
       const rules = mergeToolRules(this.state, {});
       const increasing = name === 'update_cart_item' && Number(args.quantity) >= (this.cart.items.find(item => item.dish.id === args.dish_id)?.quantity ?? 0);
-      if (name === 'add_to_cart' || name === 'preview_order' || increasing) await this.persistDiets(rules);
+      if ((name === 'add_to_cart' && !args.replace_cart) || name === 'preview_order' || increasing) await this.persistDiets(rules);
       if (writes.has(name)) this.mutationAttempted = true;
-      const raw = await this.settings.mcp.call(name, args);
+      const found = name === 'search_restaurants' ? await searchWithAlternatives(
+        filters => this.settings.mcp.call(name, filters), args, row => this.safe(row, typeof original.diet === 'string' ? original.diet : undefined),
+      ) : undefined;
+      const raw = found ? found.result : await this.settings.mcp.call(name, args);
       let result: unknown;
       let detail: Record<string, unknown> = {};
       let label = 'Checked';
       if (name === 'search_restaurants' || name === 'get_menu') {
         let rows: SavedDish[];
-        if (name === 'search_restaurants') {
-          const search = SearchOut.parse(raw);
-          rows = search.restaurants.flatMap(({ restaurant, dishes }) => dishes.map(dish => ({ dish, restaurant, eta_minutes: dish.eta_minutes })));
+        if (found) {
+          const search = found.result;
+          this.state.searchFeedback = { reason: search.reason, relax_filter: search.relax_filter };
+          rows = found.dishes;
+          this.lastAlternatives = found.alternatives;
+          this.remember(this.lastAlternatives);
         } else {
           const menu = MenuOut.parse(raw);
-          rows = menu.dishes.map(dish => ({ dish, restaurant: menu.restaurant, eta_minutes: this.state.dishes.find(row => row.dish.id === dish.id)?.eta_minutes ?? -1 }));
+          rows = menu.dishes.map(dish => ({ dish, restaurant: menu.restaurant, eta_minutes: dish.eta_minutes }));
         }
-        rows = rows.filter(row => this.safe(row)); this.remember(rows);
+        rows = rows.filter(row => this.safe(row));
+        this.remember([...rows.slice(12), ...rows.slice(0, 12)]);
         if (name === 'search_restaurants') {
           this.lastSearch = rows;
+          if (!rows.length) { this.nothingFound = true; this.state.nothingFound = true; }
           const signature = JSON.stringify(rows.map(row => row.dish.id).sort());
-          if (!rows.length || this.searches.has(signature)) this.searchFailures++;
-          this.searches.add(signature);
+          const searches = source === 'basic' ? this.basicSearches : this.searches;
+          if (!rows.length || searches.has(signature)) {
+            if (source === 'basic') this.basicSearchFailures++; else this.searchFailures++;
+          }
+          searches.add(signature);
         }
-        result = { dishes: rows.slice(0, 12).map(compactDish) };
+        result = { dishes: rows.slice(0, 12).map(compactDish), ...(name === 'search_restaurants' ? { ...this.state.searchFeedback, alternatives: this.lastAlternatives.map(compactDish) } : {}) };
         detail = { count: rows.length }; label = name === 'get_menu' ? `Found ${rows.length} dishes` : `Found ${new Set(rows.map(row => row.restaurant.id)).size} places`;
+        if (found?.alternatives.length) label = `Found ${found.alternatives.length} alternatives`;
       } else if (['view_cart', ...writes, 'preview_order'].includes(name)) {
         let cart = CartOut.parse(raw); this.cart = cart;
         if (writes.has(name)) {
@@ -198,11 +246,36 @@ export class TurnTools {
       addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}` });
       return result;
     } catch (error) {
+      if (name === 'add_to_cart' && error instanceof AppError && error.code === 'CART_HAS_OTHER_RESTAURANT') {
+        this.cart = CartOut.parse(await this.settings.mcp.call('view_cart', {}));
+        const known = this.state.dishes.find(row => row.dish.id === args.dish_id)!;
+        const result = this.decision(replacementQuestion(known, Number(args.quantity ?? 1), this.cart, this.state.language));
+        this.settings.emit({ type: 'tool_end', id, label: 'Waiting for your choice', ok: true, detail: { question_pending: true } });
+        return result;
+      }
       this.settings.emit({ type: 'tool_end', id, label: 'Couldn’t finish that. Please try another choice.', ok: false, detail: { code: error instanceof AppError ? error.code : 'UNAVAILABLE' } });
       throw error;
     }
   }
 
+  decision(question: PendingQuestion): { question_pending: true } {
+    this.state.pendingQuestion = question; this.state.pending = null;
+    if (question.kind === 'replace-cart') this.remember([question.dish]);
+    this.settings.emit({ type: 'question', question: question.question, choices: question.choices });
+    addMessage(this.state, { role: 'assistant', text: question.question });
+    this.output = true; this.spoken = true; this.ended = true;
+    return { question_pending: true };
+  }
+  async replaceCart(dishId: string, quantity: number): Promise<void> {
+    this.approvedReplacement = dishId;
+    try { await this.call('add_to_cart', { dish_id: dishId, quantity }); }
+    finally { this.approvedReplacement = null; }
+  }
+  async cancelConfirmed(orderId: string): Promise<void> {
+    this.approvedCancellation = orderId;
+    try { await this.call('cancel_order', { order_id: orderId }); }
+    finally { this.approvedCancellation = null; }
+  }
   async preview(): Promise<void> {
     if (!this.cart.items.length) { this.say(this.lines.empty); return; }
     await this.call('preview_order', {});
@@ -215,25 +288,21 @@ export class TurnTools {
       if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish was not returned in your safe results.', 'Choose from the shown dishes.');
       return { ...row, reason: this.checked(pick.reason, this.lines.reason) };
     });
-    // Menus omit delivery estimates. Resolve them from search rather than inventing an ETA.
-    for (const row of rows) if (row.eta_minutes < 0) {
-      await this.call('search_restaurants', { query: `${row.dish.name} ${row.restaurant.name}` });
-      row.eta_minutes = this.state.dishes.find(saved => saved.dish.id === row.dish.id)?.eta_minutes ?? -1;
-      if (row.eta_minutes < 0) throw new AppError('NOT_FOUND', 'This option is unavailable right now.', 'Try another dish.');
-    }
     this.state.options = rows;
+    trimDishes(this.state, this.cart);
     this.say(this.checked(parsed.message, this.lines.picks));
-    this.settings.emit({ type: 'options', options: rows }); this.output = true; this.ended = true;
+    this.settings.emit({ type: 'options', options: rows }); this.output = true; this.spoken = true; this.ended = true;
     return { shown: rows.length };
   }
   askUser(input: z.infer<typeof askSchema>): unknown {
+    if (this.lastAlternatives.length) throw new AppError('INVALID_INPUT', 'There are safe alternatives to show.', 'Show the alternative dishes instead of asking another question.');
     if (this.state.clarifyStreak > 0 || this.asked) throw new AppError('INVALID_INPUT', 'I have enough to try a search.', 'Choose from the food options.');
     const parsed = askSchema.parse(input);
     const question = this.checked(parsed.question, this.lines.question);
     const choices = parsed.choices.map(choice => this.checked(choice, this.lines.reason));
     this.settings.emit({ type: 'question', question, choices });
     addMessage(this.state, { role: 'assistant', text: question });
-    this.output = true; this.ended = true; this.asked = true;
+    this.output = true; this.spoken = true; this.ended = true; this.asked = true;
     return { asked: true };
   }
   modelTools(names: string[], signal: AbortSignal): ToolSet {
@@ -245,7 +314,7 @@ export class TurnTools {
         const args = z.record(z.string(), z.unknown()).parse(value);
         if (Object.keys(args).some(key => !Object.hasOwn(schema.properties ?? {}, key))) throw new Error('Use only the offered tool fields.');
         const result = await this.call(definition.name, args);
-        return ['track_order', 'cancel_order'].includes(definition.name) ? compactOrder(OrderOut.parse(result)) : result;
+        return ['track_order', 'cancel_order'].includes(definition.name) && !this.ended ? compactOrder(OrderOut.parse(result)) : result;
       }) });
     }
     if (names.includes('show_options')) output.show_options = dynamicTool({ description: 'Show one to three previously returned dishes; ends this turn. Put the above-card line in message.', inputSchema: showSchema, execute: input => this.modelAction(signal, () => this.showOptions(showSchema.parse(input))) });
@@ -255,12 +324,12 @@ export class TurnTools {
 }
 function compactDish(row: SavedDish) {
   return { id: row.dish.id, name: row.dish.name, price: row.dish.price, spice: row.dish.spice_level, rating: row.dish.rating,
-    ...(row.eta_minutes >= 0 ? { eta: row.eta_minutes } : {}), restaurant: { id: row.restaurant.id, name: row.restaurant.name } };
+    eta: row.eta_minutes, restaurant: { id: row.restaurant.id, name: row.restaurant.name } };
 }
 export function compactCart(cart: CartOut) {
-  return { items: cart.items.slice(0, 12).map(({ dish, quantity, line_total }) => ({ id: dish.id, name: dish.name, price: dish.price, quantity, line_total })), total: cart.total, eta: cart.eta_minutes };
+  return { restaurant: cart.restaurant ? { id: cart.restaurant.id, name: cart.restaurant.name } : null, items: cart.items.map(({ dish, quantity, line_total }) => ({ id: dish.id, name: dish.name, price: dish.price, quantity, line_total })), total: cart.total, eta: cart.eta_minutes };
 }
 
 export function compactOrder(order: OrderOut) {
-  return { id: order.id, status: order.status, total: order.total, eta: order.eta_minutes, items: order.items.slice(0, 12) };
+  return { id: order.id, status: order.status, total: order.total, eta: order.eta_minutes, items: order.items };
 }

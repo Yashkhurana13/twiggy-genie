@@ -7,6 +7,8 @@ import { mergeRules, type OrderRulesInput } from '@/core/guardrails';
 import type { CartOut, DishOut, OrderOut, PreviewOut, RestaurantOut } from '@/core/schemas';
 import { NO_RULES, type OrderRules } from '@/core/types';
 import { readLimits } from './limits';
+import type { SearchOut } from '@/core/catalogue';
+import type { PendingQuestion } from './questions';
 import type { ReplyLanguage } from './prompt';
 
 export type SavedDish = { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number };
@@ -14,15 +16,17 @@ export type Option = SavedDish & { reason: string };
 export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string };
 export type Pending = { preview: PreviewOut; stage: 'first' | 'second' };
 export type Conversation = {
+  pendingQuestion: PendingQuestion | null; lastPlacedOrderId: string | null;
+  nothingFound: boolean; searchFeedback: Pick<SearchOut, 'reason' | 'relax_filter'> | null;
   messages: RecentMessage[]; rules: OrderRules; language: ReplyLanguage; options: Option[];
   dishes: SavedDish[]; latestOrder: OrderOut | null; clarifyStreak: number; pending: Pending | null;
 };
 export type VisibleConversation = {
-  messages: RecentMessage[]; options: Option[]; preview: Pending | null; cart: CartOut; order: OrderOut | null;
+  messages: RecentMessage[]; options: Option[]; question: Pick<PendingQuestion, 'question' | 'choices'> | null; preview: Pending | null; cart: CartOut; order: OrderOut | null;
 };
 
 export function freshConversation(): Conversation {
-  return { messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
+  return { pendingQuestion: null, lastPlacedOrderId: null, nothingFound: false, searchFeedback: null, messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
 }
 
 export function readTurnRules(state: Conversation, text: string): boolean {
@@ -33,39 +37,58 @@ export function readTurnRules(state: Conversation, text: string): boolean {
   return vegan;
 }
 
-/** Model limits accumulate; only a new user message may raise a saved budget. */
+export function userSaidNumber(state: Conversation, value: number | undefined): boolean {
+  if (value === undefined) return false;
+  return state.messages.some(message => {
+    if (message.role !== 'user') return false;
+    const text = message.text.replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
+    return [...text.matchAll(/(?<![\p{L}\p{N}.,+-])\d[\d,]*(?:\.\d+)?(?![\p{L}\p{N},]|\.\d)/gu)]
+      .some(match => Number(match[0].replaceAll(',', '')) === value);
+  });
+}
+
+/** User words own diets and budgets. Model allergen exclusions only tighten safety. */
 export function mergeToolRules(state: Conversation, input: OrderRulesInput): OrderRulesInput {
   const cap = input.max_total;
   const old = state.rules.maxTotal;
-  state.rules = mergeRules(state.rules, { ...input, max_total: cap === undefined ? undefined : old === null ? cap : Math.min(old, cap) });
+  state.rules = mergeRules(state.rules, { exclude_allergens: input.exclude_allergens,
+    max_total: cap !== undefined && userSaidNumber(state, cap) ? old === null ? cap : Math.min(old, cap) : undefined });
   const { diets, allergens, maxTotal } = state.rules;
   const diet = diets.includes('veg') ? 'veg' : diets.includes('jain') ? 'jain' : diets.includes('eggetarian') ? 'eggetarian' : diets[0];
   return { ...(diet ? { diet } : {}), ...(allergens.length ? { exclude_allergens: allergens } : {}), ...(maxTotal !== null ? { max_total: maxTotal } : {}) };
 }
 
 export function addMessage(state: Conversation, message: RecentMessage): void {
+  if (message.role === 'assistant') state.lastPlacedOrderId = null;
   state.messages = [...state.messages, { ...message, text: message.text.slice(0, message.role === 'tool' ? 240 : 2000) }].slice(-12);
 }
 
+export function trimDishes(state: Conversation, cart: CartOut): void {
+  const ids = new Set(state.dishes.map(row => row.dish.id));
+  const missingOptions = state.options.filter(row => !ids.has(row.dish.id));
+  const rows = [...missingOptions, ...state.dishes];
+  const pinned = new Set([...state.options.map(row => row.dish.id), ...cart.items.map(item => item.dish.id)]);
+  state.dishes = rows.filter((row, index) => index >= rows.length - 60 || pinned.has(row.dish.id));
+}
+
 export function modelMessages(state: Conversation): ModelMessage[] {
-  return state.messages.flatMap((message, index): ModelMessage[] => {
-    if (message.role !== 'tool') return [{ role: message.role, content: message.text }];
-    const toolCallId = `history-${index}`;
-    const toolName = message.name ?? 'view_cart';
-    return [
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId, toolName, input: {} }] },
-      { role: 'tool', content: [{ type: 'tool-result', toolCallId, toolName, output: { type: 'text', value: message.text } }] },
-    ];
-  });
+  const history = state.messages.filter(message => message.role !== 'tool');
+  const firstUser = history.findIndex(message => message.role === 'user');
+  // Code may already have emitted a notice this turn; keep the latest user last.
+  const latestUser = history.map(message => message.role).lastIndexOf('user');
+  return history.slice(firstUser < 0 ? history.length : firstUser, latestUser + 1)
+    .map(message => ({ role: message.role as 'user' | 'assistant', content: message.text }));
 }
 
 export function visibleConversation(state: Conversation, cart: CartOut): VisibleConversation {
-  return { messages: state.messages.filter((message) => message.role !== 'tool'), options: state.options, preview: state.pending, cart, order: state.latestOrder };
+  return { messages: state.messages.filter((message) => message.role !== 'tool'), options: state.options, question: state.pendingQuestion ? { question: state.pendingQuestion.question, choices: state.pendingQuestion.choices } : null, preview: state.pending, cart, order: state.latestOrder };
 }
 
 function fromRow(row: typeof conversations.$inferSelect): Conversation {
-  const facts = row.known_facts as { dishes?: SavedDish[]; latestOrder?: OrderOut | null };
+  const facts = row.known_facts as { dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null };
   return {
+    pendingQuestion: facts.pendingQuestion ?? null, lastPlacedOrderId: facts.lastPlacedOrderId ?? null,
+    nothingFound: facts.nothingFound ?? false, searchFeedback: facts.searchFeedback ?? null,
     messages: row.messages as RecentMessage[], rules: row.order_rules, language: row.reply_language as ReplyLanguage,
     options: row.options as Option[], dishes: facts.dishes ?? [], latestOrder: facts.latestOrder ?? null,
     clarifyStreak: row.clarify_streak, pending: row.pending_confirmation as Pending | null,
@@ -97,7 +120,7 @@ export async function assertOwner(userId: string, owner: string): Promise<void> 
 export async function saveConversation(userId: string, owner: string, state: Conversation): Promise<void> {
   const [row] = await db.update(conversations).set({
     messages: state.messages.slice(-12), order_rules: state.rules, reply_language: state.language, options: state.options,
-    known_facts: { dishes: state.dishes, latestOrder: state.latestOrder }, pending_confirmation: state.pending,
+    known_facts: { dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
     clarify_streak: state.clarifyStreak, updated_at: sql`clock_timestamp()`,
   }).where(owned(userId, owner)).returning({ userId: conversations.user_id });
   if (!row) throw new LockLost();
@@ -117,5 +140,5 @@ export async function resetConversation(userId: string): Promise<void> {
 }
 export function clearOrderRules(state: Conversation): void {
   state.rules = { ...NO_RULES, diets: [], allergens: [] };
-  state.options = []; state.pending = null;
+  state.options = []; state.pending = null; state.pendingQuestion = null;
 }

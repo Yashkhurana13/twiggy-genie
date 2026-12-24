@@ -87,6 +87,12 @@ export const conversations = pgTable('conversations', {
   clarify_streak: integer('clarify_streak').notNull().default(0), updated_at: date('updated_at').notNull().defaultNow(),
 });
 
+export const orderStreamLeases = pgTable('order_stream_leases', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  user_id: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  expires_at: date('expires_at').notNull(),
+}, (t) => [index('order_stream_leases_user_expiry_idx').on(t.user_id, t.expires_at)]);
+
 export const usageCounters = pgTable('usage_counters', {
   key: text('key').notNull(), window_start: date('window_start').notNull(), count: integer('count').notNull().default(0),
 }, (t) => [primaryKey({ columns: [t.key, t.window_start] })]);

@@ -1,21 +1,51 @@
-import { describe, expect, it, vi } from 'vitest';
-import { TurnTools } from '@/genie/local-tools';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TurnTools, compactCart, compactOrder } from '@/genie/local-tools';
 import { freshConversation } from '@/genie/conversation';
 import type { GenieEvent } from '@/genie/events';
 import { AppError } from '@/core/errors';
-import { cart, dish, restaurant, profile } from '../components/fixtures';
+import { cart, dish, restaurant, profile, order } from '../components/fixtures';
 
 function setup() {
   const state = freshConversation();
   const events: GenieEvent[] = [];
   const preview = { ...cart, confirmation_id: 'secret-id', expires_at: new Date(Date.now() + 600_000).toISOString(), address: 'MG Road', needs_acknowledgement: false, reasons: [] };
-  const call = vi.fn(async (name: string) => name === 'preview_order' ? preview : cart);
+  const call = vi.fn(async (name: string): Promise<unknown> => name === 'preview_order' ? preview : cart);
   const tools = new TurnTools({ profile, state, cart, mcp: { call, definitions: [], close: async () => {} }, emit: event => events.push(event), guard: async () => {}, text: 'spicy food' });
   return { state, tools, events, call, preview };
 }
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it('drops invented price caps and keeps a model diet out of later cart calls and checks', async () => {
+    const s = setup(); s.state.messages = [{ role: 'user', text: 'Something tasty.' }];
+    const expensive = { ...dish, price: 400 };
+    s.call.mockResolvedValueOnce({ restaurants: [{ restaurant, dishes: [{ ...expensive, eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { max_total: 300, max_price: 300, diet: 'veg' });
+    expect(s.call).toHaveBeenLastCalledWith('search_restaurants', { diet: 'veg' });
+    expect(s.state.rules).toEqual({ diets: [], allergens: [], maxTotal: null });
+    const current = { ...cart, items: [{ dish: expensive, quantity: 1, line_total: 400 }], total: 400 };
+    s.call.mockResolvedValueOnce(current).mockResolvedValueOnce({ ...s.preview, ...current });
+    await s.tools.call('add_to_cart', { dish_id: dish.id, quantity: 1 }); await s.tools.preview();
+    expect(s.call).toHaveBeenNthCalledWith(2, 'add_to_cart', { dish_id: dish.id, quantity: 1, replace_cart: false });
+    expect(s.events.some(event => event.type === 'preview' && event.preview.total === 400)).toBe(true);
+  });
+  it('retains user-backed per-dish caps without turning them into a saved order budget', async () => {
+    const s = setup(); s.state.messages = [{ role: 'user', text: '300 per plate please.' }];
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { max_price: 300 });
+    expect(s.call).toHaveBeenLastCalledWith('search_restaurants', { max_price: 300 }); expect(s.state.rules.maxTotal).toBeNull();
+  });
+  it('shows a menu dish using its own ETA, with no follow-up search', async () => {
+    const s = setup();
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: 'No matching dishes.', relax_filter: 'query' });
+    s.call.mockResolvedValueOnce({ restaurant, dishes: [{ ...dish, eta_minutes: 27 }], hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } });
+    await s.tools.call('get_menu', { restaurant_id: restaurant.id });
+    await s.tools.showOptions({ message: 'Try this option.', options: [{ dish_id: dish.id, reason: 'Matches your rules.' }] });
+    expect(s.call.mock.calls.map(([name]) => name)).toEqual(['get_menu']);
+    expect(s.state.options[0].eta_minutes).toBe(27);
+  });
   it('only shows previously returned dishes, deduplicates them, and replaces invented reasons', async () => {
+    vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('GENIE_DEBUG', undefined);
     const s = setup();
     await expect(s.tools.showOptions({ message: 'Try these.', options: [{ dish_id: 'unseen', reason: 'great' }] })).rejects.toBeInstanceOf(AppError);
     s.state.dishes.push({ dish, restaurant, eta_minutes: 25 });
@@ -27,6 +57,13 @@ describe('Genie local tools and checked replies', () => {
     expect(warning.mock.calls.flat().every(value => typeof value === 'object' && Object.keys(value).join() === 'reason')).toBe(true);
     warning.mockRestore();
     expect(s.tools.ended).toBe(true);
+  });
+  it('passes the exact empty-search explanation and relaxation hint to the model', async () => {
+    const s = setup();
+    const reason = 'No chicken biryani is sold in Delhi. Ask the user whether to try a different dish.';
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason, relax_filter: 'query' });
+    expect(await s.tools.call('search_restaurants', { query: 'chicken biryani' })).toEqual({ dishes: [], reason, relax_filter: 'query', alternatives: [] });
+    expect(s.state.nothingFound).toBe(true);
   });
   it('does not treat a cart read as a search or menu that can offer cards', async () => {
     const s = setup(); await s.tools.call('view_cart', {});
@@ -40,16 +77,43 @@ describe('Genie local tools and checked replies', () => {
     expect(s.state.pending?.preview.confirmation_id).toBe('secret-id');
     expect(s.events).toContainEqual({ type: 'preview', preview: s.preview, stage: 'first' });
   });
+  it('never cuts items out of the cart or order sent to the model', () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...cart.items[0], dish: { ...dish, id: `item-${i}` } }));
+    expect(compactCart({ ...cart, items }).items.map(item => item.id)).toEqual(items.map(item => item.dish.id));
+    const orderItems = items.map(item => ({ ...order.items[0], dish_id: item.dish.id }));
+    expect(compactOrder({ ...order, items: orderItems }).items).toHaveLength(20);
+  });
+  it('keeps 60 recent dishes plus older option and cart records', async () => {
+    const s = setup();
+    const rows = Array.from({ length: 100 }, (_, i) => ({ dish: { ...dish, id: `dish-${i}` }, restaurant, eta_minutes: 25 }));
+    s.state.dishes = rows.slice(0, 80); s.state.options = [rows[0], rows[5]].map(row => ({ ...row, reason: 'Safe' }));
+    s.tools.cart = { ...cart, items: [{ ...cart.items[0], dish: rows[1].dish }] };
+    s.call.mockResolvedValue({ restaurant, dishes: [rows[3], ...rows.slice(80)].map(row => ({ ...row.dish, eta_minutes: row.eta_minutes })), hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } });
+    await s.tools.call('get_menu', { restaurant_id: restaurant.id });
+    expect(s.state.dishes).toHaveLength(63);
+    const ids = s.state.dishes.map(row => row.dish.id);
+    expect(ids).toEqual(expect.arrayContaining(['dish-0', 'dish-1', 'dish-3', 'dish-5', 'dish-99']));
+    expect(ids).not.toContain('dish-20');
+  });
   it('never asks twice in a row, even if called directly', () => {
     const s = setup(); s.state.clarifyStreak = 1;
     expect(() => s.tools.askUser({ question: 'What food?', choices: ['Dosa'] })).toThrow();
   });
   it('blocks a model claim that an order is placed', () => {
+    vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('GENIE_DEBUG', undefined);
     const s = setup();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     s.tools.say('Order placed.');
     expect(s.events).not.toContainEqual({ type: 'text', text: 'Order placed.' });
     expect(warn).toHaveBeenCalledWith({ reason: 'No order exists.' }); warn.mockRestore();
+  });
+  it.each([
+    ['production', undefined, false], ['production', '1', true], ['development', undefined, true],
+  ] as const)('logs blocked sentences only with safe debug settings: %s / %s', (environment, debug, includeSentence) => {
+    vi.stubEnv('NODE_ENV', environment); vi.stubEnv('GENIE_DEBUG', debug);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    setup().tools.say('Costs ₹99999.');
+    expect(warning).toHaveBeenCalledWith(includeSentence ? { reason: 'Unknown price.', sentence: 'Costs ₹99999.' } : { reason: 'Unknown price.' });
   });
   it('checks the full saved diet intersection before adding', async () => {
     const s = setup(); s.state.rules.diets = ['veg', 'jain'];

@@ -64,7 +64,7 @@ export function createServer(profile: Profile): McpServer {
     ].join('\n')).join('\n') : [output.reason ?? 'No matching dishes.', `relax_filter: ${output.relax_filter ?? 'none'} (suggestion only; no filters were relaxed).`].join('\n'));
   register('get_menu', tools.get_menu, ({ restaurant_id }) => getMenu(profile, restaurant_id), (output) => [
     restaurantText(output.restaurant),
-    ...output.dishes.map(dishText),
+    ...output.dishes.map(dish => `${dishText(dish)} ETA ${dish.eta_minutes} minutes.`),
     `Hidden: ${output.hidden_by_reason.DIET_BLOCKED} for diet, ${output.hidden_by_reason.ALLERGEN_BLOCKED} for allergens.`,
   ].join('\n'));
   register('add_to_cart', tools.add_to_cart, (args) => addToCart(profile, args), cartText);

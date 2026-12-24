@@ -15,6 +15,13 @@ describe('Genie safety boundaries', () => {
     expect(() => mcpOrigin('http://127.0.0.1.evil.example', {})).toThrow();
     expect(() => mcpOrigin('http://localhost@evil.example', {})).toThrow();
   });
+  it('chooses Vercel addresses by deployment priority regardless of the visitor domain', () => {
+    const env = { VERCEL_ENV: 'production', VERCEL_PROJECT_PRODUCTION_URL: 'twiggy.vercel.app', VERCEL_URL: 'twiggy-preview.vercel.app' };
+    expect(mcpOrigin('https://food.example', env)).toBe('https://twiggy.vercel.app');
+    expect(mcpOrigin('https://food.example', { ...env, APP_URL: 'https://configured.example' })).toBe('https://configured.example');
+    expect(mcpOrigin('https://food.example', { ...env, VERCEL_ENV: 'preview' })).toBe('https://twiggy-preview.vercel.app');
+    expect(mcpOrigin('https://food.example', { VERCEL_URL: 'twiggy-preview.vercel.app' })).toBe('https://twiggy-preview.vercel.app');
+  });
   it('derives schemas from MCP while removing the fields filled by code', () => {
     const schema: ToolDefinition['inputSchema'] = { type: 'object', properties: { diet: { type: 'string' }, exclude_allergens: { type: 'array' }, max_total: { type: 'number' }, dish_id: { type: 'string' } }, required: ['dish_id'], additionalProperties: false };
     expect(modelSchema('add_to_cart', schema).properties).toEqual({ dish_id: { type: 'string' } });
@@ -32,6 +39,22 @@ describe('Genie safety boundaries', () => {
     const state = freshConversation();
     expect(readTurnRules(state, 'vegan food')).toBe(true);
     expect(state.rules).toEqual({ diets: ['veg'], allergens: ['dairy', 'egg'], maxTotal: null });
+  });
+  it('never saves model-only diet or budget, but still accumulates allergens', () => {
+    const state = freshConversation(); addMessage(state, { role: 'user', text: 'Find dinner.' });
+    mergeToolRules(state, { diet: 'jain', max_total: 300, exclude_allergens: ['dairy'] });
+    expect(state.rules).toEqual({ diets: [], allergens: ['dairy'], maxTotal: null });
+  });
+  it.each([
+    ['teen sau, matlab 300 tak', 300], ['mere liye 1,000 theek hai', 1000], ['मेरे लिए १,५०० ठीक है', 1500], ['I can spend 300.', 300],
+  ] as const)('accepts a model budget supported by saved user words: %s', (text, max_total) => {
+    const state = freshConversation(); addMessage(state, { role: 'user', text });
+    mergeToolRules(state, { max_total }); expect(state.rules.maxTotal).toBe(max_total);
+  });
+  it('does not support a budget with an assistant number or a substring of another number', () => {
+    const state = freshConversation(); addMessage(state, { role: 'user', text: '3000 sounds fine.' });
+    addMessage(state, { role: 'assistant', text: 'Budget 300.' });
+    mergeToolRules(state, { max_total: 300 }); expect(state.rules.maxTotal).toBeNull();
   });
   it('caps history and exposes confirmation only through the waiting preview', () => {
     const state = freshConversation();

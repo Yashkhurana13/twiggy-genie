@@ -64,11 +64,12 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           const ensureTurn = () => {
             if (!turn) { turn = 1; restored.push({ id: nextId.current++, turn, user: 'Your saved chat' }); }
           };
-          for (const message of value.messages) {
+          for (const [index, message] of value.messages.entries()) {
             if (message.role === 'user') restored.push({ id: nextId.current++, turn: ++turn, user: message.text });
-            else if (message.role === 'assistant') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'text', text: message.text } }); }
+            else if (message.role === 'assistant' && !(index === value.messages.length - 1 && message.text === value.question?.question)) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'text', text: message.text } }); }
           }
           if (value.options.length) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'options', options: value.options } }); }
+          if (value.question) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'question', ...value.question } }); }
           if (value.preview) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview } }); }
           if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
           currentTurn.current = turn; setActiveTurn(turn);
@@ -142,8 +143,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         else if (event.type === 'order') { updateOrder(event.order); setOrderTurn(turn); setCart(null); }
         else if (event.type === 'mode') setMode(event.mode);
         else if (event.type === 'error') setError(event.message);
-        if (event.type === 'text' && readAloud) {
-          speak(event.text, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
+        const spokenText = event.type === 'text' ? event.text : event.type === 'question' ? event.question : null;
+        if (spokenText && readAloud) {
+          speak(spokenText, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
         }
         if (['cart', 'order', 'mode', 'error', 'done'].includes(event.type)) continue;
         arrival();

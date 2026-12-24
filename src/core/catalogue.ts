@@ -29,7 +29,7 @@ export const SearchOut = z.object({
 export type SearchOut = z.infer<typeof SearchOut>;
 
 export const MenuOut = z.object({
-  restaurant: RestaurantOut, dishes: z.array(DishOut),
+  restaurant: RestaurantOut, dishes: z.array(DishOut.extend({ eta_minutes: z.number().int().nonnegative() })),
   hidden_by_reason: z.object({ DIET_BLOCKED: z.number().int().nonnegative(), ALLERGEN_BLOCKED: z.number().int().nonnegative() }),
 });
 export type MenuOut = z.infer<typeof MenuOut>;
@@ -191,10 +191,10 @@ export async function getMenu(p: Profile, restaurantId: string): Promise<MenuOut
   if (!r) throw new AppError('NOT_FOUND', 'Restaurant not found.', 'Choose a restaurant from search.');
   const rows = await readCatalogue(db, eq(restaurants.id, restaurantId));
   const hidden = { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 };
-  const safe: DishOut[] = [];
+  const safe: MenuOut['dishes'] = [];
   for (const { dish } of rows) {
     const violations = checkDish(p, NO_RULES, dish, { is_open: true });
-    if (violations.length === 0) safe.push(dish);
+    if (violations.length === 0) safe.push({ ...dish, eta_minutes: cartEta([dish.prep_minutes], distanceKm(p, r)) });
     for (const code of new Set(violations.map((v) => v.code))) {
       if (code !== 'RESTAURANT_CLOSED') hidden[code]++;
     }

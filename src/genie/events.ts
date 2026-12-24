@@ -9,6 +9,6 @@ export type GenieEvent =
   | { type: 'preview'; preview: PreviewOut; stage: 'first' | 'second' }
   | { type: 'cart'; cart: CartOut }
   | { type: 'order'; order: OrderOut }
-  | { type: 'mode'; mode: 'ai' | 'basic'; model: string | null }
+  | { type: 'mode'; mode: 'ai' | 'basic'; model: string | null; usage?: { input_tokens?: number; output_tokens?: number; steps: number } }
   | { type: 'error'; message: string }
   | { type: 'done' };

@@ -19,11 +19,16 @@ function safeOrigin(value: string): URL {
 function loopback(url: URL): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
-export function mcpOrigin(requestOrigin: string, env: { APP_URL?: string; VERCEL_URL?: string } = { APP_URL: process.env.APP_URL, VERCEL_URL: process.env.VERCEL_URL }): string {
+type OriginEnvironment = { APP_URL?: string; VERCEL_ENV?: string; VERCEL_PROJECT_PRODUCTION_URL?: string; VERCEL_URL?: string };
+export function mcpOrigin(requestOrigin: string, env: OriginEnvironment = {
+  APP_URL: process.env.APP_URL, VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_PROJECT_PRODUCTION_URL: process.env.VERCEL_PROJECT_PRODUCTION_URL, VERCEL_URL: process.env.VERCEL_URL,
+}): string {
   if (env.APP_URL) return safeOrigin(env.APP_URL).origin;
+  const deployment = (env.VERCEL_ENV === 'production' ? env.VERCEL_PROJECT_PRODUCTION_URL : undefined) || env.VERCEL_URL;
+  if (deployment) return safeOrigin(deployment.includes('://') ? deployment : `https://${deployment}`).origin;
   const url = safeOrigin(requestOrigin);
-  const deployment = env.VERCEL_URL ? safeOrigin(`https://${env.VERCEL_URL}`).origin : null;
-  if (!loopback(url) && url.origin !== deployment) throw new Error('Untrusted MCP origin.');
+  if (!loopback(url)) throw new Error('Untrusted MCP origin.');
   return url.origin;
 }
 

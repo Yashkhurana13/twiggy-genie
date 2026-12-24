@@ -1,6 +1,9 @@
+import { readAnswer } from './confirm';
+import { emptySearchReply } from './search-reply';
 import { basicParse } from './basic-parse';
 import type { SavedDish } from './conversation';
 import type { TurnTools } from './local-tools';
+import { smallTalk } from './small-talk';
 
 const words = {
   english: { best: 'Best rated', cheap: 'Cheapest', fast: 'Fastest', other: 'Another safe match', none: 'No safe match with these filters. Try a different dish, budget or delivery time.', choose: 'Choose one of these options.', changed: 'Cart updated.', missing: 'Choose a dish first, then tell me the quantity.', tracked: 'Here is your order status.', cancelled: 'Your order is cancelled.' },
@@ -9,16 +12,21 @@ const words = {
 };
 
 async function search(tools: TurnTools, filters: Record<string, unknown>): Promise<SavedDish[]> {
-  await tools.call('search_restaurants', { limit: 20, ...filters });
+  await tools.call('search_restaurants', { limit: 20, ...filters }, 'basic');
   return tools.lastSearch;
 }
 async function choose(tools: TurnTools, row: SavedDish, quantity: number): Promise<void> {
   await tools.call('add_to_cart', { dish_id: row.dish.id, quantity });
-  await tools.preview(); tools.say(tools.lines.confirm);
+  if (tools.ended) return;
+  await tools.preview(); tools.confirm();
 }
-async function show(tools: TurnTools, rows: SavedDish[]): Promise<void> {
+export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Promise<void> {
   const text = words[tools.state.language];
-  if (!rows.length) { tools.say(text.none); return; }
+  if (!rows.length) {
+    tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);
+    rows = tools.lastAlternatives;
+    if (!rows.length) return;
+  }
   const rated = [...rows].sort((a, b) => b.dish.rating - a.dish.rating || a.dish.id.localeCompare(b.dish.id));
   const cheap = [...rows].sort((a, b) => a.dish.price - b.dish.price);
   const fast = [...rows].sort((a, b) => a.eta_minutes - b.eta_minutes);
@@ -37,11 +45,18 @@ async function show(tools: TurnTools, rows: SavedDish[]): Promise<void> {
 }
 
 export async function basicMode(tools: TurnTools, text: string): Promise<void> {
+  if (smallTalk(tools, text)) return;
   let parsedText = text.replace(/\bvegan\b/gi, 'veg');
   if (/^(?:best(?: rated)?(?: one)?|top rated)[.!]?$/i.test(text)) parsedText = 'first one';
   if (/^(?:cancel(?: it)?|रद्द करो)[.!]?$/iu.test(text)) parsedText = 'cancel order';
   if (/^(?:track(?: it)?|where(?:'s| is) my food|मेरा ऑर्डर कहाँ है)[.!?]?$/iu.test(text)) parsedText = 'track order';
   if (/^cart[.!?]?$/i.test(text)) parsedText = 'view cart';
+  const edit = /^(.*?)\b(?:but|lekin)\b(.*)$/iu.exec(parsedText);
+  if (edit && readAnswer(edit[1]) === 'yes' && basicParse(edit[2].trim()).intent === 'change_cart') parsedText = edit[2].trim();
+  if (readAnswer(parsedText) === 'yes') {
+    if (tools.state.options.length && !tools.cart.items.length) { await tools.showOptions({ message: words[tools.state.language].choose, options: tools.state.options.map(row => ({ dish_id: row.dish.id, reason: row.reason })) }); return; }
+    parsedText = tools.cart.items.length ? 'view cart' : '';
+  }
   const request = basicParse(parsedText);
   const swap = /^swap (?:the )?(.+?) for (.+?)[.!]?$/i.exec(text);
   if (swap && !request.replace_query) {
@@ -52,6 +67,7 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
     const id = tools.state.latestOrder?.id;
     if (request.intent === 'cancel' && !id) { tools.say(copy.missing); return; }
     await tools.call(request.intent === 'track' ? 'track_order' : 'cancel_order', id ? { order_id: id } : {});
+    if (tools.ended) return;
     tools.say(request.intent === 'track' ? copy.tracked : copy.cancelled); return;
   }
   if (request.intent === 'view_cart') {
@@ -72,14 +88,15 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
     const item = query ? tools.cart.items.find(item => item.dish.name.toLowerCase().includes(query)) : tools.cart.items.at(-1);
     if (!item) {
       if (!tools.state.clarifyStreak) tools.askUser({ question: tools.lines.question, choices: [] });
-      else tools.say(copy.missing);
+      else await showSearchOptions(tools, await search(tools, {}));
       return;
     }
     if (request.replace_query) {
       const rows = await search(tools, { ...(request.query ? { query: request.query } : {}), ...(request.max_spice !== undefined ? { max_spice: request.max_spice } : {}) });
       const replacement = rows.find(row => row.dish.id !== item.dish.id && row.restaurant.id === tools.cart.restaurant?.id)
-        ?? (tools.cart.items.length === 1 ? rows.find(row => row.dish.id !== item.dish.id) : undefined);
-      if (!replacement) { tools.say(copy.none); return; }
+        ?? rows.find(row => row.dish.id !== item.dish.id);
+      if (!replacement) { await showSearchOptions(tools, []); return; }
+      if (replacement.restaurant.id !== tools.cart.restaurant?.id) { await choose(tools, replacement, item.quantity); return; }
       await tools.call('update_cart_item', { dish_id: item.dish.id, quantity: 0 });
       await choose(tools, replacement, item.quantity); return;
     }
@@ -94,5 +111,5 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
   const filters = Object.fromEntries(Object.entries({ query, cuisine, min_spice, max_spice, max_price, max_eta_minutes }).filter(([, value]) => value !== undefined));
   const rows = await search(tools, filters);
   if (rows.length && (request.choice === 'any' || rows.length === 1)) { await choose(tools, rows[0], request.quantity ?? 1); return; }
-  await show(tools, rows);
+  await showSearchOptions(tools, rows);
 }

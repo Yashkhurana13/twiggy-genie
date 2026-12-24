@@ -15,6 +15,13 @@
       "when": 1798149750611,
       "tag": "0001_lame_boomer",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798151910658,
+      "tag": "0002_tough_skrulls",
+      "breakpoints": true
     }
   ]
 }

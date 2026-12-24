@@ -24,8 +24,8 @@ export async function confirmationGate(ctx: ConfirmationContext, input: Turn): P
   const answer = input.action === 'confirm' ? 'yes' : input.action === 'reject' ? 'no' : readAnswer(input.text ?? '');
   const pending = state.pending;
   if (!pending) {
-    if (answer === 'yes' && state.latestOrder) {
-      emit({ type: 'order', order: state.latestOrder }); say(text.existing); return true;
+    if (answer === 'yes' && state.latestOrder && state.lastPlacedOrderId === state.latestOrder.id) {
+      emit({ type: 'order', order: state.latestOrder }); say(text.existing); state.lastPlacedOrderId = state.latestOrder!.id; return true;
     }
     if (input.action) { say(text.missing); return true; }
     return false;
@@ -62,6 +62,7 @@ export async function confirmationGate(ctx: ConfirmationContext, input: Turn): P
     }));
     state.latestOrder = order; clearOrderRules(state); emit({ type: 'order', order });
     say(ctx.language === 'hindi' ? 'ऑर्डर हो गया। नीचे स्थिति देखें।' : ctx.language === 'hinglish' ? 'Order ho gaya. Neeche track karein.' : 'Order placed. You can track it below.');
+    state.lastPlacedOrderId = order.id;
   } catch (error) {
     if (error instanceof AppError && ['CONFIRMATION_EXPIRED', 'CONFIRMATION_INVALID', 'CART_CHANGED'].includes(error.code)) {
       await renew(); return true;
@@ -70,7 +71,7 @@ export async function confirmationGate(ctx: ConfirmationContext, input: Turn): P
       // A lost response must not replay a write. Reconcile the committed order first.
       const latest = OrderOut.safeParse(await ctx.call('track_order', {}).catch(() => null));
       if (latest.success && (error instanceof AppError || (latest.data.id !== previousOrder && Date.parse(latest.data.placed_at) >= started - 1000))) {
-        state.latestOrder = latest.data; clearOrderRules(state); emit({ type: 'order', order: latest.data }); say(text.existing); return true;
+        state.latestOrder = latest.data; clearOrderRules(state); emit({ type: 'order', order: latest.data }); say(text.existing); state.lastPlacedOrderId = state.latestOrder!.id; return true;
       }
     }
     throw error;

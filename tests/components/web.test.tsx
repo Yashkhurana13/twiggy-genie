@@ -61,6 +61,22 @@ describe('chat', () => {
     fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
   });
+  it.each([
+    { question: 'Your cart has items from Dosa stall. Replace them with Another kitchen?', choices: ['Yes, replace them', 'No, keep my cart'] },
+    { question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] },
+  ])('restores a pending decision and sends its choice as normal text: $question', async question => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Please help' }, { role: 'assistant', text: question.question }], options: [], preview: null, question, cart, order: null });
+      return original(url, init);
+    });
+    render(<Chat />);
+    const choice = await screen.findByRole('button', { name: question.choices[0] });
+    expect(screen.getAllByText(question.question)).toHaveLength(1);
+    fireEvent.click(choice);
+    await waitFor(() => expect(turnBody).toEqual({ text: question.choices[0], via: 'typed' }));
+    await done();
+  });
   it('New chat clears messages while keeping the current cart', async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
@@ -207,6 +223,15 @@ describe('voice', () => {
     await act(async () => { synthesis.speaking = false; spoken?.onend?.(); });
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     expect(Microphone.latest.lang).toBe('hi-IN');
+  });
+  it('reads decision questions aloud while keeping listening off', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
+    const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn() };
+    vi.stubGlobal('speechSynthesis', synthesis);
+    render(<Chat />); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+    await send(); await emit({ type: 'question', question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] });
+    expect(synthesis.speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Cancel this order?' }));
+    await done();
   });
   it('does not accept a late recognition result after the microphone was stopped', async () => {
     vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />);

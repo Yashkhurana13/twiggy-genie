@@ -3,6 +3,12 @@ import { streamTurn, api } from '@/lib/chat-client';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('chat transport', () => {
+  it('ignores optional AI usage metadata from the server', async () => {
+    vi.stubGlobal('fetch', async () => new Response('data: {"type":"mode","mode":"ai","model":"gemini","usage":{"input_tokens":38,"output_tokens":20,"steps":3}}\n\ndata: {"type":"done"}\n\n'));
+    const events = [];
+    for await (const event of streamTurn({ text: 'food', via: 'typed' })) events.push(event);
+    expect(events).toEqual([{ type: 'mode', mode: 'ai', model: 'gemini' }, { type: 'done' }]);
+  });
   it('reads checked sentences across SSE and UTF-8 chunk boundaries and sends only the turn', async () => {
     const bytes = new TextEncoder().encode('data: {"type":"text","text":"₹343 dosa"}\r\n\r\ndata: {"type":"done"}\n\n');
     const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(new ReadableStream({ start(c) { for (const byte of bytes) c.enqueue(new Uint8Array([byte])); c.close(); } })));

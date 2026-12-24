@@ -7,15 +7,21 @@ import { reserveLimits, releaseLimits } from '@/core/rate-limit';
 import { CartOut, OrderOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
 import type { Turn } from '@/lib/chat-client';
-import { basicMode } from './basic-mode';
+import { basicMode, showSearchOptions } from './basic-mode';
 import { confirmationGate } from './confirm-gate';
-import { addMessage, assertOwner, ConversationBusy, LockLost, modelMessages, readTurnRules, releaseConversation, saveConversation, takeConversation } from './conversation';
+import { addMessage, assertOwner, ConversationBusy, LockLost, modelMessages, readTurnRules, releaseConversation, saveConversation, takeConversation, trimDishes } from './conversation';
 import type { GenieEvent } from './events';
 import { TurnTools, compactCart, compactOrder } from './local-tools';
 import { openMcp } from './mcp-client';
 import { createRouter, defaultCandidates } from './model-router';
 import { allowedTools, buildPrompt, chooseSkill, detectLanguage } from './prompt';
+import { answerQuestion } from './questions';
 import { sanitiseMessage } from './sanitise';
+import { smallTalk } from './small-talk';
+
+globalThis.AI_SDK_LOG_WARNINGS = false;
+
+
 
 // Injectable by server-side callers only. HTTP bodies cannot choose a model or an origin.
 export type TurnEnvironment = { origin: string; ip?: string; signal?: AbortSignal; model?: LanguageModel };
@@ -45,9 +51,16 @@ export async function* runTurn(profile: Profile, input: Turn, environment?: Turn
   const queue: GenieEvent[] = [];
   let wake: (() => void) | undefined;
   let finished = false;
+  let loggedError = false;
+  const reportError = (error: unknown) => {
+    if (loggedError) return;
+    loggedError = true;
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    console.warn(JSON.stringify({ name: error instanceof Error ? error.name : 'UnknownError', ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}) }));
+  };
   const emit = (event: GenieEvent) => { queue.push(event); wake?.(); wake = undefined; };
-  const work = executeTurn(profile, input, { ...environment, origin: environment?.origin ?? process.env.APP_URL ?? 'http://127.0.0.1:3000', signal }, emit)
-    .catch(error => { if (!signal.aborted) emit({ type: 'error', message: turnError(error) }); })
+  const work = executeTurn(profile, input, { ...environment, origin: environment?.origin ?? process.env.APP_URL ?? 'http://127.0.0.1:3000', signal }, emit, reportError)
+    .catch(error => { reportError(error); if (!signal.aborted) emit({ type: 'error', message: turnError(error) }); })
     .finally(() => { emit({ type: 'done' }); finished = true; });
   try {
     while (!finished || queue.length) {
@@ -57,11 +70,17 @@ export async function* runTurn(profile: Profile, input: Turn, environment?: Turn
   } finally { disconnect.abort(); await work; }
 }
 
+function dailyLimit(value: string | undefined, fallback: number): number {
+  const limit = value && !/\D/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
+}
+
 async function reserveAi(userId: string, ip: string) {
   const day = 86_400_000;
   const ipHash = createHash('sha256').update(ip).digest('hex');
   const reservations = await Promise.all([
-    reserveLimits([`genie:user:${userId}`], 40, day), reserveLimits([`genie:ip:${ipHash}`], 80, day),
+    reserveLimits([`genie:user:${userId}`], dailyLimit(process.env.GENIE_DAILY_PER_USER, 40), day),
+    reserveLimits([`genie:ip:${ipHash}`], dailyLimit(process.env.GENIE_DAILY_PER_IP, 80), day),
   ]);
   let released = false;
   const refund = async () => { if (!released) { released = true; await Promise.all(reservations.map(releaseLimits)); } };
@@ -70,7 +89,7 @@ async function reserveAi(userId: string, ip: string) {
   return { allowed, refund };
 }
 
-async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void) {
+async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
   env.signal.throwIfAborted();
@@ -94,9 +113,10 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text });
     const checkedEmit = (event: GenieEvent) => {
       emit(event);
-      if (event.type === 'text') { tools!.output = true; addMessage(state, { role: 'assistant', text: event.text }); }
+      if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
     };
     if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein catalogue mein check nahi ho sakti.' : 'I’ll use veg dishes without dairy or egg. Honey and similar ingredients can’t be checked in this catalogue.');
+    if (await answerQuestion(tools, input)) return;
     if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
       if (!state.pending && state.latestOrder) await tools.call('view_cart', {});
       state.clarifyStreak = 0; return;
@@ -105,8 +125,10 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
       const option = state.options.find(row => row.dish.id === input.choose_dish_id);
       if (!option) throw new AppError('INVALID_INPUT', 'That dish was not offered in this chat.', 'Choose one of the shown options.');
       await tools.call('add_to_cart', { dish_id: option.dish.id, quantity: 1 });
-      await tools.preview(); tools.say(tools.lines.confirm); state.clarifyStreak = 0; return;
+      if (tools.ended) return;
+      await tools.preview(); tools.confirm(); state.clarifyStreak = 0; return;
     }
+    if (smallTalk(tools, input.text)) return;
     env.signal.throwIfAborted();
     const quota = await reserveAi(profile.userId, env.ip ?? 'unknown');
     if (!quota.allowed) {
@@ -115,9 +137,10 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     } else {
       try {
         const model = env.model ?? defaultModel();
-        await modelTurn(profile, tools, model, env.signal, Math.max(1, 45_000 - (Date.now() - started)));
-        emit({ type: 'mode', mode: 'ai', model: typeof model === 'string' ? model : 'lastUsed' in model && typeof model.lastUsed === 'function' ? model.lastUsed() : model.modelId });
+        const usage = await modelTurn(profile, tools, model, env.signal, Math.max(1, 45_000 - (Date.now() - started)));
+        emit({ type: 'mode', mode: 'ai', model: typeof model === 'string' ? model : 'lastUsed' in model && typeof model.lastUsed === 'function' ? model.lastUsed() : model.modelId, ...(usage ? { usage } : {}) });
       } catch (error) {
+        reportError(error);
         await tools.settled();
         if (!tools.modelOutput) await quota.refund();
         if (tools.mutationAttempted) {
@@ -136,8 +159,11 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
       if (tools) {
         await tools.settled();
         // This also runs after browser cancellation; reload must recover a changed cart’s preview.
-        if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length) await tools.preview().catch(error => emit({ type: 'error', message: turnError(error) }));
-        if (!tools.output && !env.signal.aborted) tools.say(tools.factualLine());
+        if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length && !state.pendingQuestion) await tools.preview().catch(error => { reportError(error); emit({ type: 'error', message: turnError(error) }); });
+        if (!tools.spoken && !env.signal.aborted) {
+          if (tools.previewFresh) tools.confirm(); else tools.say(tools.factualLine());
+        }
+        trimDishes(state, tools.cart);
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
       await saveConversation(profile.userId, owner, state);
@@ -153,13 +179,14 @@ async function contextMessages(profile: Profile, tools: TurnTools): Promise<Mode
   tools.additionalFacts = usual;
   const data = {
     cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
+    last_search: tools.state.searchFeedback,
     latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
     usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
   };
   return [
+    ...modelMessages(tools.state),
     { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'current-state', toolName: 'view_cart', input: {} }] },
     { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'current-state', toolName: 'view_cart', output: { type: 'json', value: data } }] },
-    ...modelMessages(tools.state),
   ];
 }
 
@@ -170,25 +197,27 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   const names = allowedTools(skill, { askedLastTurn: tools.state.clarifyStreak > 0 });
   const offered = tools.modelTools(names, signal);
   const messages = await contextMessages(profile, tools);
+  const system = () => buildPrompt(skill, { profile, cart: null, replyLanguage: tools.state.language, rules: tools.state.rules, nothingFound: tools.nothingFound });
   const result = streamText({
     model, tools: offered, messages,
     // Commerce/tool data travels exclusively in tool messages, never in the system instructions.
-    system: buildPrompt(skill, { profile, cart: null, replyLanguage: tools.state.language, rules: tools.state.rules }),
+    system: system(),
     maxOutputTokens: 500, maxRetries: 0, temperature: 0.4, abortSignal: signal,
     stopWhen: [isStepCount(8), () => tools.ended],
-    prepareStep: () => ({ activeTools: Object.keys(offered).filter(name => !(name === 'search_restaurants' && tools.searchFailures >= 2)) }),
+    prepareStep: () => ({ system: system(), activeTools: Object.keys(offered).filter(name => !(name === 'search_restaurants' && tools.searchFailures >= 2)) }),
     onError: () => {},
   });
   let buffer = '';
   let blockedQuestion = false;
   const sentence = async (text: string) => {
-    if (tools.ended) return;
+    if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
     tools.modelOutput = true;
     if ((/\bconfirm\b|\bshall (?:i|we)\b|पुष्टि|कन्फर्म/u.test(text.toLowerCase()) || (/[?？]$/u.test(text) && /\b(order|checkout|proceed|go ahead|kar du|kar doon)\b|कर दू[ँं]/iu.test(text))) && !tools.state.pending) {
       if (!tools.cart.items.length) { tools.say(tools.lines.empty); return; }
       await tools.preview();
     }
     if (/[?？]$/u.test(text) && !tools.state.pending) {
+      if (tools.lastAlternatives.length) return;
       if (tools.state.clarifyStreak) { blockedQuestion = true; return; }
       tools.askUser({ question: text, choices: [] }); return;
     }
@@ -205,6 +234,14 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     }
   }
   signal.throwIfAborted();
-  if (buffer.trim() && !tools.ended) await sentence(/[.!?।]$/u.test(buffer.trim()) ? buffer.trim() : `${buffer.trim()}.`);
+  if (/[\p{L}\p{N}]/u.test(buffer) && !tools.ended) await sentence(/[.!?।]$/u.test(buffer.trim()) ? buffer.trim() : `${buffer.trim()}.`);
+  if (tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !tools.state.pending) await showSearchOptions(tools, []);
   if (blockedQuestion && !tools.ended && !tools.state.pending) await basicMode(tools, '');
+  const [usage, steps] = await Promise.all([result.usage, result.steps]);
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) return;
+  return {
+    ...(usage.inputTokens === undefined ? {} : { input_tokens: usage.inputTokens }),
+    ...(usage.outputTokens === undefined ? {} : { output_tokens: usage.outputTokens }),
+    steps: steps.length,
+  };
 }

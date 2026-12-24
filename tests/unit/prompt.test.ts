@@ -215,7 +215,8 @@ describe('skills and prompts', () => {
     expect(text).toMatch(/mood[^\n]*light, comfort, quick, filling/i);
     expect(text).toMatch(/one search with filters only/i);
     expect(text).toMatch(/light[^\n]*max_spice\s*1/i);
-    expect(text).toMatch(/quick[^\n]*max_eta_minutes\s*30/i);
+    expect(text).toMatch(/quick[^\n]*shortest ETA/i);
+    expect(text).toContain('Pass a price, time or budget only if the user said it.');
     expect(text).toMatch(/never guess dish names one by one/i);
     expect(text).toMatch(/at most two searches[^\n]*turn[^\n]*best/i);
   });
