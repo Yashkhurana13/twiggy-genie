@@ -64,12 +64,78 @@ describe('reply check', () => {
     expect(checkSentence('Try Chaat Hub 1.', { ...facts, restaurants: [] }).ok).toBe(false);
     expect(checkSentence('Try MYSORE, MASALA DOSA!', { ...facts, dishes: [] }).ok).toBe(false);
   });
+  it('accepts a short catalogue name inside a known full dish name, with whole words in order', () => {
+    const known = { ...facts, dishes: [{ name: 'Kadai Paneer (Regular)', price: 272 }], etas: [24] };
+    expect(checkSentence('Kadai Paneer add kar diya hai.', known)).toEqual({ ok: true });
+    expect(checkSentence('Kadai Paneer add kar diya hai, total 272 rupaye hai aur 24 minute mein aayega.', known)).toEqual({ ok: true });
+    expect(checkSentence('Butter Chicken is a good pick.', { ...facts, dishes: [{ name: 'Butter Naan', price: 272 }] }).ok).toBe(false);
+    expect(checkSentence('Kadai Paneer is a good pick.', { ...facts, dishes: [{ name: 'Paneer Kadai (Regular)', price: 272 }] }).ok).toBe(false);
+  });
+  it('accepts a short restaurant name inside its known full name', () => {
+    expect(checkSentence('Try Chaat Hub 1.', { ...facts, restaurants: [{ name: 'Chaat Hub 1 (Central)' }] })).toEqual({ ok: true });
+  });
+  it('does not accept pieces of a word as a known catalogue name', () => {
+    expect(checkSentence('Try Kadai Paneer.', { ...facts, dishes: [{ name: 'Kadai Paneerish', price: 272 }] }).ok).toBe(false);
+  });
+  it('uses unmarked user numbers as limits without turning them into prices or promises', () => {
+    const limited = { ...facts, dishes: [], cart: null, userWords: ['300 ke andar, 30 tak aa jaye'] };
+    expect(checkSentence('Spicy veg under ₹300.', limited)).toEqual({ ok: true });
+    expect(checkSentence('Nothing under 30 minutes fits.', limited)).toEqual({ ok: true });
+    expect(checkSentence('Your total is ₹300.', limited).ok).toBe(false);
+    expect(checkSentence('It arrives in 30 minutes.', limited).ok).toBe(false);
+    expect(checkSentence('Spicy veg under ₹301.', limited).ok).toBe(false);
+    expect(checkSentence('Under ₹300.', { ...limited, userWords: ['300.5 ke andar'] }).ok).toBe(false);
+  });
+  it.each(['rupaye', 'rupaya', 'rupay'])('validates reply currency word %s', (unit) => {
+    expect(checkSentence(`Total 260 ${unit} hai.`, facts)).toEqual({ ok: true });
+    expect(checkSentence(`Total 999 ${unit} hai.`, facts).ok).toBe(false);
+  });
+  it.each(['20-25 min', '20 to 25 minutes', '20–25 mins', '20 min to 25 minutes'])('checks both ETA range endpoints: %s', (range) => {
+    expect(checkSentence(`ETA ${range}.`, { ...facts, etas: [20, 25] })).toEqual({ ok: true });
+    expect(checkSentence(`ETA ${range}.`, { ...facts, etas: [20] }).ok).toBe(false);
+    expect(checkSentence(`ETA ${range}.`, { ...facts, etas: [25] }).ok).toBe(false);
+  });
+  it.each(['₹200-300', '₹200 to ₹300', 'Rs 200–300', '200-300 rupaye', '200 rs to 300 rs'])('checks both money range endpoints: %s', (range) => {
+    const known = { ...facts, dishes: [], cart: null, userWords: [] };
+    expect(checkSentence(`Costs ${range}.`, { ...known, dishes: [{ name: 'Meal', price: 200 }, { name: 'Other meal', price: 300 }] })).toEqual({ ok: true });
+    expect(checkSentence(`Costs ${range}.`, { ...known, dishes: [{ name: 'Meal', price: 200 }] }).ok).toBe(false);
+    expect(checkSentence(`Costs ${range}.`, { ...known, dishes: [{ name: 'Meal', price: 300 }] }).ok).toBe(false);
+  });
+  it('accepts grounded limit ranges only when every endpoint came from the user', () => {
+    const limited = { ...facts, dishes: [], cart: null, userWords: ['200 se 300 tak, 20 se 25 minute'] };
+    expect(checkSentence('Budget ₹200-300.', limited)).toEqual({ ok: true });
+    expect(checkSentence('Under 20-25 min.', limited)).toEqual({ ok: true });
+    expect(checkSentence('Budget ₹200-301.', limited).ok).toBe(false);
+    expect(checkSentence('Under 20-26 min.', limited).ok).toBe(false);
+  });
+  it('does not lose numbers in a chain of ranges sharing one unit', () => {
+    expect(checkSentence('ETA 20-25-30 min.', { ...facts, etas: [20, 25] }).ok).toBe(false);
+    expect(checkSentence('ETA 20 to 25 to 30 minutes.', { ...facts, etas: [20, 25, 30] })).toEqual({ ok: true });
+    const known = { ...facts, dishes: [], cart: null, userWords: ['200 se 300 se 350 tak'] };
+    expect(checkSentence('Budget ₹200-300-351.', known).ok).toBe(false);
+    expect(checkSentence('Budget ₹200-300-350.', known)).toEqual({ ok: true });
+  });
   it.each(['Order placed.', 'Your order has been placed.', 'I placed your order.', 'Order kar diya.', 'Order confirmed.', 'ऑर्डर हो गया।'])('rejects a false order claim: %s', (sentence) => {
     expect(checkSentence(sentence, facts).ok).toBe(false);
   });
-  it('allows a preview explanation and a negative order statement', () => {
-    expect(checkSentence('Your order is not placed yet.', facts)).toEqual({ ok: true });
-    expect(checkSentence('Confirm the preview to place your order.', facts)).toEqual({ ok: true });
+  it('asks for confirmation without place wording before an order exists', () => {
+    expect(checkSentence('Confirm karein?', facts)).toEqual({ ok: true });
+    expect(checkSentence('Your order is not confirmed yet.', facts)).toEqual({ ok: true });
+    expect(checkSentence('Your order is not placed yet.', facts).ok).toBe(false);
+    expect(checkSentence('Confirm the preview to place your order.', facts).ok).toBe(false);
+    expect(checkSentence('Order place karein?', facts).ok).toBe(false);
+    expect(checkSentence('Shall I place it?', facts).ok).toBe(false);
+  });
+  it('keeps order-action wording distinct from a restaurant name', () => {
+    expect(checkSentence('Try Pizza Place.', { ...facts, restaurants: [{ name: 'Pizza Place' }] })).toEqual({ ok: true });
+    const previousOrder = { status: 'PLACED' as const, items: [], total: 0 };
+    expect(checkSentence('Shall I place another order?', { ...facts, latestOrder: previousOrder }).ok).toBe(false);
+  });
+  it('allows ordinary example dialogue while still rejecting copied instructions', () => {
+    const sentence = 'No safe match under ₹200. Shall I widen the budget?';
+    expect(checkSentence(sentence, { ...facts, userWords: ['200 ke andar'] })).toEqual({ ok: true });
+    const instruction = SKILLS.voice.match(/[\p{L}\p{N}]+/gu)!.slice(2, 10).join(' ');
+    expect(checkSentence(instruction, facts).ok).toBe(false);
   });
   it.each(Object.keys(SKILLS) as (keyof typeof SKILLS)[])('blocks eight copied words from %s even with case and punctuation changes', (name) => {
     const skill = SKILLS[name];

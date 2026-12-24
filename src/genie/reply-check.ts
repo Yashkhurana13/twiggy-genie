@@ -27,17 +27,46 @@ function words(text: string): string[] {
 }
 function normal(text: string): string { return ` ${words(text).join(' ')} `; }
 
+function containsName(full: string, short: string): boolean {
+  const wanted = words(short);
+  let index = 0;
+  for (const word of words(full)) if (word === wanted[index]) index++;
+  return index === wanted.length;
+}
+
 // Only names are used as an index. Descriptions and other catalogue fields never enter a prompt or log.
 const catalogueNames = [...new Set([...dishData, ...restaurantData].map(({ name }) => normal(name)))]
   .sort((a, b) => b.length - a.length);
 const copiedPhrases = new Set(Object.values(SKILLS).flatMap((text) => {
-  const tokens = words(text);
+  const tokens = words(text.split(/\n(?:## Examples\b|User:)/u)[0]);
   return tokens.slice(0, -7).map((_, i) => tokens.slice(i, i + 8).join(' '));
 }));
 
+const numberPattern = String.raw`[+-]?\d(?:[\d,]*\d)?(?:\.\d+)?`;
+const moneyUnit = String.raw`(?:₹|\bRs\.?|\bINR|(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-)`;
+const timeUnit = String.raw`min(?:ute)?s?\b`;
+const rangeSeparator = String.raw`\s*(?:[-–—]|\bto\b)\s*`;
+const rangeValue = `(?:${moneyUnit}\\s*)?(${numberPattern})\\s*(?:${moneyUnit}|${timeUnit})?`;
+const rangePattern = new RegExp(
+  `(?<![\\p{L}\\p{N}.,+-])${rangeValue}(?:${rangeSeparator}${rangeValue})+`, 'giu',
+);
+const rangeValues = new RegExp(`${rangeValue}(?:${rangeSeparator}|$)`, 'giu');
+
+function rangeAmounts(text: string, unit: string): number[] {
+  return [...text.matchAll(rangePattern)].filter((match) => new RegExp(unit, 'i').test(match[0]))
+    .flatMap((match) => [...match[0].trim().matchAll(rangeValues)].map((value) => amount(value[1])));
+}
+
 function prices(text: string): number[] {
-  return [...text.normalize('NFKC').matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:rupees\b|rs\b|\/-)/gi)]
+  text = text.normalize('NFKC');
+  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-)/gi)]
     .map((match) => amount(match[1] ?? match[2]));
+  return [...single, ...rangeAmounts(text, moneyUnit)];
+}
+
+function wholeNumbers(text: string): number[] {
+  return [...text.normalize('NFKC').matchAll(new RegExp(`(?<![\\p{L}\\p{N}.,+-])(${numberPattern})(?![\\p{L}\\p{N}.])`, 'gu'))]
+    .map((match) => amount(match[1])).filter(Number.isFinite);
 }
 
 function amount(text: string): number {
@@ -46,8 +75,10 @@ function amount(text: string): number {
 }
 
 function deliveryTimes(text: string): number[] {
-  return [...text.normalize('NFKC').matchAll(/(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*min(?:ute)?s?\b/gi)]
+  text = text.normalize('NFKC');
+  const single = [...text.matchAll(/(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*min(?:ute)?s?\b/gi)]
     .map((match) => amount(match[1]));
+  return [...single, ...rangeAmounts(text, timeUnit)];
 }
 
 function mentionsLimit(text: string): boolean {
@@ -65,6 +96,11 @@ function placedClaim(text: string): boolean {
     || /ऑर्डर\s+(?:हो\s+गया|कर\s+दिया|कन्फर्म)/u.test(text);
 }
 
+function placeAction(text: string): boolean {
+  // A restaurant name can contain "Place" without proposing an order.
+  return /\b(?:order\s+place|place\s+(?:(?:your|the|an|another|this|my)\s+)?(?:order|it)|place\s+(?:karein|karen|karun|karna|karo))\b/i.test(text);
+}
+
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
   sentence = sentence.normalize('NFKC');
   const tokens = words(sentence);
@@ -72,13 +108,16 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
     return { ok: false, reason: 'Text copied from a skill.' };
   }
   if (!facts.latestOrder && placedClaim(sentence)) return { ok: false, reason: 'No order exists.' };
+  if (placeAction(sentence) || (!facts.latestOrder && /\bplaced\b/i.test(sentence))) {
+    return { ok: false, reason: 'Ask for confirmation without place wording.' };
+  }
   if (facts.latestOrder?.status !== 'CANCELLED' && cancelledClaim(sentence)) {
     return { ok: false, reason: 'No cancelled order exists.' };
   }
 
   const knownPrices = new Set<number>();
   const limit = mentionsLimit(sentence);
-  if (limit) facts.userWords.flatMap(prices).filter(Number.isFinite).forEach((price) => knownPrices.add(price));
+  if (limit) facts.userWords.flatMap(wholeNumbers).forEach((price) => knownPrices.add(price));
   const unitPrices = [...facts.dishes.map(({ price }) => price),
     ...(facts.cart?.items.map(({ dish }) => dish.price) ?? []),
     ...(facts.latestOrder?.items.map(({ unit_price }) => unit_price) ?? []),
@@ -96,7 +135,7 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
     return { ok: false, reason: 'Unknown price.' };
   }
   const knownEtas = new Set(facts.etas);
-  if (limit) facts.userWords.flatMap(deliveryTimes).filter(Number.isFinite).forEach((eta) => knownEtas.add(eta));
+  if (limit) facts.userWords.flatMap(wholeNumbers).forEach((eta) => knownEtas.add(eta));
   if (deliveryTimes(sentence).some((eta) => !Number.isFinite(eta) || !knownEtas.has(eta))) {
     return { ok: false, reason: 'Unknown delivery time.' };
   }
@@ -109,7 +148,7 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
   let remaining = normal(sentence);
   for (const name of catalogueNames) {
     if (!remaining.includes(name)) continue;
-    if (!knownNames.includes(name) && !userWords.some((text) => text.includes(name))) {
+    if (!knownNames.some((full) => containsName(full, name)) && !userWords.some((text) => text.includes(name))) {
       return { ok: false, reason: 'Unknown dish or restaurant.' };
     }
     // Prefer the longest match: a known full dish name may contain a shorter catalogue name.

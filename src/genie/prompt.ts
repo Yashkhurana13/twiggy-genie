@@ -57,15 +57,16 @@ export function buildPrompt(skill: SkillName, s: PromptState): string {
     ['OPTIONS DATA', options], ['LATEST ORDER DATA', latestOrder], ['USUAL ORDERS DATA', usual],
   ].map(([label, value]) => `${label}: ${JSON.stringify(value)}`).join('\n');
   let prompt = render();
+  // Trim usual orders at the normal budget before using extra room for a large cart.
   while (Buffer.byteLength(prompt, 'utf8') > 6000 && usual.length) {
     usual.pop();
     prompt = render();
   }
-  if (Buffer.byteLength(prompt, 'utf8') > 6000) {
+  if (Buffer.byteLength(prompt, 'utf8') > 8000) {
     profile.name = [...profile.name].slice(0, 40).join('');
     prompt = render();
   }
   // Required cart and option facts must stay intact even when caller data is unexpectedly large.
-  if (Buffer.byteLength(prompt, 'utf8') > 6000) throw new RangeError('Required prompt data exceeds 6000 bytes.');
+  if (Buffer.byteLength(prompt, 'utf8') > 8000) throw new RangeError('Required prompt data exceeds 8000 bytes.');
   return prompt;
 }
