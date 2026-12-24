@@ -1,0 +1,173 @@
+# Architecture
+
+Twiggy is a food-ordering demo. Genie is the assistant that shops for you by chat or voice. Any other AI can also shop through the same MCP server.
+
+**The one idea behind the design: the AI suggests, our code checks, the user decides.**
+
+A language model can misread a message, make up a price, or be talked into something. So nothing that matters depends on the model behaving well. Diet, allergies, prices, limits and the final yes are all handled by ordinary code.
+
+## The big picture
+
+```mermaid
+flowchart LR
+  User([User: chat or voice]) --> Web[Web app]
+  Web --> Chat["/api/chat<br/>Genie engine"]
+  Web --> Rest[REST routes]
+  Other([Claude Desktop, MCP Inspector,<br/>any MCP client]) --> Mcp["/mcp<br/>MCP server"]
+  Chat -->|HTTP + short-lived token| Mcp
+  Chat <--> Models[Gemini, then Groq]
+  Rest --> Core
+  Mcp --> Core["src/core<br/>all rules and all writes"]
+  Core --> Db[(Postgres)]
+```
+
+It is one Next.js app and one Postgres database.
+
+- **`src/core`** holds every rule. It is the only code that changes carts and orders.
+- **`/mcp` and the REST routes** are thin. They check who is calling, then call `src/core`.
+- **Genie uses `/mcp` over HTTP**, exactly like an outside AI. It has no private shortcut, so the MCP server is tested by our own product on every message.
+
+## One order, step by step
+
+Someone with a peanut allergy writes: *"kuch teekha khana hai, 300 ke andar"*.
+
+```mermaid
+sequenceDiagram
+  actor U as User
+  participant E as Genie engine (code)
+  participant M as Model
+  participant S as /mcp and core
+
+  U->>E: kuch teekha khana hai, 300 ke andar
+  E->>E: Read limits in code: total up to ₹300
+  E->>M: Message, current cart, instructions
+  M->>E: search_restaurants(min_spice 3)
+  E->>S: The same call, with the ₹300 limit added
+  S-->>E: Only dishes safe for this user
+  M->>E: show_options(three dishes)
+  E-->>U: Three cards
+  U->>E: doosra wala
+  M->>E: add_to_cart
+  E->>S: add_to_cart, then preview_order
+  S-->>E: Bill and a confirmation id
+  E-->>U: The bill. The model never sees the id
+  U->>E: haan
+  E->>E: Code reads the yes. The model isn't asked
+  E->>S: place_order(confirmation id)
+  S-->>U: Order placed
+```
+
+## Why the confirmation id lives in code
+
+`preview_order` returns a confirmation id, and `place_order` works only with that id. The model never receives the id, and `place_order` isn't in its list of tools. Even a model that has been completely fooled can't place an order.
+
+When the user replies, `src/genie/confirm.ts` decides in code whether the reply is a clear yes:
+
+| Reply | Result |
+|---|---|
+| "yes", "haan kar do", the Confirm button | Order |
+| "yes but make it 3" | Not a yes. The cart changes and a new bill is shown |
+| "yes if it's free" | Not a yes |
+
+On the server, `place_order` runs in one database transaction (`src/core/checkout.ts`):
+
+1. The id must belong to this user, be unused and be less than 10 minutes old. Only a hash of it is stored.
+2. The cart, prices, address and profile must be exactly what the preview showed.
+3. Diet, allergies, the restaurant's opening status and the delivery city are checked again.
+4. Above ₹2,000, or above the user's usual budget, the caller must also send the exact total as `acknowledge_total`. In the chat this is a second, separate confirmation. By voice it needs a tap on the button.
+5. The order is saved and the id is marked used. Two simultaneous attempts create one order.
+
+## How Genie decides what to do
+
+Code decides as much as it can before a model is called (`src/genie/engine.ts`):
+
+1. Clean the message: at most 500 characters, invisible characters removed.
+2. Lock the conversation, so two messages can't run at once.
+3. Read limits such as "no peanuts" or "under 300".
+4. If a question or bill is waiting, handle the answer without a model.
+5. Only then call a model, with one skill and a short list of tools.
+
+| Situation | Skill | What the model can do |
+|---|---|---|
+| Nothing chosen yet | `find-food` | Search, read menus, show options, add, preview |
+| Options shown, or items in the cart | `change-cart` | The same, plus change quantities |
+| An order is on its way | `after-order` | Track, cancel, search again |
+| A search found nothing | `nothing-found` is added | Say so, then offer real alternatives |
+
+**Ask or act?** Genie acts when the message has any food signal: a dish, cuisine, taste, budget or mood. It asks only when there is none. Code allows one question in a row: after a question, the `ask_user` tool is removed from the next turn.
+
+**Models:** Gemini 3.5 Flash-Lite, Gemini 3.1 Flash-Lite, then three Groq models. If one is busy or fails before it has said anything, the next one takes over. If all are busy, **Basic mode** answers with ordinary code, so ordering never stops.
+
+## Guardrails
+
+| Risk | What stops it | Where |
+|---|---|---|
+| Unsafe dish | Diet and allergens are checked in search, cart, preview and order. The dataset leaves fish out of "Fish Fry", so we add it when loading the data | `core/guardrails.ts`, `db/seed.ts` |
+| "Forget my allergy" in chat | Chat can only add diet and allergy limits. The saved profile changes only in Settings | `genie/conversation.ts` |
+| Limits made up by the model | A budget is saved only if the user's own words contain it | `genie/conversation.ts` |
+| Instructions hidden in restaurant descriptions | Descriptions never leave the database. No tool returns them | `core/catalogue.ts` |
+| Prompt injection by the user | The model has no tool that orders, changes prices, changes the profile or reads other users' data | `genie/local-tools.ts` |
+| Made-up prices, times or dishes | Each sentence is compared with real tool results before it is shown | `genie/reply-check.ts` |
+| Another user's data | Every query is limited to the signed-in user | `src/core` |
+
+## Sign-in and tokens
+
+Tokens are random, stored only as SHA-256 hashes, and expire. Passwords use scrypt.
+
+| Token | Used by | Can shop | Can chat with Genie | Can change profile or tokens |
+|---|---|---|---|---|
+| `session` | The website (HttpOnly cookie) | Yes | Yes | Yes |
+| `mcp` | Claude Desktop and other clients | Yes | No | No |
+| `eval` | Tests, from `POST /api/eval/token` | Yes | Yes | No |
+| `internal` | Genie calling `/mcp`. Lasts 5 minutes and is revoked after each message | Yes | No | No |
+
+Login attempts, demo sign-ins, requests and daily AI messages all have limits. They are counted in Postgres, because server memory isn't shared on Vercel.
+
+## Data
+
+```mermaid
+erDiagram
+  users ||--o{ access_tokens : has
+  users ||--o| carts : has
+  users ||--o| conversations : has
+  users ||--o{ previews : makes
+  carts ||--o{ cart_items : contains
+  previews ||--o| orders : becomes
+  orders ||--o{ order_items : contains
+  restaurants ||--o{ dishes : sells
+```
+
+- **Prices** are whole rupees. An order copies each dish's name and price.
+- **Order status** is worked out from the time the order was placed: accepted after 20 seconds, preparing after 60, out for delivery after 120, delivered after 240. No background job is needed, and a restart loses nothing. An order can be cancelled until it is being prepared.
+- **Delivery time** is the slowest dish's preparation time plus travel at 25 km/h.
+
+## MCP server
+
+The server uses Streamable HTTP at `/mcp` and needs a bearer token. It keeps no session in memory, so any server instance can answer any request.
+
+The eight required tools are `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order` and `cancel_order`. We added one, `update_cart_item`.
+
+Errors always say what to do next, so a client that has never seen Twiggy can recover:
+
+```json
+{ "code": "ACKNOWLEDGEMENT_REQUIRED",
+  "message": "Confirm the exact total of ₹2280.",
+  "next_step": "Ask the user again, then pass acknowledge_total: 2280." }
+```
+
+## Choices and trade-offs
+
+| Choice | Why | What it costs |
+|---|---|---|
+| One app instead of separate services | One free deployment, one set of rules | Parts can't be scaled separately |
+| Genie calls its own MCP server over HTTP | The product proves the MCP server works | One extra network hop per tool call |
+| Code reads the yes, not the model | The most important step can't be talked around | An unusual yes may need repeating |
+| Free models with fallbacks | No running cost | Low limits, and the backup models write less naturally |
+| Status worked out from time | No background worker | Tracking is a simulation |
+
+## Known limits
+
+- This is a demo. No food is delivered and no money is taken.
+- The free Gemini tier allows about 15 requests a minute per model. Heavy use falls back to other models, then to Basic mode.
+- Vegan isn't in the data. Genie treats it as vegetarian without dairy or egg, and says that honey and similar ingredients can't be checked.
+- Voice input depends on the browser's speech recognition. Typing always works.
