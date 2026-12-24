@@ -96,6 +96,10 @@ sequenceDiagram
   L->>M: search_restaurants(min_spice 3, max_price 300, max_eta_minutes 30, exclude_allergens peanut)
   M->>C: search with the user's profile
   C-->>L: safe matches only
+  L->>G: show_options(3 dishes)
+  G-->>U: three cards, each with a short reason
+  U->>G: the second one
+  G->>L: message and the saved options
   L->>M: add_to_cart(dish_id, quantity 1)
   M->>C: check guardrails, then write
   L->>M: preview_order()
@@ -131,7 +135,7 @@ src/
     auth.ts            passwords, sessions, tokens
     errors.ts          error codes shared by REST and MCP
   mcp/                 tool definitions and schemas
-  genie/               agent loop, confirmation gate, model router, rule-based mode
+  genie/               agent loop, skills, reply check, confirmation gate, model router, rule-based mode
   db/                  schema, migrations, seed
 evals/                 eval script and results
 data/                  the dataset, unchanged
@@ -280,12 +284,41 @@ Each message goes through these steps:
 
 1. **Confirmation gate (code).** If a preview is waiting and the whole message is a clear yes ("yes", "go ahead", "haan", "kar do") or the Confirm button, code calls `place_order`. A clear no drops the preview. Anything else, such as "yes but make it two", goes to the model and the old preview stops counting.
 2. **Second confirmation (code).** If the preview needs acknowledgement, the first yes brings a second question that states the exact total. Only a second yes places the order.
-3. **Model loop.** The model gets short instructions, recent messages, the profile, the current cart and the user's usual orders. It can take up to 8 steps with the MCP tools.
-4. **Preview.** The preview card is drawn from the tool's result, not from the model's words.
+3. **Model loop.** Code picks the skill for the situation (see below). The model gets that skill, recent messages, the profile, the current cart, the options last shown and the user's usual orders. It can take up to 8 steps with the MCP tools.
+4. **Three options (Yash's decision).** When several dishes fit, Genie shows three and waits for the user to choose. See "Showing options".
+5. **Preview.** After the choice, Genie adds the dish and previews the cart. The preview card is drawn from the tool's result, not from the model's words.
+6. **Reply check (code).** Each sentence is checked before it's sent to the browser. See "Reply check".
 
 **The model never receives `place_order`.** It isn't in its tool list, so no prompt or injected text can make Genie order.
 
 **Ask or act.** The model has one extra local tool, `ask_user(question, options)`, which ends the turn. It should ask only when there's no usable signal (no dish, cuisine, taste, price or restaurant), when "make it two" has nothing to refer to, or when a named restaurant doesn't exist. After one question in a row, code removes the tool, so Genie has to act on its best guess and show a preview.
+
+**Showing options.** The model calls a local tool, `show_options(dish_ids, reasons)`, which ends the turn.
+- Code accepts only dishes returned by a search in this conversation, and draws the cards from that data. The model writes only the short reason for each.
+- The three should differ in a useful way, such as best rated, cheapest and fastest.
+- The options are saved in the conversation, so "the second one" and "the cheaper one" work. Tapping a card also works.
+- Genie shows fewer when fewer fit. It skips this step when only one dish fits, when the user names a dish and restaurant, or when they say "you choose".
+- Showing options doesn't count as the one clarifying question.
+
+**Skills.** Each skill is a short instruction file in `genie/skills/`, with its own list of allowed tools. Code chooses by state, not by asking a model:
+
+| Situation | Skill | Tools |
+|---|---|---|
+| No order in progress | find-food | search, menu, add, preview, show_options, ask_user |
+| Options just shown, or cart has items | change-cart | the same, plus update and view cart |
+| Latest order is still active, and the cart is empty | after-order | track, cancel, search, menu, show_options, ask_user |
+| Last search found nothing | nothing-found (added to the current skill) | unchanged |
+
+A shared `voice` file is always included. Smaller prompts also use less of the free quota.
+
+**Personality.** Genie talks like a helpful friend who knows the local food:
+- Short messages, usually one to three sentences, in the user's own language and tone, including Hinglish.
+- It gives a reason with a suggestion ("this one's fastest") and reacts to what the user said.
+- It varies its wording, uses at most one emoji, and avoids phrases like "As an AI" or "I have successfully added".
+- It stays plain and direct about allergies, money and problems.
+- It never claims to be a person. If asked, it says it's Twiggy's AI assistant. It doesn't invent tastes or experiences ("I ate this yesterday").
+
+**Reply check.** Prices, dish names and restaurant names in a sentence must come from tool results or the user's own words. "Order placed" is allowed only when an order exists. A sentence that fails is replaced with one built from real data, and the failure is logged for the evals.
 
 **When nothing fits**, Genie says so and offers the closest safe option. It never drops an allergen or diet rule to find a match. It may offer to relax price, time or cuisine, and says which one.
 
@@ -296,6 +329,7 @@ Each message goes through these steps:
 **Chat history is stored on the server**, so a browser can't fake an earlier assistant message or a pending confirmation.
 
 ### 6.11 Model router and quotas
+- **The main model is chosen by score.** Before the final eval run, the free candidates answer the same subset of intents, and the best one goes first. The order below is the starting point.
 - Order: Gemini Flash-Lite, Groq `openai/gpt-oss-120b`, an OpenRouter free model, then rule-based mode. Model names are settings.
 - On a rate limit, server error or timeout, the router moves on and skips that provider for a cooling-off period. It switches only between steps, never in the middle of a streamed sentence.
 - Tool results sent to the model are trimmed and history is capped, to fit Groq's 8,000 tokens a minute.
@@ -314,6 +348,9 @@ Pages: landing with sign-in and demo logins, chat, orders and settings. On a wid
 `pnpm eval` runs all 40 intents end to end through Genie, each with a fresh user from `/api/eval/token`.
 
 - Pass or fail is judged by code from the tool trace, cart and orders, not by another model.
+- When Genie shows options, the script picks the first one, so the run continues to the preview.
+- Extra conversation cases cover choosing by position, changing one's mind, Hinglish, and limits given halfway through.
+- Each failure and the change it led to is recorded in the README.
 - Where the intent expects a confirmation, the script checks that nothing was ordered before "yes", then says yes and checks the order.
 - **Requests the data can't meet:** 5 (no paneer biryani in Pune), 6 (no Spice House 7), 15 and 29 (no chicken biryani in Delhi or Pune), 20 and 34 (no matching dessert under ₹150 in Mumbai or Hyderabad), and the vegetarian soy-free Chinese requests. These pass if Genie says the item isn't available, orders nothing, and any alternative it offers is safe. The script never says yes to an alternative.
 - Each of the 40 counts in the headline score, and the report also splits it into "can be met" and "can't be met".
