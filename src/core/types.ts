@@ -1,0 +1,21 @@
+export const DIETS = ['veg', 'jain', 'eggetarian', 'nonveg'] as const;
+export type Diet = (typeof DIETS)[number];
+export const ALLERGENS = ['peanut', 'tree_nut', 'dairy', 'gluten', 'soy', 'egg', 'shellfish', 'fish'] as const;
+export type Allergen = (typeof ALLERGENS)[number];
+export const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'] as const;
+export type City = (typeof CITIES)[number];
+export type Profile = {
+  userId: string;
+  name: string;
+  diet: Diet;
+  allergens: Allergen[];
+  defaultBudget: number | null;
+  city: City;
+  lat: number;
+  lng: number;
+  addressText: string;
+};
+export type OrderRules = { diets: Diet[]; allergens: Allergen[]; maxTotal: number | null };
+export const NO_RULES: OrderRules = { diets: [], allergens: [], maxTotal: null };
+export const ORDER_STATUSES = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
