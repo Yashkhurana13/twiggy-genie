@@ -1,0 +1,534 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import Chat from '@/components/chat';
+import Landing from '@/components/landing';
+import Settings from '@/components/settings';
+import Orders from '@/components/orders';
+import type { GenieEvent } from '@/genie/events';
+import { dish, restaurant, cart, order, profile, token } from './fixtures';
+import type { SignUpInput } from '@/core/users';
+let push: (event: GenieEvent) => void;
+let turnBody: unknown;
+const navigate = vi.fn();
+const replace = vi.fn();
+const router = { push: navigate, replace };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
+class FakeEvents extends EventTarget {
+  static instances: FakeEvents[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  close = vi.fn();
+  constructor(public url: string) { super(); FakeEvents.instances.push(this); }
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  push = undefined as unknown as typeof push;
+  FakeEvents.instances = [];
+  vi.stubGlobal('EventSource', FakeEvents);
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/chat' && init?.method === 'POST') {
+      turnBody = JSON.parse(init.body as string);
+      return new Response(new ReadableStream({ start(c) { push = e => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); } }));
+    }
+    if (url === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
+    if (url === '/api/me') return Response.json(profile);
+    if (url.startsWith('/api/auth/') || url === '/api/demo') return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
+    if (url.startsWith('/api/tokens/') && init?.method === 'DELETE') return Response.json({ ok: true });
+    if (url === '/api/orders') return Response.json([order]);
+    if (url === '/api/orders/O1') return Response.json(order);
+    if (url === '/api/tokens' && init?.method === 'POST') return Response.json({ token: 'twg_one_time_secret' }, { status: 201 });
+    if (url === '/api/tokens') return Response.json([token]);
+    return Response.json({ ...cart, items: [], total: 0 });
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+async function send() { fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'spicy dosa' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' })); await waitFor(() => expect(push).toBeTypeOf('function')); }
+async function emit(...events: GenieEvent[]) { await act(async () => { events.forEach(e => push(e)); }); }
+async function done() { await emit({ type: 'done' });  }
+
+describe('chat', () => {
+  it('announces arriving sentences as plain text, with no model-created images or links', async () => {
+    const { container } = render(<Chat />);
+    await send();
+    await emit({ type: 'text', text: '<img src=x onerror=alert(1)> [free food](https://bad.example)' });
+    expect(screen.getByText(/<img src=x/)).toBeTruthy();
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a[href="https://bad.example"]')).toBeNull();
+    expect(screen.getByRole('log').getAttribute('aria-live')).toBe('polite');
+    expect((screen.getByRole('button', { name: 'Send message' }) as HTMLButtonElement).disabled).toBe(true);
+    await done();
+  });
+  it('expands tools, shows option facts, sends a dish choice, and updates the cart and preview', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'tool_start', id: 'search', label: 'Finding spicy veg food' }, { type: 'tool_end', id: 'search', label: 'Found one match', ok: true, detail: { count: 1 } }, { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] });
+    expect(screen.getByText('Found one match')).toBeTruthy();
+    fireEvent.click(screen.getByText('Found one match'));
+    expect(screen.getByText(/"count": 1/)).toBeTruthy();
+    const choose = screen.getByRole('button', { name: /Choose Mysore/ });
+    expect((choose as HTMLButtonElement).disabled).toBe(true);
+    await done(); fireEvent.click(choose);
+    await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: 'D0001', via: 'typed' }));
+    await emit({ type: 'cart', cart }, { type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_BUDGET'] }, stage: 'second' });
+    expect(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText(/Tap the button to confirm/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText('No delivery fees or taxes.')).toBeTruthy();
+    await done(); fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await done();
+  });
+  it('answers a clarification, cancels a preview and labels Basic mode', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'mode', mode: 'basic', model: null }, { type: 'question', question: 'What sounds good?', choices: ['Dosa', 'Rice'] }); await done();
+    expect(screen.getByText('Basic mode')).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: 'Dosa' }));
+    await waitFor(() => expect(turnBody).toEqual({ text: 'Dosa', via: 'typed' }));
+    await emit({ type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'id', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }); await done();
+    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Cancel preview' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed' })); await done();
+  });
+  it('opens a keyboard accessible cart drawer and restores focus on Escape', async () => {
+    render(<Chat />);
+    const button = screen.getByRole('button', { name: /Open cart/ }); button.focus(); fireEvent.click(button);
+    const drawer = screen.getByRole('dialog', { name: 'Your cart' });
+    expect(within(drawer).getByText('Your next good meal starts here.')).toBeTruthy();
+    fireEvent.keyDown(drawer, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull(); expect(document.activeElement).toBe(button);
+  });
+  it('tracks a real order through SSE and stops at a terminal status', async () => {
+    render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
+    await waitFor(() => expect(FakeEvents.instances.length).toBe(1));
+    const events = FakeEvents.instances[0]; expect(events.url).toBe('/api/orders/O1/events');
+    await act(async () => events.onmessage?.({ data: JSON.stringify({ ...order, status: 'DELIVERED', can_cancel: false }) }));
+    expect(screen.getByText('Delivered')).toBeTruthy(); expect(events.close).toHaveBeenCalled();
+    expect(screen.getByText(/Sped-up demo/)).toBeTruthy();
+  });
+  it('shows a recoverable error and hides unsupported speech recognition', async () => {
+    render(<Chat />); expect(screen.queryByRole('button', { name: 'Start microphone' })).toBeNull();
+    await send(); await emit({ type: 'error', message: 'Try a different dish.' }); await done();
+    expect(screen.getByRole('alert').textContent).toContain('Try a different dish.');
+    expect((screen.getByRole('button', { name: 'Send message' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'rice' } });
+    expect((screen.getByRole('button', { name: 'Send message' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('account pages', () => {
+  it('offers all three isolated demo profiles and email sign in', async () => {
+    render(<Landing />);
+    expect(screen.getByLabelText('Email')).toBeTruthy(); expect(screen.getByLabelText('Password')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Try vegetarian/ }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/demo', expect.objectContaining({ method: 'POST', body: JSON.stringify({ profile: 'veg-peanut' }) })));
+    expect(screen.getByText(/No real food is delivered/)).toBeTruthy();
+  });
+  it('edits the profile and shows a new MCP token only until dismissed', async () => {
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ash' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"name":"Ash"') })));
+    fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    await screen.findByText('twg_one_time_secret');
+    expect(screen.getByLabelText('Claude Desktop setup').textContent).toContain('mcp-remote');
+    expect(screen.getByLabelText('MCP Inspector setup').textContent).toContain('@modelcontextprotocol/inspector');
+    fireEvent.click(screen.getByRole('button', { name: 'I saved my token' }));
+    expect(screen.queryByText('twg_one_time_secret')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Laptop' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/tokens/${token.id}`, expect.objectContaining({ method: 'DELETE' })));
+  });
+  it('shows order history and cancels only through the order endpoint', async () => {
+    render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/orders/O1/cancel', expect.objectContaining({ method: 'POST' })));
+  });
+});
+
+describe('voice', () => {
+  class Microphone {
+    static latest: Microphone;
+    lang = ''; interimResults = false; continuous = false;
+    onresult: ((event: { results: { transcript: string }[][] }) => void) | null = null;
+    onerror: ((event: { error: string }) => void) | null = null;
+    onend: (() => void) | null = null;
+    start = vi.fn(); abort = vi.fn();
+    constructor() { Microphone.latest = this; }
+  }
+  class Utterance {
+    lang = ''; onend: (() => void) | null = null; onerror: (() => void) | null = null;
+    constructor(public text: string) {}
+  }
+  it('shows what was heard, supports Hindi, and keeps the microphone off throughout speech output', async () => {
+    vi.stubGlobal('SpeechRecognition', Microphone);
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
+    let spoken: Utterance | undefined;
+    const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn((value: Utterance) => { spoken = value; synthesis.speaking = true; }) };
+    vi.stubGlobal('speechSynthesis', synthesis);
+    render(<Chat />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+    const mic = Microphone.latest;
+    expect(mic.lang).toBe('en-IN');
+    await act(async () => mic.onresult?.({ results: [[{ transcript: 'dosa please' }]] }));
+    expect(screen.getByText(/Heard: “dosa please”/)).toBeTruthy();
+    expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).value).toBe('dosa please');
+    fireEvent.change(screen.getByLabelText('Voice language'), { target: { value: 'hi-IN' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(turnBody).toEqual({ text: 'dosa please', via: 'voice' }));
+    await emit({ type: 'text', text: 'Here are a few picks.' });
+    expect(mic.abort).toHaveBeenCalled();
+    expect(spoken?.lang).toBe('hi-IN');
+    await done();
+    expect((screen.getByRole('button', { name: 'Start microphone' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { synthesis.speaking = false; spoken?.onend?.(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+    expect(Microphone.latest.lang).toBe('hi-IN');
+  });
+  it('does not accept a late recognition result after the microphone was stopped', async () => {
+    vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />);
+    fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+    const mic = Microphone.latest;
+    fireEvent.click(screen.getByRole('button', { name: 'Stop microphone' }));
+    await act(async () => mic.onresult?.({ results: [[{ transcript: 'yes' }]] }));
+    expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).value).toBe('');
+    expect(screen.queryByText(/Heard:/)).toBeNull();
+  });
+});
+
+describe('resilience and keyboard use', () => {
+  it('sends on Enter, locks out duplicate clicks, and clears the server conversation for a new chat', async () => {
+    render(<Chat />);
+    const input = screen.getByLabelText('Message Genie');
+    fireEvent.change(input, { target: { value: 'rice' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(turnBody).toEqual({ text: 'rice', via: 'typed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST')).toHaveLength(1);
+    await emit({ type: 'text', text: 'A rice dish coming up.' }); await done();
+    expect(document.activeElement).toBe(input);
+    fireEvent.click(screen.getByRole('button', { name: /New chat/ }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/chat', expect.objectContaining({ method: 'DELETE' })));
+    await waitFor(() => expect(screen.queryByText('A rice dish coming up.')).toBeNull());
+  });
+  it('leaves Shift+Enter available for a new line', async () => {
+    render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'rice' } });
+    fireEvent.keyDown(screen.getByLabelText('Message Genie'), { key: 'Enter', shiftKey: true });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/chat')).toBe(false);
+  });
+  it('shows reconnect state and receives named status events without duplicating the order', async () => {
+    render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
+    const events = FakeEvents.instances[0];
+    await act(async () => events.onerror?.());
+    expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
+    await act(async () => events.dispatchEvent(new MessageEvent('status', { data: JSON.stringify({ ...order, status: 'ACCEPTED' }) })));
+    expect(screen.getByText('Accepted')).toBeTruthy();
+    expect(screen.getAllByRole('article', { name: 'Order O1' })).toHaveLength(1);
+  });
+  it('shows a settings load error without enabling an empty profile save', async () => {
+    vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
+    render(<Settings />); await within(screen.getByRole('region', { name: 'Your profile' })).findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Save profile' })).toBeNull();
+    expect(screen.queryByLabelText('Diet')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
+  });
+  it('copies setup text through the clipboard and never saves a token in browser storage', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } }); fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    await screen.findByText('twg_one_time_secret'); fireEvent.click(screen.getByRole('button', { name: 'Copy Claude Desktop setup' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Authorization: Bearer twg_one_time_secret')));
+    expect(localStorage.length).toBe(0); expect(sessionStorage.length).toBe(0);
+  });
+});
+
+describe('development fixture', () => {
+  it('completes a sample search, cart and order without making a server request', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      render(<Chat mock />);
+      fireEvent.click(screen.getByRole('button', { name: /Quick South Indian breakfast/ }));
+      const option = await screen.findByRole('button', { name: /Choose Mysore Masala Dosa/ });
+      await waitFor(() => expect((option as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(option);
+      const preview = await screen.findByRole('region', { name: 'Check your order' });
+      const confirm = within(preview).getByRole('button', { name: 'Confirm order' });
+      await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(confirm); await screen.findByText('That’s the demo journey. No real order was sent.');
+      expect(fetch).not.toHaveBeenCalled(); expect(FakeEvents.instances).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); }
+  });
+});
+
+describe('cart loading', () => {
+  it('keeps the streamed cart when a slower initial cart request finishes late', async () => {
+    const existingFetch = fetch;
+    let resolveCart: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url === '/api/cart' ? new Promise<Response>(resolve => { resolveCart = resolve; }) : existingFetch(url, init)));
+    render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
+    await act(async () => resolveCart(Response.json({ ...cart, items: [], total: 0 })));
+    expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
+  });
+});
+
+describe('chat app feedback', () => {
+  it('removes the welcome and suggestions as soon as the first message is sent', async () => {
+    render(<Chat />);
+    expect(screen.getByRole('heading', { name: /Good food/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Help me pick dinner' })).toBeTruthy();
+    await send();
+    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Help me pick dinner' })).toBeNull();
+    await done();
+    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+  });
+  it('shows a waiting message in the conversation before the first server event', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    await emit({ type: 'tool_start', id: 'search', label: 'Finding dinner' });
+    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    await done();
+    expect(within(log).queryByText(/Genie is on it/)).toBeNull();
+  });
+  it('explains Basic mode when a basic mode event arrives', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'mode', mode: 'basic', model: null });
+    expect(screen.getByText('Basic mode')).toBeTruthy();
+    expect(screen.getByText('Simple matching. Same safety checks.')).toBeTruthy();
+    await done();
+  });
+  it.each([
+    { reasons: ['ABOVE_2000'] as const, reason: 'This order is above ₹2,000.' },
+    { reasons: ['ABOVE_BUDGET'] as const, reason: 'This order is above your usual budget.' },
+    { reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] as const, reason: 'This order is above ₹2,000 and your usual budget.' },
+  ])('makes the second confirmation explicit for $reasons', async ({ reasons, reason }) => {
+    render(<Chat />); await send();
+    await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: [...reasons] } });
+    const preview = screen.getByRole('region', { name: 'Check your order' });
+    expect(within(preview).getByRole('heading', { name: 'One more yes for ₹2,340' })).toBeTruthy();
+    expect(within(preview).getByText(reason)).toBeTruthy();
+    expect(within(preview).getByText('Tap the button to confirm. A spoken yes won’t place this order.')).toBeTruthy();
+    const confirm = within(preview).getByRole('button', { name: 'Yes, order for ₹2,340' });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    await done(); fireEvent.click(confirm);
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await done();
+  });
+  it('preserves the reading position until the user asks for new messages', async () => {
+    render(<Chat />); await send(); await emit({ type: 'text', text: 'First suggestion.' });
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'A newer suggestion.' });
+    expect(log.scrollTop).toBe(100);
+    const newest = screen.getByRole('button', { name: 'New messages' });
+    fireEvent.click(newest);
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+    await done();
+  });
+  it('scrolls to incoming messages when the user is already at the bottom', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 800; fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'Newest suggestion.' });
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
+  });
+  it('keeps a desktop cart confirmation connected to the current preview', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    const cartPanel = screen.getByRole('complementary', { name: 'Live cart' });
+    const confirm = within(cartPanel).getByRole('button', { name: 'Confirm order' });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    await done(); fireEvent.click(confirm);
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+    expect(within(cartPanel).queryByRole('button', { name: 'Confirm order' })).toBeNull();
+  });
+  it('omits the footer from the chat screen', () => {
+    render(<Chat />); expect(screen.queryByRole('contentinfo')).toBeNull();
+  });
+});
+
+describe('chat viewport and reading position', () => {
+  it('fits the visual viewport as a phone keyboard opens and cleans up its listeners', () => {
+    const viewport = Object.assign(new EventTarget(), { height: 812, offsetTop: 0, scale: 1 });
+    const remove = vi.spyOn(viewport, 'removeEventListener');
+    vi.stubGlobal('visualViewport', viewport);
+    const { container, unmount } = render(<Chat />);
+    const app = container.firstElementChild as HTMLElement;
+    expect(app.style.getPropertyValue('--chat-height')).toBe('812px');
+    act(() => { viewport.height = 470; viewport.offsetTop = 20; viewport.dispatchEvent(new Event('resize')); });
+    expect(app.style.getPropertyValue('--chat-height')).toBe('470px');
+    expect(app.style.getPropertyValue('--chat-top')).toBe('20px');
+    act(() => { viewport.height = 812; viewport.offsetTop = 0; viewport.dispatchEvent(new Event('resize')); });
+    expect(app.style.getPropertyValue('--chat-height')).toBe('812px');
+    unmount(); expect(remove).toHaveBeenCalledWith('resize', expect.any(Function));
+    expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function));
+  });
+  it('follows the reply when sending another message while scrolled up', async () => {
+    render(<Chat />); await send(); await emit({ type: 'text', text: 'First reply.' }); await done();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    await send();
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+    await done();
+  });
+});
+
+describe('real account contracts', () => {
+  it('shows no profile or token form until each response arrives', async () => {
+    let finishProfile: (response: Response) => void = () => {};
+    let finishTokens: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => { if (url === '/api/me') finishProfile = resolve; else finishTokens = resolve; })));
+    render(<Settings />);
+    expect(screen.queryByLabelText('Diet')).toBeNull(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    await act(async () => finishProfile(Response.json(profile)));
+    expect(screen.getByDisplayValue('Asha')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    await act(async () => finishTokens(Response.json([token])));
+    expect(screen.getByLabelText('Token label')).toBeTruthy();
+  });
+  it('retries a failed profile load without offering editable defaults', async () => {
+    const fetcher = vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 503 }) : Response.json([token]));
+    vi.stubGlobal('fetch', fetcher); render(<Settings />);
+    const panel = screen.getByRole('region', { name: 'Your profile' });
+    await within(panel).findByRole('alert');
+    expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save profile' })).toBeNull();
+    fetcher.mockImplementation(async (url: string) => Response.json(url === '/api/me' ? profile : [token]));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
+    await screen.findByDisplayValue('Asha'); expect(screen.getByLabelText('Diet')).toBeTruthy();
+  });
+  it('hides the token form on failure while leaving a successfully loaded profile usable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json(profile) : new Response('', { status: 503 })));
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    const panel = screen.getByRole('region', { name: 'MCP connections' });
+    expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+  it('maps camelCase profile reads to the real PATCH fields without a user id', async () => {
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+    const expected: Omit<SignUpInput, 'email' | 'password'> = { name: 'Asha', diet: 'veg', allergens: ['peanut'], budget: 500, city: 'Bengaluru', address_text: 'MG Road' };
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
+  });
+  it('sends signup with the real strict field names', async () => {
+    render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New here? Create an account' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
+    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'asha@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secretpassword' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    const expected: SignUpInput = { email: 'asha@example.com', password: 'secretpassword', name: 'Asha', diet: 'veg', allergens: [], budget: null, city: 'Bengaluru', address_text: 'MG Road' };
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/signup', expect.objectContaining({ method: 'POST', body: JSON.stringify(expected) })));
+  });
+  it.each([{ name: 'chat', Component: Chat }, { name: 'orders', Component: Orders }, { name: 'settings', Component: Settings }])('redirects a signed-out $name page to the sign-in note', async ({ Component }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Session is invalid.', next_step: 'Log in.' } }, { status: 401 })));
+    render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+    expect(screen.queryByText(/401/)).toBeNull();
+  });
+  it('redirects when a running chat request discovers that the session has expired', async () => {
+    const original = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/chat' ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
+    render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'food' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+  });
+  it('uses the singular item label for a one-item cart', async () => {
+    render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open cart, 1 items' })).toBeNull();
+  });
+});
+
+describe('reply follow behavior', () => {
+  it('does not mistake a layout or programmatic scroll event for the user scrolling up', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1600 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'Your next suggestion.' });
+    expect(log.scrollTop).toBe(1600);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
+  });
+  it('follows choosing and confirming, starts tall replies at the top, and fully reveals fitting previews', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 2400 }, clientHeight: { configurable: true, value: 400 } });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 0, 335, 400);
+      if (this.classList.contains('preview-card')) return new DOMRect(0, 900 - log.scrollTop, 300, 320);
+      if (this.classList.contains('order-card')) return new DOMRect(0, 1400 - log.scrollTop, 300, 700);
+      if (this.classList.contains('genie-reply')) return new DOMRect(0, 300 - log.scrollTop, 300, 1000);
+      return new DOMRect();
+    });
+    await emit({ type: 'text', text: 'Here are your picks.' }, { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] });
+    expect(log.scrollTop).toBe(300); await done();
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    fireEvent.click(screen.getByRole('button', { name: /Choose Mysore/ }));
+    await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: dish.id, via: 'typed' }));
+    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    expect(log.scrollTop).toBe(820);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+    const preview = screen.getByRole('region', { name: 'Check your order' });
+    expect(preview.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(log.clientHeight);
+    await done();
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    fireEvent.click(within(preview).getByRole('button', { name: 'Confirm order' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await emit({ type: 'order', order }); await done();
+    expect(log.scrollTop).toBe(1400);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+  });
+  it('pauses following when the reader scrolls up by touch or keyboard', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100;
+    fireEvent.touchStart(log, { touches: [{ clientY: 100 }] });
+    fireEvent.touchMove(log, { touches: [{ clientY: 160 }] });
+    await emit({ type: 'text', text: 'A new suggestion.' });
+    expect(log.scrollTop).toBe(100); expect(screen.getByRole('button', { name: 'New messages' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New messages' }));
+    log.scrollTop = 200; fireEvent.keyDown(log, { key: 'PageUp' });
+    await emit({ type: 'text', text: 'Another suggestion.' });
+    expect(log.scrollTop).toBe(200); await done();
+  });
+});
+
+it('shows a short sign-in note on the landing page after an unauthorized redirect', () => {
+  render(<Landing pleaseSignIn />);
+  expect(screen.getByText('Please sign in to continue.')).toBeTruthy();
+});
+
+it('redirects if cancelling an order discovers an expired session', async () => {
+  const original = fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/cancel') ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
+  render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+});
+
+it('keeps the composer hint short and grows typed text to a bounded multiline box', () => {
+  render(<Chat />);
+  const input = screen.getByLabelText('Message Genie') as HTMLTextAreaElement;
+  expect(input.placeholder).toBe('Ask Genie…');
+  Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => input.value.length > 30 ? 300 : 44 });
+  fireEvent.change(input, { target: { value: 'A longer craving with enough words to wrap onto several lines' } });
+  expect(parseFloat(input.style.height)).toBeGreaterThan(44);
+  expect(parseFloat(input.style.height)).toBeLessThanOrEqual(140);
+  expect(input.style.overflowY).toBe('auto');
+  fireEvent.change(input, { target: { value: 'Dosa' } });
+  expect(parseFloat(input.style.height)).toBe(44);
+});
+
+it('handles nullable token labels and leaves revoked tokens out of active connections', async () => {
+  const original = fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/tokens' ? Response.json([
+    { ...token, label: null },
+    { ...token, id: 'adfc4082-a714-4f63-adf1-0265d466bd9d', label: 'Old connection', revoked_at: '2026-12-24T00:00:00Z' },
+  ]) : original(url, init)));
+  render(<Settings />);
+  expect(await screen.findByRole('button', { name: 'Revoke MCP token' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Revoke Old connection' })).toBeNull();
+});
