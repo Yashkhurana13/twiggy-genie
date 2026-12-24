@@ -5,7 +5,7 @@ import { OrderOut } from '@/core/schemas';
 import { api, requiresSignIn, rupees, statusLabel } from '@/lib/chat-client';
 import { ErrorNotice } from './shell';
 
-export function useOrderTracking(orderId: string | undefined, onOrder: (order: OrderOut) => void, enabled = true) {
+export function useOrderTracking(orderId: string | undefined, onOrder: (order: OrderOut) => void, enabled = true, onSignInRequired?: () => void) {
   const router = useRouter();
   const [connection, setConnection] = useState('');
   useEffect(() => {
@@ -13,6 +13,11 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
     const source = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/events`);
     let stopped = false;
     const abort = new AbortController();
+    function signIn() {
+      stopped = true; source.close();
+      setConnection('Order updates are paused until you sign in.');
+      if (onSignInRequired) onSignInRequired(); else router.replace('/?signin=1');
+    }
     function update(order: OrderOut) {
       if (stopped) return;
       onOrder(order); setConnection('');
@@ -26,7 +31,7 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
         else update(OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId!)}`, { signal: abort.signal })));
       } catch (e) {
         if (stopped) return;
-        if (requiresSignIn(e)) { source.close(); router.replace('/?signin=1'); return; }
+        if (requiresSignIn(e)) { signIn(); return; }
         setConnection('Checking the latest status…');
       }
     }
@@ -39,29 +44,30 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
         update(OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId)}`, { signal: abort.signal })));
         if (!stopped) setConnection('Reconnecting to order updates…');
       }
-      catch (e) { if (!stopped && requiresSignIn(e)) { source.close(); router.replace('/?signin=1'); } }
+      catch (e) { if (!stopped && requiresSignIn(e)) signIn(); }
     };
     return () => { stopped = true; abort.abort(); source.close(); };
-  }, [orderId, onOrder, enabled, router]);
+  }, [orderId, onOrder, enabled, onSignInRequired, router]);
   return connection;
 }
-export default function OrderCard({ order, onChange, disabled = false, track = true }: { order: OrderOut; onChange: (order: OrderOut) => void; disabled?: boolean; track?: boolean }) {
+export default function OrderCard({ order, onChange, disabled = false, track = true, onSignInRequired }: { order: OrderOut; onChange: (order: OrderOut) => void; disabled?: boolean; track?: boolean; onSignInRequired?: () => void }) {
   const router = useRouter();
   const active = order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
-  const connection = useOrderTracking(order.id, onChange, active && track);
+  const connection = useOrderTracking(order.id, onChange, active && track, onSignInRequired);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function cancel() {
     setBusy(true); setError('');
     try { onChange(await api<OrderOut>(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' })); }
     catch (e) {
-      if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { if (onSignInRequired) onSignInRequired(); else router.replace('/?signin=1'); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t cancel. Refresh the order status.');
     }
     finally { setBusy(false); }
   }
-  return <article className="order-card" aria-label={`Order ${order.id}`}>
-    <div className="section-line"><span className="eyebrow">Order {order.id}</span><strong className="status-badge">{statusLabel(order.status)}</strong></div>
+  const orderLabel = `Order #${order.id.slice(0, 6)}`;
+  return <article className="order-card" aria-label={orderLabel}>
+    <div className="section-line"><span className="eyebrow" title={order.id}>{orderLabel}</span><strong className="status-badge">{statusLabel(order.status)}</strong></div>
     <h3>Your food’s journey</h3><p className="muted">Sped-up demo · Realistic ETA {order.eta_minutes} min</p>
     <ol className="timeline">{order.timeline.map(step => <li key={step.status}><span className="timeline-dot" /><span>{statusLabel(step.status)}</span><time dateTime={step.at}>{new Date(step.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</time></li>)}</ol>
     <ul className="plain-list">{order.items.map(item => <li key={item.dish_id}><span>{item.quantity} × {item.name}</span><strong>{rupees(item.line_total)}</strong></li>)}</ul>

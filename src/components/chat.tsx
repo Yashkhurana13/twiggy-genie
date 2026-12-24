@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useLayo
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { CartOut, OrderOut } from '@/core/schemas';
+import { readAnswer } from '@/genie/confirm';
 import { api, requiresSignIn, rupees, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
 import Shell, { ErrorNotice } from './shell';
@@ -26,6 +27,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const [orderTurn, setOrderTurn] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [signInNeeded, setSignInNeeded] = useState(false);
+  const [unavailableDishes, setUnavailableDishes] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<'ai' | 'basic'>('ai');
   const [drawer, setDrawer] = useState(false);
@@ -48,6 +51,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const cartButton = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const showSignIn = useCallback(() => setSignInNeeded(true), []);
   const updateOrder = useCallback((value: OrderOut) => {
     setOrder(value);
     arrival();
@@ -125,9 +129,16 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   function stopListening() { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }
   async function send(input: Turn) {
     if (running.current) return;
-    running.current = true; setBusy(true); setError(''); setNotice('');
+    if (confirmation?.stage === 'second' && !input.action && readAnswer(input.text ?? '') === 'yes') {
+      stopListening(); stopSpeech(); setSpeaking(false);
+      setError('Tap the button to confirm this total. A typed or spoken yes won’t place this order.');
+      return;
+    }
+    running.current = true; setBusy(true); setError(''); setNotice(''); setSignInNeeded(false);
     followReply();
     stopListening(); stopSpeech(); setSpeaking(false);
+    const draft = input.text ?? text;
+    const draftVia = input.text ? input.via : via.current;
     setText(''); setHeard(''); via.current = 'typed';
     const turn = ++currentTurn.current;
     setActiveTurn(turn);
@@ -135,6 +146,18 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     const userMessage = { id: nextId.current++, turn, user: label };
     setMessages(previous => [...previous, userMessage]);
     const abort = new AbortController(); controller.current = abort;
+    function restoreDraft() {
+      if (draft) { setText(draft); via.current = draftVia; }
+    }
+    function showError(message: string) {
+      if (message.includes('still finishing your last message')) setActiveTurn(activeTurn);
+      const dishId = input.choose_dish_id;
+      if (dishId && /dish (?:was not offered|is no longer offered)/i.test(message)) {
+        setUnavailableDishes(ids => [...ids, dishId]);
+        setError('That pick is no longer available. Choose one of Genie’s latest options, or ask for fresh picks.');
+      } else setError(message);
+      restoreDraft();
+    }
     try {
       for await (const event of streamTurn(input, { signal: abort.signal, mock })) {
         if (abort.signal.aborted) break;
@@ -142,7 +165,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         else if (event.type === 'preview') setCart(event.preview);
         else if (event.type === 'order') { updateOrder(event.order); setOrderTurn(turn); setCart(null); }
         else if (event.type === 'mode') setMode(event.mode);
-        else if (event.type === 'error') setError(event.message);
+        else if (event.type === 'options') setUnavailableDishes([]);
+        else if (event.type === 'error') showError(event.message);
         const spokenText = event.type === 'text' ? event.text : event.type === 'question' ? event.question : null;
         if (spokenText && readAloud) {
           speak(spokenText, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
@@ -160,8 +184,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       }
     } catch (e) {
       if (!abort.signal.aborted) {
-        if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
-        setError(e instanceof Error ? e.message : 'Genie lost the connection. Try again.');
+        if (requiresSignIn(e)) { restoreDraft(); setActiveTurn(activeTurn); setSignInNeeded(true); return; }
+        const disconnected = e instanceof TypeError || (e instanceof Error && e.name === 'NetworkError');
+        showError(e instanceof Error && !disconnected ? e.message : 'Genie lost the connection. Check your cart before trying again.');
       }
     } finally {
       if (!abort.signal.aborted) { running.current = false; setBusy(false); }
@@ -190,9 +215,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     followReply();
     try {
       if (!mock) await api('/api/chat', { method: 'DELETE' });
-      setMessages([]); setOrder(null); setHeard(''); setText(''); setError(''); setNotice('');
+      setMessages([]); setOrder(null); setHeard(''); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
     } catch (e) {
-      if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { setActiveTurn(activeTurn); showSignIn(); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t start a new chat. Try again.');
     }
     finally { running.current = false; setBusy(false); }
@@ -203,6 +228,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }
   const confirmation = messages.reduce<Confirmation | null>((latest, message) =>
     message.turn === activeTurn && message.event?.type === 'preview' ? message.event : latest, null);
+  const latestOptions = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'options' ? message : latest, undefined);
+  const offeredDishIds = latestOptions?.event?.type === 'options'
+    ? latestOptions.event.options.map(option => option.dish.id).filter(id => !unavailableDishes.includes(id)) : [];
   const turns: { id: number; user: Message; replies: Message[] }[] = [];
   for (const message of messages) {
     if (message.user !== undefined) turns.push({ id: message.turn, user: message, replies: [] });
@@ -227,8 +255,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>
-              {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy || turn.id !== activeTurn} onSend={send} />)}
-              {order && orderTurn === turn.id && <OrderCard order={order} onChange={updateOrder} disabled={busy || mock} track={!mock} />}
+              {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
+              {order && orderTurn === turn.id && <OrderCard order={order} onChange={updateOrder} disabled={busy || mock} track={!mock && !signInNeeded} onSignInRequired={showSignIn} />}
               {busy && turn.id === activeTurn && <div className="waiting-message" role="status"><span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span><span>Genie is on it…</span></div>}
             </div>
           </div>)}
@@ -238,6 +266,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         </div>
         <button ref={cartButton} className="mobile-cart-button" disabled={busy} aria-label={`Open cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`} onClick={() => setDrawer(true)}><span>Your cart <b>{cartCount}</b></span><span>{rupees(cart?.total ?? 0)} · View cart</span></button>
         <div className="composer-area"><ErrorNotice message={error} />
+          {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href="/?signin=1" target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}
           {(listening || speaking) && <p className="activity" role="status">{listening ? 'Listening… say what sounds good.' : 'Genie is speaking · microphone off'}</p>}
           <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
