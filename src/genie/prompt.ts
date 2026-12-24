@@ -4,11 +4,26 @@ import { SKILLS } from './skills';
 export { SKILLS } from './skills';
 
 export type SkillName = 'find-food' | 'change-cart' | 'after-order';
+export type ReplyLanguage = 'english' | 'hinglish' | 'hindi';
+
+// Function words signal language; food names alone do not (nor does the English "do").
+const romanHindi = new Set('kuch hai hain ho hun chahiye chahie chaiye karo kar karna wala wali wale mujhe mujhko nahi nahin bhai yaar aur ke ka ki ko andar teekha tikha bata batao haan han bas halka thoda thodi sa si yeh ye woh vo wo sahi koi doosra dusra doosri dusri accha achha acha jaldi sasta zara kya kaise kitna kitne kahan mera meri mere aap tum hume hum mein mat theek thik'.split(' '));
+
+/** Detect the latest request's language; acknowledgements and bare numbers keep the previous one. */
+export function detectLanguage(text: string, previous: ReplyLanguage = 'english'): ReplyLanguage {
+  if (/(?=\p{L})\p{Script=Devanagari}/u.test(text)) return 'hindi';
+  const normalized = text.normalize('NFKC').toLowerCase().trim();
+  if ((normalized.match(/[a-z]+/g) ?? []).some((word) => romanHindi.has(word))) return 'hinglish';
+  const neutral = normalized.replace(/[^\p{L}\p{N}\s]/gu, '').trim().replace(/\s+/g, ' ');
+  if (/^(?:\d+|ok(?:ay)?|yes|no|yep|yeah|nope|sure|thanks|thank you)?$/.test(neutral)) return previous;
+  return 'english';
+}
 
 /** Server-owned state; recent messages and tool results are supplied as separate chat messages. */
 export type PromptState = {
   profile: Pick<Profile, 'name' | 'diet' | 'allergens' | 'defaultBudget' | 'city'>;
   cart: CartOut | null;
+  replyLanguage: ReplyLanguage;
   rules?: OrderRules;
   latestOrder?: OrderOut | null;
   options?: readonly { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number; reason?: string }[];
@@ -52,10 +67,12 @@ export function buildPrompt(skill: SkillName, s: PromptState): string {
     id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times,
   })) ?? [];
   const latestOrder = s.latestOrder ? { id: s.latestOrder.id, status: s.latestOrder.status, total: s.latestOrder.total, eta_minutes: s.latestOrder.eta_minutes } : null;
+  const language = { english: 'English', hinglish: 'Hinglish, Roman script', hindi: 'Hindi, Devanagari' }[s.replyLanguage];
   const render = () => instructions + '\n\n' + [
     ['PROFILE DATA', profile], ['ORDER RULES DATA', rules], ['CART DATA', cart],
     ['OPTIONS DATA', options], ['LATEST ORDER DATA', latestOrder], ['USUAL ORDERS DATA', usual],
-  ].map(([label, value]) => `${label}: ${JSON.stringify(value)}`).join('\n');
+  ].map(([label, value]) => `${label}: ${JSON.stringify(value)}`).join('\n')
+    + `\nThis includes option reasons and questions.\nReply only in ${language}.`;
   let prompt = render();
   // Trim usual orders at the normal budget before using extra room for a large cart.
   while (Buffer.byteLength(prompt, 'utf8') > 6000 && usual.length) {

@@ -91,7 +91,8 @@ describe('model router', () => {
 
   it.each<[number | 'network' | 'timeout' | 'empty', number]>([
     [400, 0], [413, 0], [422, 0], [401, 600_000], [403, 600_000], [404, 600_000],
-    [408, 60_000], [409, 60_000], [429, 60_000], [500, 60_000], ['network', 60_000], ['timeout', 60_000], ['empty', 60_000],
+    [408, 60_000], [409, 60_000], [429, 60_000], [500, 60_000], [502, 15_000], [503, 15_000], [504, 15_000],
+    ['network', 60_000], ['timeout', 60_000], ['empty', 60_000],
   ])('rests %s for exactly %s ms', async (kind, restMs) => {
     let time = 0;
     const generate = vi.fn().mockImplementationOnce(async () => {
@@ -114,7 +115,7 @@ describe('model router', () => {
     expect(router.lastUsed()).toBe('first');
   });
 
-  it.each([400, 401, 409])('honours retry-after even for HTTP %s', async (status) => {
+  it.each([400, 401, 409, 502, 503, 504])('honours retry-after even for HTTP %s', async (status) => {
     let time = 0;
     const generate = vi.fn().mockRejectedValueOnce(failure(status, { 'retry-after': '5' })).mockResolvedValue(answer);
     const router = createRouter([candidate('first', { doGenerate: generate }), candidate('next')], () => time);
@@ -256,6 +257,37 @@ describe('model router', () => {
     expect(model.doGenerateCalls[1].providerOptions).toEqual({ google: { thoughtSignature: 'keep' } });
   });
 
+  it.each(['generate', 'stream'] as const)('applies candidate defaults after stripping foreign options on every %s call', async (mode) => {
+    const model = new MockLanguageModelV4({
+      provider: 'groq.chat', doGenerate: answer,
+      doStream: async () => ({ stream: simulateReadableStream<Part>({
+        chunks: [{ type: 'text-delta', id: 't', delta: 'Try the dosa.' }],
+        initialDelayInMs: null, chunkDelayInMs: null,
+      }) }),
+    });
+    const defaults = { groq: { reasoningEffort: 'low' } };
+    const router = createRouter([
+      candidate('google:first', { doGenerate: async () => { throw failure(503); }, doStream: async () => { throw failure(503); } }),
+      { id: 'groq:next', model, providerOptions: defaults },
+    ], () => 0);
+    const invoke = async (input: Call) => {
+      if (mode === 'generate') await router.doGenerate(input);
+      else await collect((await router.doStream(input)).stream);
+    };
+    const input = { ...call, providerOptions: { google: { thoughtSignature: 'foreign' } } };
+    await invoke(input); // Failover strips metadata before applying this candidate's defaults.
+    await invoke(input); // Defaults also survive subsequent calls on the same model.
+    await invoke({ ...input, providerOptions: { ...input.providerOptions, groq: { parallelToolCalls: false } } });
+    await invoke({ ...call, providerOptions: { groq: { reasoningEffort: 'medium' } } });
+    const received = mode === 'generate' ? model.doGenerateCalls : model.doStreamCalls;
+    expect(received.map((options) => options.providerOptions)).toEqual([
+      defaults, defaults, { groq: { reasoningEffort: 'low', parallelToolCalls: false } },
+      { groq: { reasoningEffort: 'medium' } },
+    ]);
+    expect(input.providerOptions).toEqual({ google: { thoughtSignature: 'foreign' } });
+    expect(defaults).toEqual({ groq: { reasoningEffort: 'low' } });
+  });
+
   it('returns a complete fallback stream through the real SDK', async () => {
     const router = createRouter([
       candidate('first', { doStream: async () => { throw failure(429); } }),
@@ -352,5 +384,19 @@ describe('configured candidates', () => {
     expect(defaultCandidates({ ...env, GOOGLE_GENERATIVE_AI_API_KEY: '', GENIE_MODELS: ' groq:openai/gpt-oss-20b, google:gemini-3.1-flash-lite,openrouter:other/free:latest ' }).map((c) => c.id))
       .toEqual(['groq:openai/gpt-oss-20b', 'openrouter:other/free:latest']);
     expect(() => defaultCandidates({ ...env, GENIE_MODELS: 'typo:model' })).toThrow(/GENIE_MODELS/);
+  });
+  it('sets model-specific Groq reasoning defaults in both the default and overridden order', () => {
+    const configured = defaultCandidates(env);
+    expect(configured.map(({ id, providerOptions }) => [id, providerOptions])).toEqual([
+      ['google:gemini-3.5-flash-lite', undefined], ['google:gemini-3.1-flash-lite', undefined],
+      ['groq:openai/gpt-oss-120b', { groq: { reasoningEffort: 'low' } }],
+      ['groq:qwen/qwen3.8-27b', { groq: { reasoningEffort: 'none' } }],
+      ['groq:openai/gpt-oss-20b', { groq: { reasoningEffort: 'low' } }],
+      ['openrouter:some/free:model', undefined],
+    ]);
+    expect(defaultCandidates({ ...env, GENIE_MODELS: 'groq:qwen/another,groq:openai/gpt-oss-another,groq:other' })
+      .map(({ providerOptions }) => providerOptions)).toEqual([
+      { groq: { reasoningEffort: 'none' } }, { groq: { reasoningEffort: 'low' } }, undefined,
+    ]);
   });
 });

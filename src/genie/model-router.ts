@@ -8,8 +8,8 @@ type Call = Parameters<Model['doGenerate']>[0];
 type StreamResult = Awaited<ReturnType<Model['doStream']>>;
 type Part = StreamResult['stream'] extends ReadableStream<infer P> ? P : never;
 
-/** A keyed, SDK v4 model. id is the provider:model label shown in the chat. */
-export type Candidate = { id: string; model: Model };
+/** A keyed SDK v4 model with per-call defaults; explicit same-model options can override them. */
+export type Candidate = { id: string; model: Model; providerOptions?: Call['providerOptions'] };
 
 export class AllModelsBusy extends Error {
   constructor() { super('All models are busy. Use Basic mode.'); this.name = 'AllModelsBusy'; }
@@ -71,6 +71,7 @@ function restUntil(error: unknown, time: number): number {
   }
   if (retry !== null) return retry;
   if ([401, 403, 404].includes(api?.statusCode ?? 0)) return time + 600_000;
+  if ([502, 503, 504].includes(api?.statusCode ?? 0)) return time + 15_000;
   return time + ([400, 413, 422].includes(api?.statusCode ?? 0) ? 0 : 60_000);
 }
 
@@ -174,6 +175,9 @@ export function createRouter(candidates: Candidate[], now: () => number = Date.n
     for (const candidate of models) {
       if (candidate.readyAt > now()) continue;
       const input = portableCall(options, candidate.model, origin !== candidate.id);
+      for (const [provider, defaults] of Object.entries(candidate.providerOptions ?? {})) {
+        input.providerOptions = { ...input.providerOptions, [provider]: { ...defaults, ...input.providerOptions?.[provider] } };
+      }
       const failed = (error: unknown) => {
         console.warn({ model: candidate.id, status: APICallError.isInstance(error) ? error.statusCode ?? null : null });
         candidate.readyAt = restUntil(error, now());
@@ -219,7 +223,10 @@ export function defaultCandidates(env: NodeJS.ProcessEnv): Candidate[] {
       return [{ id, model: createGoogleGenerativeAI({ apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY }).languageModel(name) }];
     }
     if (provider === 'groq' && env.GROQ_API_KEY?.trim()) {
-      return [{ id, model: createGroq({ apiKey: env.GROQ_API_KEY }).languageModel(name) }];
+      const reasoningEffort = name.startsWith('openai/gpt-oss-') ? 'low' : name.startsWith('qwen/') ? 'none' : undefined;
+      return [{ id, model: createGroq({ apiKey: env.GROQ_API_KEY }).languageModel(name),
+        ...(reasoningEffort ? { providerOptions: { groq: { reasoningEffort } } } : {}),
+      }];
     }
     if (provider === 'openrouter' && env.OPENROUTER_API_KEY?.trim() && env.OPENROUTER_MODEL?.trim()) {
       return [{ id, model: createOpenRouter({ apiKey: env.OPENROUTER_API_KEY }).chat(name) }];

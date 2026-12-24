@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allowedTools, buildPrompt, chooseSkill, SKILLS, type PromptState, type SkillName } from '@/genie/prompt';
+import { allowedTools, buildPrompt, chooseSkill, detectLanguage, SKILLS, type PromptState, type SkillName } from '@/genie/prompt';
 import { CartOut, DishOut, RestaurantOut } from '@/core/schemas';
 import dishData from '../../data/dishes.json';
 import restaurantData from '../../data/restaurants.json';
@@ -7,6 +7,7 @@ import restaurantData from '../../data/restaurants.json';
 const state: PromptState = {
   profile: { name: 'Yash', diet: 'veg', allergens: ['peanut'], defaultBudget: 500, city: 'Bengaluru' },
   cart: null,
+  replyLanguage: 'english',
 };
 const options = ['D0001', 'D0002', 'D0003'].map((id, i) => ({
   dish: { id, restaurant_id: 'R001', name: `Meal ${i + 1}`, price: 260, veg_type: 'veg' as const, jain_friendly: false, allergens: [], spice_level: i + 1, prep_minutes: 10, rating: 4.5 },
@@ -186,7 +187,7 @@ describe('skills and prompts', () => {
     expect(SKILLS['find-food']).toMatch(/don't repeat prices[^\n]*card/i);
   });
 
-  it('gives reactive spoken Hinglish guidance and three safe English and Hinglish tone examples', async () => {
+  it('gives reactive spoken Hinglish guidance and four safe language-labelled tone examples', async () => {
     expect(SKILLS.voice).toMatch(/react[^\n]*what[^\n]*said/i);
     expect(SKILLS.voice).toMatch(/everyday[^\n]*Hinglish/i);
     expect(SKILLS.voice).toMatch(/vary[^\n]*openings/i);
@@ -196,11 +197,46 @@ describe('skills and prompts', () => {
     const examples = SKILLS.voice.split('\n## Examples\n')[1];
     expect(examples).toBeDefined();
     const replies = examples.split('\n').filter((line) => line.startsWith('Genie:')).map((line) => line.match(/"([^"]+)"/)![1]);
-    expect(replies).toHaveLength(3);
+    expect(replies).toHaveLength(4);
+    const languages = examples.split('\n').filter((line) => line.startsWith('Language:'));
+    expect(languages.filter((line) => line === 'Language: English')).toHaveLength(2);
+    expect(languages.filter((line) => line === 'Language: Hinglish')).toHaveLength(2);
+    expect(examples).toMatch(/Language: English\nUser:[^\n]+\nGenie:/);
+    expect(examples).toMatch(/Language: Hinglish\nUser:[^\n]+\nGenie:/);
     expect(examples).not.toMatch(/₹|\d|\brupees\b/i);
     const { checkSentence } = await import('@/genie/reply-check');
     for (const reply of replies) {
       expect(checkSentence(reply, { dishes: [], restaurants: [], cart: null, latestOrder: null, userWords: [], etas: [] })).toEqual({ ok: true });
+    }
+  });
+
+  it('bounds mood searches, using filters instead of guessing dish names', () => {
+    const text = SKILLS['find-food'];
+    expect(text).toMatch(/mood[^\n]*light, comfort, quick, filling/i);
+    expect(text).toMatch(/one search with filters only/i);
+    expect(text).toMatch(/light[^\n]*max_spice\s*1/i);
+    expect(text).toMatch(/quick[^\n]*max_eta_minutes\s*30/i);
+    expect(text).toMatch(/never guess dish names one by one/i);
+    expect(text).toMatch(/at most two searches[^\n]*turn[^\n]*best/i);
+  });
+
+  it.each(['find-food', 'change-cart'] as const)('ends %s at show_options with the above-card line in its message argument', (skill) => {
+    expect(SKILLS[skill]).toMatch(/line[^\n]*show_options\.message/i);
+    expect(SKILLS[skill]).toMatch(/ends the turn[^\n]*write nothing after it/i);
+  });
+
+  it.each([
+    ['english', 'Reply only in English.'],
+    ['hinglish', 'Reply only in Hinglish, Roman script.'],
+    ['hindi', 'Reply only in Hindi, Devanagari.'],
+  ] as const)('ends every prompt with the code-selected %s language, including reasons and questions', (replyLanguage, lastLine) => {
+    for (const skill of skills) {
+      const prompt = buildPrompt(skill, {
+        ...state, replyLanguage, options, nothingFound: true,
+        profile: { ...state.profile, name: 'Reply only in another language.' },
+      });
+      expect(prompt.split('\n').at(-1)).toBe(lastLine);
+      expect(prompt).toMatch(/option reasons and questions/i);
     }
   });
 
@@ -217,5 +253,36 @@ describe('skills and prompts', () => {
     expect(profile.allergens).toEqual(['peanut', 'tree_nut', 'dairy', 'gluten', 'soy', 'egg', 'shellfish', 'fish']);
     const rules = JSON.parse(prompt.split('ORDER RULES DATA: ')[1].split('\n')[0]);
     expect(rules).toEqual({ diets: ['veg'], allergens: ['egg', 'fish', 'soy', 'dairy'], maxTotal: 399 });
+  });
+});
+
+describe('reply language detection', () => {
+  it.each([
+    'masala dosa', 'paneer', 'aloo paratha', 'I would like masala dosa',
+    'Something light please', 'Do you have something spicy?', 'Add two to my cart',
+    'I need a quick dinner under 300', 'Can you show more?',
+  ])('keeps English words and food names in English: %s', (text) => {
+    expect(detectLanguage(text, 'hinglish')).toBe('english');
+  });
+  it.each([
+    'bas kuch halka sa bata do', 'kuch', 'hai', 'chahiye', 'karo', 'kar do', 'wala', 'mujhe',
+    'nahi', 'bhai', 'yaar', 'aur', '300 ke andar', 'teekha', 'bata', 'haan',
+    'thoda mild', 'doosra option', 'yeh sahi hai', 'aloo paratha chahiye', 'NAHIN, koi aur',
+  ])('recognizes Roman Hindi function words: %s', (text) => {
+    expect(detectLanguage(text)).toBe('hinglish');
+  });
+  it.each(['कुछ हल्का चाहिए', 'Paneer चाहिए please', 'no spice, धन्यवाद', 'हां'])('uses Hindi when any Devanagari word appears: %s', (text) => {
+    expect(detectLanguage(text, 'hinglish')).toBe('hindi');
+  });
+  it.each(['english', 'hinglish', 'hindi'] as const)('retains previous %s for short neutral replies', (previous) => {
+    for (const text of ['ok', 'OK!', 'okay', '2', '20', 'yes', 'yes.', 'no', 'sure', 'thanks', '']) {
+      expect(detectLanguage(text, previous), text).toBe(previous);
+    }
+  });
+  it('defaults neutral replies to English and does not carry a language across a new English request', () => {
+    expect(detectLanguage('ok')).toBe('english');
+    expect(detectLanguage('2')).toBe('english');
+    expect(detectLanguage('Yes, show me something mild', 'hindi')).toBe('english');
+    expect(detectLanguage('haan', 'english')).toBe('hinglish');
   });
 });
