@@ -291,7 +291,7 @@ Each message goes through these steps:
 
 **The model never receives `place_order`.** It isn't in its tool list, so no prompt or injected text can make Genie order.
 
-**Ask or act.** The model has one extra local tool, `ask_user(question, options)`, which ends the turn. It should ask only when there's no usable signal (no dish, cuisine, taste, price or restaurant), when "make it two" has nothing to refer to, or when a named restaurant doesn't exist. After one question in a row, code removes the tool, so Genie has to act on its best guess and show a preview.
+**Ask or act.** The model has a local tool, `ask_user(question, options)`, which ends the turn. It should ask only when there's no usable signal (no dish, cuisine, taste, price or restaurant), when "make it two" has nothing to refer to, or when a named restaurant doesn't exist. After one question in a row, code removes the tool, so Genie has to act on its best guess and show options.
 
 **Showing options.** The model calls a local tool, `show_options(dish_ids, reasons)`, which ends the turn.
 - Code accepts only dishes returned by a search in this conversation, and draws the cards from that data. The model writes only the short reason for each.
