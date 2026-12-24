@@ -1,4 +1,6 @@
+import { TOKEN_KINDS } from '@/core/types';
 import { trackOrder } from '@/core/orders';
+import { acquireOrderStream, ORDER_STREAM_LIFETIME_MS } from '@/core/rate-limit';
 import { OrderOut } from '@/core/schemas';
 import { requireUser, route } from '@/lib/http';
 import { CancelArgs } from '@/mcp/tools';
@@ -8,26 +10,36 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 export const GET = route(async (req, context) => {
-  const profile = await requireUser(req);
+  const profile = await requireUser(req, { allowedKinds: TOKEN_KINDS });
   const { order_id } = CancelArgs.parse({ order_id: (await context?.params)?.id });
   const initial = OrderOut.parse(await trackOrder(profile, order_id));
+  const release = await acquireOrderStream(profile.userId);
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   let ended = false;
+  let closeStream = true;
+  let cleanup: Promise<void> | undefined;
   let controller: ReadableStreamDefaultController<Uint8Array>;
-  const abort = () => stop();
+  const abort = () => { void stop(); };
   function stop(close = true) {
-    if (ended) return;
+    if (!close) closeStream = false;
+    if (cleanup) return cleanup;
     ended = true;
     clearTimeout(timer);
+    clearTimeout(deadline);
     req.signal.removeEventListener('abort', abort);
-    if (close) controller.close();
+    cleanup = release().catch(() => { console.error('Order stream lease release failed.'); }).finally(() => {
+      if (closeStream) controller.close();
+    });
+    return cleanup;
   }
   const stream = new ReadableStream<Uint8Array>({
     start(output) {
       controller = output;
-      if (req.signal.aborted) { stop(); return; }
+      if (req.signal.aborted) { void stop(); return; }
       req.signal.addEventListener('abort', abort, { once: true });
+      deadline = setTimeout(() => { void stop(); }, ORDER_STREAM_LIFETIME_MS);
       const send = (text: string) => { controller.enqueue(encoder.encode(text)); };
       const sendStatus = (event: OrderOut['timeline'][number]) => {
         send(`event: status\ndata: ${JSON.stringify({ order_id, ...event })}\n\n`);
@@ -36,7 +48,7 @@ export const GET = route(async (req, context) => {
       let heartbeatAt = Date.now();
       send(': heartbeat\n\n');
       sendStatus(initial.timeline.at(-1) ?? { status: initial.status, at: initial.placed_at });
-      if (initial.status === 'DELIVERED' || initial.status === 'CANCELLED') { stop(); return; }
+      if (initial.status === 'DELIVERED' || initial.status === 'CANCELLED') { void stop(); return; }
       async function poll() {
         try {
           // Each core read releases its connection before the next timer is scheduled.
@@ -44,7 +56,7 @@ export const GET = route(async (req, context) => {
           if (ended) return;
           for (const event of current.timeline.slice(seen)) sendStatus(event);
           seen = current.timeline.length;
-          if (current.status === 'DELIVERED' || current.status === 'CANCELLED') { stop(); return; }
+          if (current.status === 'DELIVERED' || current.status === 'CANCELLED') { await stop(); return; }
           if (Date.now() - heartbeatAt >= 15_000) {
             send(': heartbeat\n\n');
             heartbeatAt = Date.now();
@@ -54,12 +66,12 @@ export const GET = route(async (req, context) => {
           if (ended) return;
           console.error('Order stream failed.');
           send(`event: error\ndata: ${JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Order status could not be refreshed.', next_step: 'Reconnect to the order stream.' })}\n\n`);
-          stop();
+          await stop();
         }
       }
       timer = setTimeout(poll, 1000);
     },
-    cancel() { stop(false); },
+    cancel() { return stop(false); },
   });
   return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
 });

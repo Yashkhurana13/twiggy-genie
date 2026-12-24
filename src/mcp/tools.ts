@@ -72,7 +72,7 @@ export const tools = {
     inputSchema: PreviewArgs, outputSchema: PreviewOut,
   },
   place_order: {
-    description: 'Never call without a clear yes after showing the user the preview items, total and address. Place that unexpired confirmation_id. If needs_acknowledgement is true (above ₹2,000 or default budget), ask again; set acknowledge_total to the exact total agreed. If changed or expired, preview and ask again. Next, track_order.',
+    description: 'Never call without a clear yes. If the user already approved ordering in advance, that is the yes. Place the preview’s unexpired confirmation_id. If needs_acknowledgement is true, approval of the exact total or any total counts; set acknowledge_total to the exact total. Without that approval, ask again. If the cart changed or the preview expired, preview again. Next, track_order.',
     inputSchema: PlaceArgs, outputSchema: OrderOut,
   },
   track_order: {

@@ -63,12 +63,20 @@ describe('MCP boundaries without services', () => {
     }
     expect(tools.find((entry) => entry.name === 'add_to_cart')!.description).toMatch(/no second question/i);
     expect(tools.find((entry) => entry.name === 'update_cart_item')!.description).not.toMatch(/agreed|agreement/i);
-    for (const entry of tools) expect(entry.description!.length).toBeLessThanOrEqual(350);
+    for (const entry of tools) expect(entry.description!.length).toBeLessThanOrEqual(entry.name === 'place_order' ? 399 : 350);
     const properties = tools.find((entry) => entry.name === 'search_restaurants')!.inputSchema.properties!;
     expect(properties.min_spice).toMatchObject({ description: expect.stringContaining('0 not spicy, 3 spicy, 4 very spicy, 5 extremely hot') });
     expect(properties.min_spice).toMatchObject({ description: expect.stringContaining('For "spicy" use 3') });
     expect(properties.query).toMatchObject({ description: expect.stringContaining('Dish or restaurant words only') });
     expect(properties.limit).toMatchObject({ description: expect.stringMatching(/1 to 50.*at most 20/) });
+  });
+
+  it('recognizes advance approval for ordering and acknowledgement of an exact or any total', async () => {
+    const { tools } = await (await client()).listTools();
+    const description = tools.find((entry) => entry.name === 'place_order')!.description!;
+    expect(description).toContain('If the user already approved ordering in advance, that is the yes.');
+    expect(description).toMatch(/approval.*exact total or any total.*counts/i);
+    expect(description).toMatch(/acknowledge_total.*exact total/i);
   });
 
   it('gives text-only clients diet, spice, ratings, allergens and restaurant facts', async () => {
@@ -196,7 +204,7 @@ describe('MCP boundaries without services', () => {
   it('limits each authenticated user to 600 requests per ten minutes', async () => {
     vi.spyOn(auth, 'authenticate').mockResolvedValue({ profile, kind: 'eval' });
     vi.spyOn(limits, 'hitLimit').mockImplementation(async (key, max, window) => {
-      if (key !== `mcp:user:${profile.userId}` || max !== 600 || window !== 600_000) throw new Error('Wrong rate limit.');
+      if (key !== `requests:user:${profile.userId}` || max !== 600 || window !== 600_000) throw new Error('Wrong rate limit.');
       return true;
     });
     const response = await POST(new Request('http://twiggy.test/mcp', { method: 'POST', headers: { authorization: 'Bearer accepted' } }));

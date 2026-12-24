@@ -1,6 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { usageCounters } from '@/db/schema';
+import { AppError } from './errors';
+
+export const ORDER_STREAM_LIFETIME_MS = 300_000;
+
+export async function acquireOrderStream(userId: string): Promise<() => Promise<void>> {
+  const id = randomUUID();
+  await db.transaction(async (tx) => {
+    // Serialize admission per user across processes; no connection stays open during SSE.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`order-stream:user:${userId}`}, 0))`);
+    await tx.execute(sql`DELETE FROM order_stream_leases WHERE user_id = ${userId} AND expires_at <= clock_timestamp()`);
+    const result = await tx.execute<{ count: number }>(sql`SELECT count(*)::int AS count FROM order_stream_leases WHERE user_id = ${userId}`);
+    if (result.rows[0].count >= 5) {
+      throw new AppError('RATE_LIMITED', 'Too many open order streams.', 'Close an order stream and try again, or retry in 310 seconds.', undefined, 310);
+    }
+    // Streams stop after 300 seconds; the grace period also covers a crashed process.
+    await tx.execute(sql`INSERT INTO order_stream_leases (id, user_id, expires_at) VALUES (${id}, ${userId}, clock_timestamp() + interval '310 seconds')`);
+  });
+  return async () => {
+    await db.execute(sql`DELETE FROM order_stream_leases WHERE id = ${id} AND user_id = ${userId}`);
+  };
+}
 
 type LimitReservation = { keys: string[]; windowStart: Date; over: boolean };
 
