@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { GenieEvent } from '@/genie/events';
 import { rupees, type Turn } from '@/lib/chat-client';
+import { ConfirmationActions, ConfirmationNotice } from './confirmation';
 
 export type Message = { id: number; turn: number; user?: string; event?: GenieEvent };
 type Props = { message: Message; disabled: boolean; onSend: (input: Turn) => void };
@@ -34,7 +35,7 @@ export default function ChatMessage({ message, disabled, onSend }: Props) {
         <p className="restaurant-name">{restaurant.name}</p>
         <p className="option-reason">{reason}</p>
         <p className="option-allergens">{dish.allergens.length ? `Contains ${dish.allergens.map(a => a.replace('_', ' ')).join(', ')}` : 'No listed allergens'}</p>
-        <div className="option-bottom"><strong>{rupees(dish.price)}</strong><span>{eta_minutes} min</span><span className="option-arrow" aria-hidden="true">↗</span></div>
+        <div className="option-bottom"><strong>{rupees(dish.price)}</strong><span>{eta_minutes} min</span><span className="option-choose">Choose</span></div>
       </button>)}
     </div>}
     {event.type === 'question' && <div className="question">
@@ -59,22 +60,16 @@ function Preview({ event, disabled, onAction }: {
     const timer = setTimeout(() => setExpired(true), Math.max(0, Date.parse(preview.expires_at) - Date.now()));
     return () => clearTimeout(timer);
   }, [preview.expires_at]);
-  return <section className="preview-card" aria-label="Check your order">
+  return <section className={`preview-card ${stage === 'second' ? 'preview-second' : ''}`} aria-label="Check your order">
     <span className="eyebrow">{stage === 'second' ? 'ONE MORE CHECK' : 'READY WHEN YOU ARE'}</span>
-    <h3>{stage === 'second' ? `Confirm the total: ${rupees(preview.total)}` : 'Shall we make it happen?'}</h3>
+    <h3>{stage === 'second' ? `One more yes for ${rupees(preview.total)}` : 'Shall we make it happen?'}</h3>
     <ul className="plain-list">{preview.items.map(item => <li key={item.dish.id}><span>{item.quantity} × {item.dish.name}</span><strong>{rupees(item.line_total)}</strong></li>)}</ul>
     <p className="total-line"><span>Total · {preview.eta_minutes} min</span><strong>{rupees(preview.total)}</strong></p>
     <p className="fine-print">No delivery fees or taxes.</p>
     <p className="address-line">To: {preview.address}</p>
-    {preview.needs_acknowledgement && <p className="preview-warning">
-      {preview.reasons.includes('ABOVE_2000') ? 'This order is above ₹2,000.' : 'This order is above your usual budget.'}{' '}
-      {stage === 'second' ? 'Tap to confirm this exact total.' : 'We’ll ask you to confirm the total once more.'}
-    </p>}
+    <ConfirmationNotice event={event} />
     {expired && <p role="status">This preview has expired. Confirm to get a fresh preview and check it again.</p>}
-    <div className="preview-actions">
-      <button className="button primary" disabled={disabled} onClick={() => onAction('confirm')}>{stage === 'second' ? `Confirm ${rupees(preview.total)}` : 'Confirm order'}</button>
-      <button className="button secondary" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject')}>Cancel</button>
-    </div>
+    <ConfirmationActions event={event} disabled={disabled} onAction={onAction} />
     <p className="fine-print">Demo only. No real food is delivered.</p>
   </section>;
 }

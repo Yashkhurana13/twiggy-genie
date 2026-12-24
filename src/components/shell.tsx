@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import Link from 'next/link';
 import './twiggy.css';
 
-export default function Shell({ children, active, mock = false }: { children: ReactNode; active: 'welcome' | 'chat' | 'orders' | 'settings'; mock?: boolean }) {
-  return <div className="twiggy">
+export default function Shell({ children, active, mock = false, containerRef }: { children: ReactNode; active: 'welcome' | 'chat' | 'orders' | 'settings'; mock?: boolean; containerRef?: Ref<HTMLDivElement> }) {
+  return <div className={`twiggy${active === 'chat' ? ' chat-app' : ''}`} ref={containerRef}>
     <a className="skip-link" href="#main">Skip to content</a>
     <header className="site-header">
       <Link href="/" className="wordmark" aria-label="Twiggy home">twiggy<span className="wordmark-dot">✳</span></Link>
@@ -15,9 +15,9 @@ export default function Shell({ children, active, mock = false }: { children: Re
       </nav>
       <span className="demo-stamp">DEMO KITCHEN</span>
     </header>
-    <div className="demo-notice">A little food-ordering demo. <strong>No real food is delivered.</strong></div>
+    <div className="demo-notice">{active === 'chat' ? 'Demo only. ' : 'A little food-ordering demo. '}<strong>No real food is delivered.</strong></div>
     {children}
-    <footer className="site-footer"><span>Made for cravings. Built with care.</span><span>Twiggy Genie · Demo only</span></footer>
+    {active !== 'chat' && <footer className="site-footer"><span>Made for cravings. Built with care.</span><span>Twiggy Genie · Demo only</span></footer>}
   </div>;
 }
 

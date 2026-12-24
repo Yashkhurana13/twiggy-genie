@@ -69,10 +69,10 @@ describe('chat', () => {
     await done(); fireEvent.click(choose);
     await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: 'D0001', via: 'typed' }));
     await emit({ type: 'cart', cart }, { type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_BUDGET'] }, stage: 'second' });
-    expect(screen.getByText('Confirm ₹343')).toBeTruthy();
-    expect(screen.getByText(/Tap to confirm/)).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText(/Tap the button to confirm/)).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText('No delivery fees or taxes.')).toBeTruthy();
-    await done(); fireEvent.click(screen.getByRole('button', { name: 'Confirm ₹343' }));
+    await done(); fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
     await done();
   });
@@ -82,7 +82,7 @@ describe('chat', () => {
     expect(screen.getByText('Basic mode')).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: 'Dosa' }));
     await waitFor(() => expect(turnBody).toEqual({ text: 'Dosa', via: 'typed' }));
     await emit({ type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'id', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }); await done();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel preview' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Cancel preview' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed' })); await done();
   });
   it('opens a keyboard accessible cart drawer and restores focus on Escape', async () => {
@@ -246,7 +246,8 @@ describe('development fixture', () => {
       const option = await screen.findByRole('button', { name: /Choose Mysore Masala Dosa/ });
       await waitFor(() => expect((option as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(option);
-      const confirm = await screen.findByRole('button', { name: 'Confirm order' });
+      const preview = await screen.findByRole('region', { name: 'Check your order' });
+      const confirm = within(preview).getByRole('button', { name: 'Confirm order' });
       await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(confirm); await screen.findByText('That’s the demo journey. No real order was sent.');
       expect(fetch).not.toHaveBeenCalled(); expect(FakeEvents.instances).toHaveLength(0);
@@ -262,5 +263,114 @@ describe('cart loading', () => {
     render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
     await act(async () => resolveCart(Response.json({ ...cart, items: [], total: 0 })));
     expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
+  });
+});
+
+describe('chat app feedback', () => {
+  it('removes the welcome and suggestions as soon as the first message is sent', async () => {
+    render(<Chat />);
+    expect(screen.getByRole('heading', { name: /Good food/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Help me pick dinner' })).toBeTruthy();
+    await send();
+    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Help me pick dinner' })).toBeNull();
+    await done();
+    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+  });
+  it('shows a waiting message in the conversation before the first server event', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    await emit({ type: 'tool_start', id: 'search', label: 'Finding dinner' });
+    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    await done();
+    expect(within(log).queryByText(/Genie is on it/)).toBeNull();
+  });
+  it('explains Basic mode when a basic mode event arrives', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'mode', mode: 'basic', model: null });
+    expect(screen.getByText('Basic mode')).toBeTruthy();
+    expect(screen.getByText('Simple matching. Same safety checks.')).toBeTruthy();
+    await done();
+  });
+  it.each([
+    { reasons: ['ABOVE_2000'] as const, reason: 'This order is above ₹2,000.' },
+    { reasons: ['ABOVE_BUDGET'] as const, reason: 'This order is above your usual budget.' },
+    { reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] as const, reason: 'This order is above ₹2,000 and your usual budget.' },
+  ])('makes the second confirmation explicit for $reasons', async ({ reasons, reason }) => {
+    render(<Chat />); await send();
+    await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: [...reasons] } });
+    const preview = screen.getByRole('region', { name: 'Check your order' });
+    expect(within(preview).getByRole('heading', { name: 'One more yes for ₹2,340' })).toBeTruthy();
+    expect(within(preview).getByText(reason)).toBeTruthy();
+    expect(within(preview).getByText('Tap the button to confirm. A spoken yes won’t place this order.')).toBeTruthy();
+    const confirm = within(preview).getByRole('button', { name: 'Yes, order for ₹2,340' });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    await done(); fireEvent.click(confirm);
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await done();
+  });
+  it('preserves the reading position until the user asks for new messages', async () => {
+    render(<Chat />); await send(); await emit({ type: 'text', text: 'First suggestion.' });
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'A newer suggestion.' });
+    expect(log.scrollTop).toBe(100);
+    const newest = screen.getByRole('button', { name: 'New messages' });
+    fireEvent.click(newest);
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+    await done();
+  });
+  it('scrolls to incoming messages when the user is already at the bottom', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 800; fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'Newest suggestion.' });
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
+  });
+  it('keeps a desktop cart confirmation connected to the current preview', async () => {
+    render(<Chat />); await send();
+    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    const cartPanel = screen.getByRole('complementary', { name: 'Live cart' });
+    const confirm = within(cartPanel).getByRole('button', { name: 'Confirm order' });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    await done(); fireEvent.click(confirm);
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+    expect(within(cartPanel).queryByRole('button', { name: 'Confirm order' })).toBeNull();
+  });
+  it('omits the footer from the chat screen', () => {
+    render(<Chat />); expect(screen.queryByRole('contentinfo')).toBeNull();
+  });
+});
+
+describe('chat viewport and reading position', () => {
+  it('fits the visual viewport as a phone keyboard opens and cleans up its listeners', () => {
+    const viewport = Object.assign(new EventTarget(), { height: 812, offsetTop: 0, scale: 1 });
+    const remove = vi.spyOn(viewport, 'removeEventListener');
+    vi.stubGlobal('visualViewport', viewport);
+    const { container, unmount } = render(<Chat />);
+    const app = container.firstElementChild as HTMLElement;
+    expect(app.style.getPropertyValue('--chat-height')).toBe('812px');
+    act(() => { viewport.height = 470; viewport.offsetTop = 20; viewport.dispatchEvent(new Event('resize')); });
+    expect(app.style.getPropertyValue('--chat-height')).toBe('470px');
+    expect(app.style.getPropertyValue('--chat-top')).toBe('20px');
+    act(() => { viewport.height = 812; viewport.offsetTop = 0; viewport.dispatchEvent(new Event('resize')); });
+    expect(app.style.getPropertyValue('--chat-height')).toBe('812px');
+    unmount(); expect(remove).toHaveBeenCalledWith('resize', expect.any(Function));
+    expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function));
+  });
+  it('preserves the reading position when sending another message while scrolled up', async () => {
+    render(<Chat />); await send(); await emit({ type: 'text', text: 'First reply.' }); await done();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.scroll(log);
+    await send();
+    expect(log.scrollTop).toBe(100);
+    expect(screen.getByRole('button', { name: 'New messages' })).toBeTruthy();
+    await done();
   });
 });
