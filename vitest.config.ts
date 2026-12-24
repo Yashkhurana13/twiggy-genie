@@ -13,5 +13,15 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 30_000,
     hookTimeout: 60_000,
+    projects: [
+      {
+        extends: true,
+        test: { name: 'main', include: ['tests/**/*.test.{ts,tsx}'], exclude: ['tests/contract/**'] },
+      },
+      {
+        extends: true,
+        test: { name: 'contract', include: ['tests/contract/**/*.test.ts'], globalSetup: ['tests/helpers/contract-setup.ts'] },
+      },
+    ],
   },
 });

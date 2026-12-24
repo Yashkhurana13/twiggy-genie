@@ -4,7 +4,7 @@ import { AppError, type ErrorCode } from '@/core/errors';
 import type { Profile } from '@/core/types';
 
 type RouteContext = { params: Promise<Record<string, string>> };
-export type RouteHandler = (req: Request, context?: RouteContext) => Promise<Response>;
+export type RouteHandler = (req: Request, context: RouteContext) => Promise<Response>;
 const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login', '/api/demo']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {
@@ -15,13 +15,28 @@ function errorResponse(code: string, message: string, nextStep: string, status: 
   return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store' } });
 }
 
+function matchesOrigin(req: Request): boolean {
+  const origin = req.headers.get('origin');
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    return ['http:', 'https:'].includes(parsed.protocol) && parsed.origin === origin
+      && parsed.host === req.headers.get('host');
+  } catch { return false; }
+}
+
+export async function optionalJson(req: Request): Promise<unknown> {
+  const text = await req.text();
+  return text === '' ? {} : JSON.parse(text);
+}
+
 export function route(handler: RouteHandler): RouteHandler {
   return async (req, context) => {
     try {
       const url = new URL(req.url);
       const bearer = /^Bearer\s+\S+$/i.test(req.headers.get('authorization') ?? '');
       if (!safeMethods.has(req.method) && !bearer && (req.headers.has('cookie') || cookieEndpoints.has(url.pathname))
-          && req.headers.get('origin') !== url.origin) {
+          && !matchesOrigin(req)) {
         return errorResponse('INVALID_INPUT', 'Origin does not match.', 'Send the request from this website.', 403);
       }
       const response = await handler(req, context);

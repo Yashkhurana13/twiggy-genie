@@ -5,9 +5,18 @@ import { addToCart, updateCartItem, viewCart } from '@/core/cart';
 import { previewOrder, placeOrder } from '@/core/checkout';
 import { trackOrder, cancelOrder } from '@/core/orders';
 import { AppError } from '@/core/errors';
-import type { CartOut, OrderOut } from '@/core/schemas';
+import type { CartOut, DishOut, OrderOut, RestaurantOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
 import { tools } from './tools';
+
+function dishText(dish: DishOut): string {
+  const kind = dish.veg_type === 'nonveg' ? 'non-veg' : dish.veg_type;
+  return `${dish.name} (${dish.id}): ₹${dish.price}; ${kind}; spice ${dish.spice_level}/5; rating ${dish.rating}/5; allergens: ${dish.allergens.join(', ') || 'none'}.`;
+}
+
+function restaurantText(restaurant: RestaurantOut): string {
+  return `${restaurant.name} (${restaurant.id}): ${restaurant.cuisine}; rating ${restaurant.rating}/5; ${restaurant.is_open ? 'open' : 'closed'}.`;
+}
 
 function cartText(cart: CartOut): string {
   return [
@@ -50,12 +59,12 @@ export function createServer(profile: Profile): McpServer {
 
   register('search_restaurants', tools.search_restaurants, (args) => searchRestaurants(profile, args), (output) =>
     output.restaurants.length ? output.restaurants.map(({ restaurant, dishes }) => [
-      `${restaurant.name} (${restaurant.id})`,
-      ...dishes.map((dish) => `${dish.name} (${dish.id}): ₹${dish.price}; ETA ${dish.eta_minutes} minutes.`),
-    ].join('\n')).join('\n') : output.reason ?? 'No matching dishes.');
+      restaurantText(restaurant),
+      ...dishes.map((dish) => `${dishText(dish)} ETA ${dish.eta_minutes} minutes.`),
+    ].join('\n')).join('\n') : [output.reason ?? 'No matching dishes.', `relax_filter: ${output.relax_filter ?? 'none'} (suggestion only; no filters were relaxed).`].join('\n'));
   register('get_menu', tools.get_menu, ({ restaurant_id }) => getMenu(profile, restaurant_id), (output) => [
-    `${output.restaurant.name} (${output.restaurant.id})${output.restaurant.is_open ? '' : ' — closed'}`,
-    ...output.dishes.map((dish) => `${dish.name} (${dish.id}): ₹${dish.price}`),
+    restaurantText(output.restaurant),
+    ...output.dishes.map(dishText),
     `Hidden: ${output.hidden_by_reason.DIET_BLOCKED} for diet, ${output.hidden_by_reason.ALLERGEN_BLOCKED} for allergens.`,
   ].join('\n'));
   register('add_to_cart', tools.add_to_cart, (args) => addToCart(profile, args), cartText);
