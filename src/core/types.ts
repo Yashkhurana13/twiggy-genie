@@ -4,6 +4,8 @@ export const ALLERGENS = ['peanut', 'tree_nut', 'dairy', 'gluten', 'soy', 'egg',
 export type Allergen = (typeof ALLERGENS)[number];
 export const CITIES = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Pune'] as const;
 export type City = (typeof CITIES)[number];
+export const TOKEN_KINDS = ['session', 'mcp', 'eval', 'internal'] as const;
+export type TokenKind = (typeof TOKEN_KINDS)[number];
 export type Profile = {
   userId: string;
   name: string;

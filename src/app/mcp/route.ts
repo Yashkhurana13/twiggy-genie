@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
 import { authenticate } from '@/core/auth';
-import { hitLimit } from '@/core/rate-limit';
+import { AppError } from '@/core/errors';
+import { checkUserLimit } from '@/lib/http';
 import { createServer } from '@/mcp/server';
 
 export const runtime = 'nodejs';
@@ -23,9 +24,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!token || !user || !['mcp', 'eval', 'internal'].includes(user.kind)) {
       return cors(Response.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer token is required.', next_step: 'Create an MCP or eval token.' } }, { status: 401, headers: { 'www-authenticate': 'Bearer' } }));
     }
-    if (await hitLimit(`mcp:user:${user.profile.userId}`, 600, 10 * 60_000)) {
-      return cors(Response.json({ error: { code: 'RATE_LIMITED', message: 'Too many MCP requests.', next_step: 'Try again in ten minutes.' } }, { status: 429, headers: { 'retry-after': '600' } }));
-    }
+    await checkUserLimit(user.profile.userId);
     const server = createServer(user.profile);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
@@ -34,7 +33,10 @@ export async function POST(request: Request): Promise<Response> {
     } finally {
       await server.close();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'RATE_LIMITED') {
+      return cors(Response.json({ error: { code: error.code, message: error.message, next_step: error.nextStep } }, { status: 429, headers: { 'retry-after': String(error.retryAfter ?? 600) } }));
+    }
     console.error('MCP request failed.');
     return cors(Response.json({ error: { code: 'INTERNAL_ERROR', message: 'Request could not be completed.', next_step: 'Try again shortly.' } }, { status: 500 }));
   }

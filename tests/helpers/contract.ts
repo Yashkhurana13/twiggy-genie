@@ -11,6 +11,16 @@ export async function evalToken(url: string, profile: unknown = { diet: 'nonveg'
   return z.object({ token: z.string() }).parse(await response.json()).token;
 }
 
+export async function sessionToken(url: string) {
+  const response = await fetch(new URL('/api/demo', url), {
+    method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'jain' }),
+  });
+  expect(response.status).toBe(200);
+  const token = response.headers.get('set-cookie')?.match(/twg_session=([^;]+)/)?.[1];
+  expect(token).toBeTruthy();
+  return token!;
+}
+
 export async function mcpClient(url: string, token: string) {
   const client = new Client({ name: 'twiggy-contract', version: '1.0.0' });
   try {

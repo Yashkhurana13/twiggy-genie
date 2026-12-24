@@ -25,6 +25,20 @@ async function asUser(profile: unknown, run: (client: Client, token: string) => 
   finally { await client.close(); }
 }
 
+it('an eval token cannot remove a peanut allergy or mint another credential', async () => {
+  const blocked = openDishes.find((dish) => dish.allergens.includes('peanut'))!;
+  await asUser({ diet: 'nonveg', city: restaurantFor(blocked).city, allergens: ['peanut'] }, async (client, token) => {
+    for (const [path, method, body] of [['/api/me', 'PATCH', { allergens: [] }], ['/api/tokens', 'POST', { label: 'escape revocation' }]] as const) {
+      const response = await api(url, token, path, method, body);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: 'FORBIDDEN', next_step: expect.stringMatching(/sign in.*website/i) } });
+    }
+    expect(await (await api(url, token, '/api/me')).json()).toMatchObject({ allergens: ['peanut'] });
+    await toolError(client, 'add_to_cart', { dish_id: blocked.id }, 'ALLERGEN_BLOCKED');
+    expect((await tool(client, 'view_cart', {}, CartOut)).items).toEqual([]);
+  });
+});
+
 it.each(ALLERGENS)('allergen trap: %s stays blocked in search, menu and direct add', async (allergen) => {
   const blocked = openDishes.find((dish) => dish.allergens.includes(allergen))!;
   expect(blocked).toBeDefined();
