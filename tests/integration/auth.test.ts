@@ -45,7 +45,7 @@ function cookie(response: Response): string {
 }
 
 async function session() {
-  const response = await signup(request('/api/auth/signup', 'POST', account, { origin }));
+  const response = await signup(request('/api/auth/signup', 'POST', account, { origin }), { params: Promise.resolve({}) });
   expect(response.status).toBe(201);
   return cookie(response);
 }
@@ -65,29 +65,29 @@ describe('HTTP boundaries without Postgres', () => {
     for (const suppliedOrigin of [undefined, 'https://other.test', 'null', `${origin}.evil.test`]) {
       const response = await wrapped(request('/api/me', 'PATCH', {}, {
         cookie: 'twg_session=not-a-token', ...(suppliedOrigin ? { origin: suppliedOrigin } : {}),
-      }));
+      }), { params: Promise.resolve({}) });
       expect(response.status).toBe(403);
       expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
     }
-    expect((await wrapped(request('/api/me', 'PATCH', {}, { cookie: 'twg_session=x', origin }))).status).toBe(200);
+    expect((await wrapped(request('/api/me', 'PATCH', {}, { cookie: 'twg_session=x', origin }), { params: Promise.resolve({}) })).status).toBe(200);
   });
 
   it('allows bearer requests without Origin and read-only cookie requests', async () => {
     const wrapped = route(async () => Response.json({ ok: true }));
-    expect((await wrapped(request('/api/me', 'PATCH', {}, { authorization: 'Bearer twg_test' }))).status).toBe(200);
-    expect((await wrapped(request('/api/me', 'GET', undefined, { cookie: 'twg_session=x' }))).status).toBe(200);
+    expect((await wrapped(request('/api/me', 'PATCH', {}, { authorization: 'Bearer twg_test' }), { params: Promise.resolve({}) })).status).toBe(200);
+    expect((await wrapped(request('/api/me', 'GET', undefined, { cookie: 'twg_session=x' }), { params: Promise.resolve({}) })).status).toBe(200);
   });
 
   it('does not let a malformed authorization header bypass cookie Origin checks', async () => {
     const wrapped = route(async () => Response.json({ changed: true }));
-    expect((await wrapped(request('/api/me', 'PATCH', {}, { cookie: 'twg_session=x', authorization: 'Basic x' }))).status).toBe(403);
+    expect((await wrapped(request('/api/me', 'PATCH', {}, { cookie: 'twg_session=x', authorization: 'Basic x' }), { params: Promise.resolve({}) })).status).toBe(403);
   });
 
   it('protects endpoints that issue a session cookie even before a cookie exists', async () => {
     for (const [path, handler] of [
       ['/api/auth/signup', signup], ['/api/auth/login', login], ['/api/demo', demo],
     ] as const) {
-      expect((await handler(request(path, 'POST', {}))).status).toBe(403);
+      expect((await handler(request(path, 'POST', {}), { params: Promise.resolve({}) })).status).toBe(403);
     }
   });
 
@@ -95,7 +95,7 @@ describe('HTTP boundaries without Postgres', () => {
     ['INVALID_INPUT', 400], ['UNAUTHENTICATED', 401], ['NOT_FOUND', 404],
     ['RATE_LIMITED', 429], ['EMAIL_TAKEN', 409], ['DIET_BLOCKED', 409],
   ] as const)('maps %s to HTTP %s with recovery guidance', async (code, status) => {
-    const response = await route(async () => { throw new AppError(code, 'Safe message', 'Next action'); })(request('/api/me'));
+    const response = await route(async () => { throw new AppError(code, 'Safe message', 'Next action'); })(request('/api/me'), { params: Promise.resolve({}) });
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual({ error: { code, message: 'Safe message', next_step: 'Next action' } });
   });
@@ -104,7 +104,7 @@ describe('HTTP boundaries without Postgres', () => {
     const messages: unknown[][] = [];
     vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { messages.push(args); });
     const secret = 'password-and-token-must-stay-private';
-    const response = await route(async () => { throw new Error(secret); })(request('/api/me'));
+    const response = await route(async () => { throw new Error(secret); })(request('/api/me'), { params: Promise.resolve({}) });
     expect(response.status).toBe(500);
     expect(JSON.stringify(await response.json())).not.toContain(secret);
     expect(messages.length).toBeGreaterThan(0);
@@ -123,7 +123,7 @@ describe('HTTP boundaries without Postgres', () => {
     vi.spyOn(rateLimits, 'hitLimit').mockResolvedValue(false);
     const response = await signup(new Request(`${origin}/api/auth/signup`, {
       method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{',
-    }));
+    }), { params: Promise.resolve({}) });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
   });
@@ -142,7 +142,7 @@ describe('HTTP boundaries without Postgres', () => {
     ['/api/auth/signup', signup], ['/api/demo', demo],
   ] as const)('rejects %s before processing the body when its IP limit is exhausted', async (path, handler) => {
     vi.spyOn(rateLimits, 'hitLimit').mockResolvedValue(true);
-    const response = await handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': '192.0.2.80' }));
+    const response = await handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': '192.0.2.80' }), { params: Promise.resolve({}) });
     expect(response.status).toBe(429);
     expect(await response.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
   });
@@ -207,8 +207,8 @@ describe('accounts and tokens on Postgres', () => {
   it('returns identical errors for an unknown email and a wrong password', async () => {
     await signUp(account);
     const responses = await Promise.all([
-      login(request('/api/auth/login', 'POST', { email: account.email, password: 'incorrect password' }, { origin })),
-      login(request('/api/auth/login', 'POST', { email: 'unknown@example.com', password }, { origin })),
+      login(request('/api/auth/login', 'POST', { email: account.email, password: 'incorrect password' }, { origin }), { params: Promise.resolve({}) }),
+      login(request('/api/auth/login', 'POST', { email: 'unknown@example.com', password }, { origin }), { params: Promise.resolve({}) }),
     ]);
     expect(responses.map((response) => response.status)).toEqual([401, 401]);
     expect(await responses[0].json()).toEqual(await responses[1].json());
@@ -225,15 +225,15 @@ describe('accounts and tokens on Postgres', () => {
       const ip = shared === 'email' ? `192.0.2.${attempt}` : '192.0.2.90';
       expect((await login(request('/api/auth/login', 'POST', { email, password: 'wrong password' }, {
         origin, 'x-forwarded-for': `${ip}, 198.51.100.1`,
-      }))).status).toBe(401);
+      }), { params: Promise.resolve({}) })).status).toBe(401);
     }
-    const blocked = await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers));
+    const blocked = await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) });
     expect(blocked.status).toBe(429);
     expect(await blocked.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
     now.mockReturnValue(start + windowMs - 1);
-    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(429);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) })).status).toBe(429);
     now.mockReturnValue(start + windowMs);
-    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) })).status).toBe(200);
   });
 
   it('allows thirty successful logins in a row by refunding each reserved slot', async () => {
@@ -241,7 +241,7 @@ describe('accounts and tokens on Postgres', () => {
     await signUp(account);
     const headers = { origin, 'x-forwarded-for': '192.0.2.90' };
     for (let attempt = 0; attempt < 30; attempt++) {
-      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) })).status).toBe(200);
     }
     const counters = await db.select().from(usageCounters);
     expect(counters).toHaveLength(2);
@@ -254,7 +254,7 @@ describe('accounts and tokens on Postgres', () => {
     const responses = await Promise.all(Array.from({ length: 40 }, (_, attempt) =>
       login(request('/api/auth/login', 'POST', {
         email: account.email, password: attempt === 0 ? password : 'wrong password',
-      }, { origin, 'x-forwarded-for': '192.0.2.90' }))));
+      }, { origin, 'x-forwarded-for': '192.0.2.90' }), { params: Promise.resolve({}) })));
     const results = await Promise.all(responses.map(async (response) => ({ status: response.status, body: await response.json() })));
     expect(results.every((result) => [200, 401, 429].includes(result.status))).toBe(true);
     expect(results.filter((result) => result.body.error?.code !== 'RATE_LIMITED').length).toBeLessThanOrEqual(10);
@@ -266,14 +266,14 @@ describe('accounts and tokens on Postgres', () => {
     await signUp(account);
     const headers = { origin, 'x-forwarded-for': '192.0.2.90' };
     for (let attempt = 0; attempt < 9; attempt++) {
-      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers))).status).toBe(401);
+      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers), { params: Promise.resolve({}) })).status).toBe(401);
     }
-    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) })).status).toBe(200);
     const counters = await db.select().from(usageCounters);
     expect(counters).toHaveLength(2);
     expect(counters.every((counter) => counter.count === 9)).toBe(true);
-    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers))).status).toBe(401);
-    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(429);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers), { params: Promise.resolve({}) })).status).toBe(401);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers), { params: Promise.resolve({}) })).status).toBe(429);
   });
 
   it('does not charge successful direct logIn calls against the email failure limit', async () => {
@@ -291,7 +291,7 @@ describe('accounts and tokens on Postgres', () => {
     const responses = await Promise.all(Array.from({ length: 20 }, (_, attempt) =>
       login(request('/api/auth/login', 'POST', {
         email: shared === 'IP' ? `unknown${attempt}@example.com` : 'unknown@example.com', password,
-      }, { origin, 'x-forwarded-for': `${shared === 'email' ? `192.0.2.${attempt}` : '192.0.2.100'}, 198.51.100.${attempt}` }))));
+      }, { origin, 'x-forwarded-for': `${shared === 'email' ? `192.0.2.${attempt}` : '192.0.2.100'}, 198.51.100.${attempt}` }), { params: Promise.resolve({}) })));
     expect(responses.filter((response) => response.status === 401)).toHaveLength(10);
     expect(responses.filter((response) => response.status === 429)).toHaveLength(10);
   });
@@ -303,15 +303,15 @@ describe('accounts and tokens on Postgres', () => {
     for (let attempt = 0; attempt < 10; attempt++) {
       expect((await login(request('/api/auth/login', 'POST', {
         email: attempt % 2 ? 'MISSING@EXAMPLE.COM' : 'missing@example.com', password,
-      }, { origin, 'x-forwarded-for': `192.0.2.${attempt}` }))).status).toBe(401);
+      }, { origin, 'x-forwarded-for': `192.0.2.${attempt}` }), { params: Promise.resolve({}) })).status).toBe(401);
     }
     expect((await login(request('/api/auth/login', 'POST', { email: 'missing@example.com', password }, {
       origin, 'x-forwarded-for': '192.0.2.11',
-    }))).status).toBe(429);
+    }), { params: Promise.resolve({}) })).status).toBe(429);
     now.mockReturnValue(start + windowMs - 1);
-    expect((await login(request('/api/auth/login', 'POST', { email: 'missing@example.com', password }, { origin }))).status).toBe(429);
+    expect((await login(request('/api/auth/login', 'POST', { email: 'missing@example.com', password }, { origin }), { params: Promise.resolve({}) })).status).toBe(429);
     now.mockReturnValue(start + windowMs);
-    expect((await login(request('/api/auth/login', 'POST', { email: 'missing@example.com', password }, { origin }))).status).toBe(401);
+    expect((await login(request('/api/auth/login', 'POST', { email: 'missing@example.com', password }, { origin }), { params: Promise.resolve({}) })).status).toBe(401);
   });
 
   it('limits login attempts per first forwarded IP even when emails and proxies vary', async () => {
@@ -319,11 +319,11 @@ describe('accounts and tokens on Postgres', () => {
     for (let attempt = 0; attempt < 10; attempt++) {
       expect((await login(request('/api/auth/login', 'POST', { email: `person${attempt}@example.com`, password }, {
         origin, 'x-forwarded-for': ` 192.0.2.40 , 198.51.100.${attempt}`,
-      }))).status).toBe(401);
+      }), { params: Promise.resolve({}) })).status).toBe(401);
     }
     expect((await login(request('/api/auth/login', 'POST', { email: 'fresh@example.com', password }, {
       origin, 'x-forwarded-for': '192.0.2.40, 203.0.113.7',
-    }))).status).toBe(429);
+    }), { params: Promise.resolve({}) })).status).toBe(429);
   });
 
   it('increments limits atomically across concurrent callers and resets in a new window', async () => {
@@ -376,20 +376,20 @@ describe('accounts and tokens on Postgres', () => {
 
   it('signs up and logs in with private secure cookies, and logout revokes the session', async () => {
     const sessionCookie = await session();
-    const profileResponse = await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie }));
+    const profileResponse = await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie }), { params: Promise.resolve({}) });
     expect(profileResponse.status).toBe(200);
     const profile = await profileResponse.json();
     expect(profile).toMatchObject({ name: account.name, addressText: account.address_text, defaultBudget: 500 });
     expect(profile).not.toHaveProperty('password_hash');
-    const response = await login(request('/api/auth/login', 'POST', { email: account.email, password }, { origin }));
+    const response = await login(request('/api/auth/login', 'POST', { email: account.email, password }, { origin }), { params: Promise.resolve({}) });
     expect(response.status).toBe(200);
     const setCookie = response.headers.get('set-cookie')!;
     for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/']) expect(setCookie).toContain(flag);
     expect(response.headers.get('cache-control')).toContain('no-store');
     const activeCookie = cookie(response);
-    expect((await logout(request('/api/auth/logout', 'POST', undefined, { cookie: activeCookie, origin }))).status).toBe(200);
-    expect((await me(request('/api/me', 'GET', undefined, { cookie: activeCookie }))).status).toBe(401);
-    expect((await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie }))).status).toBe(200);
+    expect((await logout(request('/api/auth/logout', 'POST', undefined, { cookie: activeCookie, origin }), { params: Promise.resolve({}) })).status).toBe(200);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: activeCookie }), { params: Promise.resolve({}) })).status).toBe(401);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie }), { params: Promise.resolve({}) })).status).toBe(200);
   });
 
   it('places users without coordinates at their city restaurant average from the database', async () => {
@@ -416,14 +416,14 @@ describe('accounts and tokens on Postgres', () => {
     const { userId } = await signUp({ ...account, lat: 19.1, lng: 72.9 });
     const [user] = await db.select().from(users).where(eq(users.id, userId));
     expect(user).toMatchObject({ lat: 19.1, lng: 72.9 });
-    expect((await signup(request('/api/auth/signup', 'POST', { ...account, email: 'new@example.com', lat: 12 }, { origin }))).status).toBe(400);
+    expect((await signup(request('/api/auth/signup', 'POST', { ...account, email: 'new@example.com', lat: 12 }, { origin }), { params: Promise.resolve({}) })).status).toBe(400);
   });
 
   it('implements the exact eval example with a seven-day token and fresh users', async () => {
     const example = { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru', budget: 500 };
     const before = Date.now();
-    const first = await evalToken(request('/api/eval/token', 'POST', example));
-    const second = await evalToken(request('/api/eval/token', 'POST', example));
+    const first = await evalToken(request('/api/eval/token', 'POST', example), { params: Promise.resolve({}) });
+    const second = await evalToken(request('/api/eval/token', 'POST', example), { params: Promise.resolve({}) });
     expect([first.status, second.status]).toEqual([200, 200]);
     const firstBody = await first.json();
     expect(Object.keys(firstBody)).toEqual(['token']);
@@ -449,7 +449,7 @@ describe('accounts and tokens on Postgres', () => {
     { extra: 'ignored', user_id: randomUUID(), email: 'ignored@example.com', name: 'Ignored', is_eval: false },
     { allergens: null }, { budget: null }, { allergens: null, budget: null, extra: { nested: true } },
   ])('ignores unknown eval fields and treats null options as missing: %j', async (extras) => {
-    const response = await evalToken(request('/api/eval/token', 'POST', { diet: 'non-veg', city: 'Bangalore', ...extras }));
+    const response = await evalToken(request('/api/eval/token', 'POST', { diet: 'non-veg', city: 'Bangalore', ...extras }), { params: Promise.resolve({}) });
     expect(response.status).toBe(200);
     const result = await response.json();
     expect(Object.keys(result)).toEqual(['token']);
@@ -466,7 +466,7 @@ describe('accounts and tokens on Postgres', () => {
     { diet: 'veg', city: 'Atlantis', extra: true }, { diet: 'veg', city: 'Bengaluru', allergens: ['unknown'], extra: true },
     { diet: 'vegan', city: 'Bengaluru', extra: true },
   ])('returns 400 for an unknown eval value %j', async (body) => {
-    const response = await evalToken(request('/api/eval/token', 'POST', body));
+    const response = await evalToken(request('/api/eval/token', 'POST', body), { params: Promise.resolve({}) });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
     expect(await db.select({ count: count() }).from(users)).toEqual([{ count: 0 }]);
@@ -480,14 +480,14 @@ describe('accounts and tokens on Postgres', () => {
     const responses = await Promise.all(Array.from({ length: 300 }, (_, attempt) =>
       evalToken(request('/api/eval/token', 'POST', { diet: 'veg', city: 'unknown' }, {
         'x-forwarded-for': `192.0.2.60, 198.51.100.${attempt % 255}`,
-      }))));
+      }), { params: Promise.resolve({}) })));
     expect(responses.every((response) => response.status === 400)).toBe(true);
     const body = { diet: 'veg', city: 'Bengaluru' };
     now.mockReturnValue(start + windowMs - 1);
-    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.60, 203.0.113.9' }))).status).toBe(429);
-    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.61, 203.0.113.9' }))).status).toBe(200);
+    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.60, 203.0.113.9' }), { params: Promise.resolve({}) })).status).toBe(429);
+    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.61, 203.0.113.9' }), { params: Promise.resolve({}) })).status).toBe(200);
     now.mockReturnValue(start + windowMs);
-    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.60' }))).status).toBe(200);
+    expect((await evalToken(request('/api/eval/token', 'POST', body, { 'x-forwarded-for': '192.0.2.60' }), { params: Promise.resolve({}) })).status).toBe(200);
   });
 
   it('cleans up only eval users older than seven days when creating another', async () => {
@@ -508,8 +508,8 @@ describe('accounts and tokens on Postgres', () => {
     ['veg-peanut', 'veg', ['peanut']], ['jain', 'jain', []], ['nonveg-shellfish', 'nonveg', ['shellfish']],
   ] as const)('creates fresh isolated demo sessions for %s', async (name, diet, allergens) => {
     const responses = await Promise.all([
-      demo(request('/api/demo', 'POST', { profile: name }, { origin })),
-      demo(request('/api/demo', 'POST', { profile: name }, { origin })),
+      demo(request('/api/demo', 'POST', { profile: name }, { origin }), { params: Promise.resolve({}) }),
+      demo(request('/api/demo', 'POST', { profile: name }, { origin }), { params: Promise.resolve({}) }),
     ]);
     expect(responses.map((response) => response.status)).toEqual([200, 200]);
     const a = await requireUser(request('/api/me', 'GET', undefined, { cookie: cookie(responses[0]) }));
@@ -520,7 +520,7 @@ describe('accounts and tokens on Postgres', () => {
 
   it('rejects unknown demo profiles and user-id injection', async () => {
     for (const body of [{ profile: 'missing' }, { profile: 'jain', user_id: randomUUID() }]) {
-      expect((await demo(request('/api/demo', 'POST', body, { origin }))).status).toBe(400);
+      expect((await demo(request('/api/demo', 'POST', body, { origin }), { params: Promise.resolve({}) })).status).toBe(400);
     }
   });
 
@@ -532,24 +532,24 @@ describe('accounts and tokens on Postgres', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
     // Invalid bodies consume requests without creating sixty accounts.
     const responses = await Promise.all(Array.from({ length: 61 }, (_, attempt) =>
-      handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }))));
+      handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }), { params: Promise.resolve({}) })));
     expect(responses.filter((response) => response.status === 400)).toHaveLength(60);
     expect(responses.filter((response) => response.status === 429)).toHaveLength(1);
     const body = path === '/api/demo' ? { profile: 'jain' } : account;
     now.mockReturnValue(start + windowMs - 1);
-    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }))).status).toBe(429);
-    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }))).status).toBe(success);
+    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }), { params: Promise.resolve({}) })).status).toBe(429);
+    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }), { params: Promise.resolve({}) })).status).toBe(success);
     now.mockReturnValue(start + windowMs);
     const nextBody = path === '/api/demo' ? body : { ...account, email: 'next@example.com' };
-    expect((await handler(request(path, 'POST', nextBody, { origin, 'x-forwarded-for': '192.0.2.120' }))).status).toBe(success);
+    expect((await handler(request(path, 'POST', nextBody, { origin, 'x-forwarded-for': '192.0.2.120' }), { params: Promise.resolve({}) })).status).toBe(success);
   });
 
   it('cleans up old demo and eval users on a demo request while retaining recent and normal users', async () => {
-    const oldDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'jain' }, { origin }));
+    const oldDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'jain' }, { origin }), { params: Promise.resolve({}) });
     expect(oldDemoResponse.status).toBe(200);
     const oldDemoCookie = cookie(oldDemoResponse);
     const oldDemo = await requireUser(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }));
-    const recentDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'veg-peanut' }, { origin }));
+    const recentDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'veg-peanut' }, { origin }), { params: Promise.resolve({}) });
     expect(recentDemoResponse.status).toBe(200);
     const recentDemoCookie = cookie(recentDemoResponse);
     const oldEval = await bearer();
@@ -559,10 +559,10 @@ describe('accounts and tokens on Postgres', () => {
     for (const userId of [oldDemo.userId, oldEval.profile.userId, normal.userId]) {
       await db.update(users).set({ created_at: past }).where(eq(users.id, userId));
     }
-    expect((await demo(request('/api/demo', 'POST', { profile: 'nonveg-shellfish' }, { origin }))).status).toBe(200);
-    expect((await me(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }))).status).toBe(401);
+    expect((await demo(request('/api/demo', 'POST', { profile: 'nonveg-shellfish' }, { origin }), { params: Promise.resolve({}) })).status).toBe(200);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }), { params: Promise.resolve({}) })).status).toBe(401);
     expect(await authenticate(oldEval.token)).toBeNull();
-    expect((await me(request('/api/me', 'GET', undefined, { cookie: recentDemoCookie }))).status).toBe(200);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: recentDemoCookie }), { params: Promise.resolve({}) })).status).toBe(200);
     expect(await authenticate(recentEval.token)).not.toBeNull();
     expect(await db.select({ id: users.id }).from(users).where(eq(users.id, normal.userId))).toHaveLength(1);
     for (const userId of [oldDemo.userId, oldEval.profile.userId]) {
@@ -577,7 +577,7 @@ describe('accounts and tokens on Postgres', () => {
     const b = await bearer();
     const response = await patchMe(request('/api/me', 'PATCH', {
       name: 'Updated', diet: 'non-veg', allergens: ['Milk'], budget: 700, address_text: 'New home', city: 'Bombay',
-    }, a.headers));
+    }, a.headers), { params: Promise.resolve({}) });
     expect(response.status).toBe(200);
     const updated = await response.json();
     expect(updated).toMatchObject({ userId: a.profile.userId, name: 'Updated', diet: 'nonveg', allergens: ['dairy'], defaultBudget: 700, addressText: 'New home', city: 'Mumbai' });
@@ -586,8 +586,8 @@ describe('accounts and tokens on Postgres', () => {
     expect(updated.lat).toBeCloseTo(centre.lat, 10);
     expect(updated.lng).toBeCloseTo(centre.lng, 10);
     expect((await authenticate(b.token))!.profile).toEqual(b.profile);
-    expect((await patchMe(request('/api/me', 'PATCH', { user_id: b.profile.userId, name: 'Hijacked' }, a.headers))).status).toBe(400);
-    expect((await patchMe(request(`/api/me?user_id=${b.profile.userId}`, 'PATCH', { name: 'Still A' }, a.headers))).status).toBe(200);
+    expect((await patchMe(request('/api/me', 'PATCH', { user_id: b.profile.userId, name: 'Hijacked' }, a.headers), { params: Promise.resolve({}) })).status).toBe(400);
+    expect((await patchMe(request(`/api/me?user_id=${b.profile.userId}`, 'PATCH', { name: 'Still A' }, a.headers), { params: Promise.resolve({}) })).status).toBe(200);
     expect((await authenticate(b.token))!.profile.name).toBe(b.profile.name);
   });
 
@@ -596,9 +596,9 @@ describe('accounts and tokens on Postgres', () => {
     for (const input of [
       { id: randomUUID() }, { email: 'hijack@example.com' }, { password_hash: 'x' }, { is_eval: false },
       { lat: 12 }, { lng: 77 }, { lat: 91, lng: 77 }, { budget: -1 }, { allergens: ['xyz'] },
-    ]) expect((await patchMe(request('/api/me', 'PATCH', input, a.headers))).status).toBe(400);
+    ]) expect((await patchMe(request('/api/me', 'PATCH', input, a.headers), { params: Promise.resolve({}) })).status).toBe(400);
     expect((await authenticate(a.token))!.profile).toEqual(a.profile);
-    expect((await patchMe(request('/api/me', 'PATCH', { lat: 12, lng: 77, budget: null }, a.headers))).status).toBe(200);
+    expect((await patchMe(request('/api/me', 'PATCH', { lat: 12, lng: 77, budget: null }, a.headers), { params: Promise.resolve({}) })).status).toBe(200);
     expect((await authenticate(a.token))!.profile).toMatchObject({ lat: 12, lng: 77, defaultBudget: null });
   });
 
@@ -608,35 +608,35 @@ describe('accounts and tokens on Postgres', () => {
     await db.update(accessTokens).set({ expires_at: new Date(Date.now() - 1) }).where(eq(accessTokens.token_hash, hash(expired)));
     await db.update(accessTokens).set({ revoked_at: new Date() }).where(eq(accessTokens.token_hash, hash(a.token)));
     for (const headers of [a.headers, { cookie: `twg_session=${expired}` }]) {
-      expect((await me(request('/api/me', 'GET', undefined, headers))).status).toBe(401);
+      expect((await me(request('/api/me', 'GET', undefined, headers), { params: Promise.resolve({}) })).status).toBe(401);
     }
   });
 
   it('never falls back to a cookie after a bad bearer token', async () => {
     const sessionCookie = await session();
-    expect((await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie, authorization: 'Bearer twg_invalid' }))).status).toBe(401);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: sessionCookie, authorization: 'Bearer twg_invalid' }), { params: Promise.resolve({}) })).status).toBe(401);
   });
 
   it('shows MCP tokens once and prevents listing or revoking another user tokens', async () => {
     const a = await bearer();
     const b = await bearer();
-    const response = await newToken(request('/api/tokens', 'POST', { label: 'Laptop' }, a.headers));
+    const response = await newToken(request('/api/tokens', 'POST', { label: 'Laptop' }, a.headers), { params: Promise.resolve({}) });
     expect(response.status).toBe(201);
     const { token } = await response.json();
     expect(await authenticate(token)).toMatchObject({ kind: 'mcp', profile: { userId: a.profile.userId } });
-    const list = await listTokens(request('/api/tokens', 'GET', undefined, a.headers));
+    const list = await listTokens(request('/api/tokens', 'GET', undefined, a.headers), { params: Promise.resolve({}) });
     const rows = await list.json();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ label: 'Laptop', id: expect.any(String), expires_at: expect.any(String) });
     expect(JSON.stringify(rows)).not.toContain(token);
     expect(rows[0]).not.toHaveProperty('token_hash');
-    expect(await (await listTokens(request(`/api/tokens?user_id=${a.profile.userId}`, 'GET', undefined, b.headers))).json()).toEqual([]);
+    expect(await (await listTokens(request(`/api/tokens?user_id=${a.profile.userId}`, 'GET', undefined, b.headers), { params: Promise.resolve({}) })).json()).toEqual([]);
     const context = { params: Promise.resolve({ id: rows[0].id }) };
     expect((await revokeToken(request(`/api/tokens/${rows[0].id}`, 'DELETE', undefined, b.headers), context)).status).toBe(404);
     expect(await authenticate(token)).not.toBeNull();
     expect((await revokeToken(request(`/api/tokens/${rows[0].id}`, 'DELETE', undefined, a.headers), context)).status).toBe(200);
-    expect((await me(request('/api/me', 'GET', undefined, { authorization: `Bearer ${token}` }))).status).toBe(401);
+    expect((await me(request('/api/me', 'GET', undefined, { authorization: `Bearer ${token}` }), { params: Promise.resolve({}) })).status).toBe(401);
     expect(await db.select().from(accessTokens).where(and(eq(accessTokens.user_id, a.profile.userId), eq(accessTokens.kind, 'eval')))).toHaveLength(1);
-    expect((await newToken(request('/api/tokens', 'POST', { user_id: b.profile.userId }, a.headers))).status).toBe(400);
+    expect((await newToken(request('/api/tokens', 'POST', { user_id: b.profile.userId }, a.headers), { params: Promise.resolve({}) })).status).toBe(400);
   });
 });
