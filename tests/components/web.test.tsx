@@ -6,16 +6,14 @@ import Landing from '@/components/landing';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
 import type { GenieEvent } from '@/genie/events';
-import type { CartOut, OrderOut } from '@/core/schemas';
-
-const dish = { id: 'D0001', restaurant_id: 'R1', name: 'Mysore Masala Dosa', veg_type: 'veg' as const, jain_friendly: false, spice_level: 3, allergens: ['gluten' as const], price: 343, prep_minutes: 15, rating: 4.5 };
-const restaurant = { id: 'R1', name: 'Dosa stall', city: 'Bengaluru' as const, cuisine: 'South Indian', summary: 'South Indian in Bengaluru', rating: 4.5, open_hours: '9–9', is_open: true, price_band: 2, deliverable: true };
-const cart: CartOut = { restaurant, items: [{ dish, quantity: 1, line_total: 343 }], total: 343, eta_minutes: 25, rules: { diets: ['veg'], allergens: ['peanut'], max_total: null }, warnings: [] };
-const order: OrderOut = { id: 'O1', status: 'PLACED', items: [{ dish_id: dish.id, name: dish.name, unit_price: 343, quantity: 1, line_total: 343 }], total: 343, address: 'MG Road', eta_minutes: 25, placed_at: '2026-12-25T12:00:00Z', timeline: [{ status: 'PLACED', at: '2026-12-25T12:00:00Z' }], can_cancel: true };
+import { dish, restaurant, cart, order, profile, token } from './fixtures';
+import type { SignUpInput } from '@/core/users';
 let push: (event: GenieEvent) => void;
 let turnBody: unknown;
 const navigate = vi.fn();
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: navigate }) }));
+const replace = vi.fn();
+const router = { push: navigate, replace };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 class FakeEvents extends EventTarget {
   static instances: FakeEvents[] = [];
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -23,8 +21,8 @@ class FakeEvents extends EventTarget {
   close = vi.fn();
   constructor(public url: string) { super(); FakeEvents.instances.push(this); }
 }
-const profile = { userId: 'U1', name: 'Asha', diet: 'veg', allergens: ['peanut'], defaultBudget: 500, city: 'Bengaluru', lat: 12, lng: 77, addressText: 'MG Road' };
 beforeEach(() => {
+  vi.clearAllMocks();
   push = undefined as unknown as typeof push;
   FakeEvents.instances = [];
   vi.stubGlobal('EventSource', FakeEvents);
@@ -35,9 +33,12 @@ beforeEach(() => {
     }
     if (url === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
     if (url === '/api/me') return Response.json(profile);
+    if (url.startsWith('/api/auth/') || url === '/api/demo') return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
+    if (url.startsWith('/api/tokens/') && init?.method === 'DELETE') return Response.json({ ok: true });
     if (url === '/api/orders') return Response.json([order]);
-    if (url === '/api/tokens' && init?.method === 'POST') return Response.json({ token: 'twg_one_time_secret' });
-    if (url === '/api/tokens') return Response.json([{ id: 'T1', label: 'Laptop', expires_at: '2027-01-01T00:00:00Z' }]);
+    if (url === '/api/orders/O1') return Response.json(order);
+    if (url === '/api/tokens' && init?.method === 'POST') return Response.json({ token: 'twg_one_time_secret' }, { status: 201 });
+    if (url === '/api/tokens') return Response.json([token]);
     return Response.json({ ...cart, items: [], total: 0 });
   }));
 });
@@ -132,7 +133,7 @@ describe('account pages', () => {
     fireEvent.click(screen.getByRole('button', { name: 'I saved my token' }));
     expect(screen.queryByText('twg_one_time_secret')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke Laptop' }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tokens/T1', expect.objectContaining({ method: 'DELETE' })));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/tokens/${token.id}`, expect.objectContaining({ method: 'DELETE' })));
   });
   it('shows order history and cancels only through the order endpoint', async () => {
     render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
@@ -223,8 +224,10 @@ describe('resilience and keyboard use', () => {
   });
   it('shows a settings load error without enabling an empty profile save', async () => {
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
-    render(<Settings />); await screen.findByRole('alert');
-    expect((screen.getByRole('button', { name: 'Save profile' }) as HTMLButtonElement).disabled).toBe(true);
+    render(<Settings />); await within(screen.getByRole('region', { name: 'Your profile' })).findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Save profile' })).toBeNull();
+    expect(screen.queryByLabelText('Diet')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
   });
   it('copies setup text through the clipboard and never saves a token in browser storage', async () => {
     const writeText = vi.fn(async () => {});
@@ -314,7 +317,7 @@ describe('chat app feedback', () => {
     render(<Chat />); await send(); await emit({ type: 'text', text: 'First suggestion.' });
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
-    log.scrollTop = 100; fireEvent.scroll(log);
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     await emit({ type: 'text', text: 'A newer suggestion.' });
     expect(log.scrollTop).toBe(100);
     const newest = screen.getByRole('button', { name: 'New messages' });
@@ -363,14 +366,169 @@ describe('chat viewport and reading position', () => {
     unmount(); expect(remove).toHaveBeenCalledWith('resize', expect.any(Function));
     expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function));
   });
-  it('preserves the reading position when sending another message while scrolled up', async () => {
+  it('follows the reply when sending another message while scrolled up', async () => {
     render(<Chat />); await send(); await emit({ type: 'text', text: 'First reply.' }); await done();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
-    log.scrollTop = 100; fireEvent.scroll(log);
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     await send();
-    expect(log.scrollTop).toBe(100);
-    expect(screen.getByRole('button', { name: 'New messages' })).toBeTruthy();
+    expect(log.scrollTop).toBe(1200);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
     await done();
   });
+});
+
+describe('real account contracts', () => {
+  it('shows no profile or token form until each response arrives', async () => {
+    let finishProfile: (response: Response) => void = () => {};
+    let finishTokens: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => { if (url === '/api/me') finishProfile = resolve; else finishTokens = resolve; })));
+    render(<Settings />);
+    expect(screen.queryByLabelText('Diet')).toBeNull(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    await act(async () => finishProfile(Response.json(profile)));
+    expect(screen.getByDisplayValue('Asha')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    await act(async () => finishTokens(Response.json([token])));
+    expect(screen.getByLabelText('Token label')).toBeTruthy();
+  });
+  it('retries a failed profile load without offering editable defaults', async () => {
+    const fetcher = vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 503 }) : Response.json([token]));
+    vi.stubGlobal('fetch', fetcher); render(<Settings />);
+    const panel = screen.getByRole('region', { name: 'Your profile' });
+    await within(panel).findByRole('alert');
+    expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save profile' })).toBeNull();
+    fetcher.mockImplementation(async (url: string) => Response.json(url === '/api/me' ? profile : [token]));
+    fireEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
+    await screen.findByDisplayValue('Asha'); expect(screen.getByLabelText('Diet')).toBeTruthy();
+  });
+  it('hides the token form on failure while leaving a successfully loaded profile usable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json(profile) : new Response('', { status: 503 })));
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    const panel = screen.getByRole('region', { name: 'MCP connections' });
+    expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+  it('maps camelCase profile reads to the real PATCH fields without a user id', async () => {
+    render(<Settings />); await screen.findByDisplayValue('Asha');
+    fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+    const expected: Omit<SignUpInput, 'email' | 'password'> = { name: 'Asha', diet: 'veg', allergens: ['peanut'], budget: 500, city: 'Bengaluru', address_text: 'MG Road' };
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
+  });
+  it('sends signup with the real strict field names', async () => {
+    render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New here? Create an account' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
+    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'asha@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secretpassword' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    const expected: SignUpInput = { email: 'asha@example.com', password: 'secretpassword', name: 'Asha', diet: 'veg', allergens: [], budget: null, city: 'Bengaluru', address_text: 'MG Road' };
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/signup', expect.objectContaining({ method: 'POST', body: JSON.stringify(expected) })));
+  });
+  it.each([{ name: 'chat', Component: Chat }, { name: 'orders', Component: Orders }, { name: 'settings', Component: Settings }])('redirects a signed-out $name page to the sign-in note', async ({ Component }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Session is invalid.', next_step: 'Log in.' } }, { status: 401 })));
+    render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+    expect(screen.queryByText(/401/)).toBeNull();
+  });
+  it('redirects when a running chat request discovers that the session has expired', async () => {
+    const original = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/chat' ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
+    render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'food' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+  });
+  it('uses the singular item label for a one-item cart', async () => {
+    render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open cart, 1 items' })).toBeNull();
+  });
+});
+
+describe('reply follow behavior', () => {
+  it('does not mistake a layout or programmatic scroll event for the user scrolling up', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1600 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100; fireEvent.scroll(log);
+    await emit({ type: 'text', text: 'Your next suggestion.' });
+    expect(log.scrollTop).toBe(1600);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
+  });
+  it('follows choosing and confirming, starts tall replies at the top, and fully reveals fitting previews', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 2400 }, clientHeight: { configurable: true, value: 400 } });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === log) return new DOMRect(0, 0, 335, 400);
+      if (this.classList.contains('preview-card')) return new DOMRect(0, 900 - log.scrollTop, 300, 320);
+      if (this.classList.contains('order-card')) return new DOMRect(0, 1400 - log.scrollTop, 300, 700);
+      if (this.classList.contains('genie-reply')) return new DOMRect(0, 300 - log.scrollTop, 300, 1000);
+      return new DOMRect();
+    });
+    await emit({ type: 'text', text: 'Here are your picks.' }, { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] });
+    expect(log.scrollTop).toBe(300); await done();
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    fireEvent.click(screen.getByRole('button', { name: /Choose Mysore/ }));
+    await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: dish.id, via: 'typed' }));
+    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    expect(log.scrollTop).toBe(820);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+    const preview = screen.getByRole('region', { name: 'Check your order' });
+    expect(preview.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(log.clientHeight);
+    await done();
+    log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
+    fireEvent.click(within(preview).getByRole('button', { name: 'Confirm order' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await emit({ type: 'order', order }); await done();
+    expect(log.scrollTop).toBe(1400);
+    expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
+  });
+  it('pauses following when the reader scrolls up by touch or keyboard', async () => {
+    render(<Chat />); await send();
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
+    log.scrollTop = 100;
+    fireEvent.touchStart(log, { touches: [{ clientY: 100 }] });
+    fireEvent.touchMove(log, { touches: [{ clientY: 160 }] });
+    await emit({ type: 'text', text: 'A new suggestion.' });
+    expect(log.scrollTop).toBe(100); expect(screen.getByRole('button', { name: 'New messages' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New messages' }));
+    log.scrollTop = 200; fireEvent.keyDown(log, { key: 'PageUp' });
+    await emit({ type: 'text', text: 'Another suggestion.' });
+    expect(log.scrollTop).toBe(200); await done();
+  });
+});
+
+it('shows a short sign-in note on the landing page after an unauthorized redirect', () => {
+  render(<Landing pleaseSignIn />);
+  expect(screen.getByText('Please sign in to continue.')).toBeTruthy();
+});
+
+it('redirects if cancelling an order discovers an expired session', async () => {
+  const original = fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/cancel') ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
+  render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+});
+
+it('keeps the composer hint short and grows typed text to a bounded multiline box', () => {
+  render(<Chat />);
+  const input = screen.getByLabelText('Message Genie') as HTMLTextAreaElement;
+  expect(input.placeholder).toBe('Ask Genie…');
+  Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => input.value.length > 30 ? 300 : 44 });
+  fireEvent.change(input, { target: { value: 'A longer craving with enough words to wrap onto several lines' } });
+  expect(parseFloat(input.style.height)).toBeGreaterThan(44);
+  expect(parseFloat(input.style.height)).toBeLessThanOrEqual(140);
+  expect(input.style.overflowY).toBe('auto');
+  fireEvent.change(input, { target: { value: 'Dosa' } });
+  expect(parseFloat(input.style.height)).toBe(44);
+});
+
+it('handles nullable token labels and leaves revoked tokens out of active connections', async () => {
+  const original = fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/tokens' ? Response.json([
+    { ...token, label: null },
+    { ...token, id: 'adfc4082-a714-4f63-adf1-0265d466bd9d', label: 'Old connection', revoked_at: '2026-12-24T00:00:00Z' },
+  ]) : original(url, init)));
+  render(<Settings />);
+  expect(await screen.findByRole('button', { name: 'Revoke MCP token' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Revoke Old connection' })).toBeNull();
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CartOut, DishOut, OrderOut, PreviewOut, RestaurantOut } from '@/core/schemas';
+import type { accessTokens } from '@/db/schema';
 import type { GenieEvent } from '@/genie/events';
 
 export type Turn = { text?: string; action?: 'confirm' | 'reject'; choose_dish_id?: string; via: 'typed' | 'voice' };
@@ -17,12 +18,21 @@ const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('done') }),
 ]);
 
+type TokenRow = typeof accessTokens.$inferSelect;
+export type McpToken = Pick<TokenRow, 'id' | 'label'> & { expires_at: string; revoked_at: string | null };
+export class ApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+export const requiresSignIn = (error: unknown) => error instanceof ApiError && error.status === 401;
+async function responseError(response: Response, fallback: string): Promise<ApiError> {
+  const body = await response.json().catch(() => null);
+  const message = typeof body?.error?.message === 'string' ? body.error.message : '';
+  const next = typeof body?.error?.next_step === 'string' ? body.error.next_step : '';
+  return new ApiError(message ? [message, next].filter(Boolean).join(' ') : fallback, response.status);
+}
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.error?.message ? [body.error.message, body.error.next_step].filter(Boolean).join(' ') : `Couldn't complete that request (${response.status}). Try again.`);
-  }
+  if (!response.ok) throw await responseError(response, "Couldn't complete that request. Try again.");
   return response.status === 204 ? undefined as T : response.json();
 }
 
@@ -33,10 +43,7 @@ export async function* streamTurn(input: Turn, options: { signal?: AbortSignal; 
     return;
   }
   const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(input), signal: options.signal });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.error?.message ? [body.error.message, body.error.next_step].filter(Boolean).join(' ') : `Genie couldn't reply (${response.status}). Try again.`);
-  }
+  if (!response.ok) throw await responseError(response, "Genie couldn't reply. Try again.");
   if (!response.body) throw new Error('The reply was interrupted. Please try again.');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

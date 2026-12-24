@@ -4,7 +4,7 @@ import { AppError, type ErrorCode } from '@/core/errors';
 import type { Profile } from '@/core/types';
 
 type RouteContext = { params: Promise<Record<string, string>> };
-export type RouteHandler = (req: Request, context?: RouteContext) => Promise<Response>;
+export type RouteHandler = (req: Request, context: RouteContext) => Promise<Response>;
 const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login', '/api/demo']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {

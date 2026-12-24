@@ -34,3 +34,8 @@ it('rejects malformed server events with a plain recovery message', async () => 
   vi.stubGlobal('fetch', async () => new Response('data: {"type":"preview","preview":{}}\n\n'));
   await expect(async () => { for await (const event of streamTurn({ text: 'dosa', via: 'typed' })) void event; }).rejects.toThrow('unreadable reply');
 });
+
+it('does not expose an HTTP status code when a request fails without an error body', async () => {
+  vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
+  await expect(api('/api/me')).rejects.toThrow("Couldn't complete that request. Try again.");
+});
