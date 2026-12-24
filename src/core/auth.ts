@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { db } from '@/db/client';
 import { accessTokens, users } from '@/db/schema';
 import { AppError } from './errors';
-import { hitLimit } from './rate-limit';
+import { releaseLimits, reserveLimits } from './rate-limit';
 import type { Profile } from './types';
 import { createUser, profileFromRow, signUpSchema, type SignUpInput } from './users';
 
@@ -26,11 +26,14 @@ export async function signUp(input: SignUpInput): Promise<{ userId: string }> {
   return createUser({ ...data, password_hash: `scrypt$${salt.toString('hex')}$${derived.toString('hex')}` });
 }
 
-export async function logIn(email: string, password: string): Promise<{ userId: string }> {
+export async function logIn(email: string, password: string, ip?: string): Promise<{ userId: string }> {
   const parsed = loginSchema.safeParse({ email, password });
   if (!parsed.success) throw new AppError('INVALID_INPUT', 'Invalid login details.', 'Enter your email and password.');
   const emailKey = createHash('sha256').update(parsed.data.email).digest('hex');
-  if (await hitLimit(`login:email:${emailKey}`, 10, 15 * 60_000)) {
+  const keys = [`login:email:${emailKey}`];
+  if (ip !== undefined) keys.push(`login:ip:${ip}`);
+  const reservation = await reserveLimits(keys, 10, 15 * 60_000);
+  if (reservation.over) {
     throw new AppError('RATE_LIMITED', 'Too many login attempts.', 'Try again in 15 minutes.');
   }
   const [user] = await db.select({ id: users.id, password_hash: users.password_hash }).from(users).where(eq(users.email, parsed.data.email));
@@ -43,6 +46,7 @@ export async function logIn(email: string, password: string): Promise<{ userId: 
   if (!matches || !stored || !user) {
     throw new AppError('UNAUTHENTICATED', 'Invalid email or password.', 'Check your credentials and try again.');
   }
+  await releaseLimits(reservation);
   return { userId: user.id };
 }
 

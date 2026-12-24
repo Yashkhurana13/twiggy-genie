@@ -25,7 +25,11 @@ export const signUpSchema = z.strictObject({
 }).refine(pairedLocation, 'Supply both latitude and longitude.');
 export type SignUpInput = z.input<typeof signUpSchema>;
 
-const evalSchema = z.strictObject({ diet, city, allergens: allergens.optional(), budget: budget.optional() });
+const evalSchema = z.object({
+  diet, city, allergens: allergens.nullish().transform((value) => value ?? []),
+  budget: budget.nullish().transform((value) => value ?? undefined),
+});
+const evalLifetime = 7 * 24 * 60 * 60_000;
 const patchSchema = z.strictObject({ ...profileFields, name: name.optional(), address_text: address.optional(), city: city.optional(), diet: diet.optional() })
   .refine(pairedLocation, 'Supply both latitude and longitude.');
 
@@ -75,12 +79,15 @@ export async function createUser(input: NewUser): Promise<{ userId: string }> {
 
 export async function createEvalUser(input: unknown): Promise<string> {
   const data = parse(evalSchema, input);
-  const lifetime = 7 * 24 * 60 * 60_000;
-  await db.delete(users).where(and(eq(users.is_eval, true), lt(users.created_at, new Date(Date.now() - lifetime))));
+  await cleanupEvalUsers();
   const { userId } = await createUser({
     ...data, name: 'Eval user', address_text: `${data.city} city centre`, is_eval: true,
   });
-  return issueToken(userId, 'eval', { ttlMs: lifetime });
+  return issueToken(userId, 'eval', { ttlMs: evalLifetime });
+}
+
+export async function cleanupEvalUsers(): Promise<void> {
+  await db.delete(users).where(and(eq(users.is_eval, true), lt(users.created_at, new Date(Date.now() - evalLifetime))));
 }
 
 export async function updateProfile(profile: Profile, input: unknown): Promise<Profile> {

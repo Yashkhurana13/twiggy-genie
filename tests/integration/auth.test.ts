@@ -5,12 +5,13 @@ import { and, count, eq, sql } from 'drizzle-orm';
 import { authenticate, issueToken, logIn, signUp } from '@/core/auth';
 import { createEvalUser } from '@/core/users';
 import { hitLimit } from '@/core/rate-limit';
+import * as rateLimits from '@/core/rate-limit';
 import { AppError } from '@/core/errors';
 import { requireUser, route } from '@/lib/http';
 import { db, pool } from '@/db/client';
 import { migrateDb } from '@/db/migrate';
 import { seed } from '@/db/seed';
-import { accessTokens, carts, conversations, restaurants, users } from '@/db/schema';
+import { accessTokens, carts, conversations, restaurants, usageCounters, users } from '@/db/schema';
 import { POST as signup } from '@/app/api/auth/signup/route';
 import { POST as login } from '@/app/api/auth/login/route';
 import { POST as logout } from '@/app/api/auth/logout/route';
@@ -119,6 +120,7 @@ describe('HTTP boundaries without Postgres', () => {
   });
 
   it('reports malformed JSON as INVALID_INPUT', async () => {
+    vi.spyOn(rateLimits, 'hitLimit').mockResolvedValue(false);
     const response = await signup(new Request(`${origin}/api/auth/signup`, {
       method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{',
     }));
@@ -126,11 +128,39 @@ describe('HTTP boundaries without Postgres', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
   });
 
+  it('rejects an exhausted login reservation before looking up or checking a password', async () => {
+    vi.spyOn(db, 'insert').mockReturnValue({
+      values: () => ({
+        onConflictDoUpdate: () => ({ returning: async () => [{ count: 11 }, { count: 11 }] }),
+      }),
+    } as unknown as ReturnType<typeof db.insert>);
+    vi.spyOn(db, 'select').mockImplementation(() => { throw new Error('Password lookup must not run.'); });
+    await expect(logIn(account.email, password, '192.0.2.90')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  it.each([
+    ['/api/auth/signup', signup], ['/api/demo', demo],
+  ] as const)('rejects %s before processing the body when its IP limit is exhausted', async (path, handler) => {
+    vi.spyOn(rateLimits, 'hitLimit').mockResolvedValue(true);
+    const response = await handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': '192.0.2.80' }));
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+  });
+
+  it.each([
+    { diet: 'veg', city: 'Mumbai', extra: 'ignored' },
+    { diet: 'veg', city: 'Mumbai', allergens: null, budget: null },
+  ])('accepts eval compatibility fields before reaching Postgres: %j', async (input) => {
+    const databaseReached = new Error('Database boundary reached.');
+    vi.spyOn(db, 'delete').mockImplementation(() => { throw databaseReached; });
+    await expect(createEvalUser(input)).rejects.toBe(databaseReached);
+  });
+
   it.each([
     { diet: 'veg', city: 'Atlantis' }, { diet: 'vegan', city: 'Mumbai' },
     { diet: 'veg', city: 'Mumbai', allergens: ['xyz'] }, { city: 'Mumbai' }, { diet: 'veg' },
     { diet: 'veg', city: 'Mumbai', budget: -1 }, { diet: 'veg', city: 'Mumbai', budget: 1.5 },
-    { diet: 'veg', city: 'Mumbai', user_id: randomUUID() },
+    { diet: 'veg', city: 'Mumbai', allergens: 'peanut' },
   ])('rejects invalid eval profile %j before touching the database', async (input) => {
     await expect(createEvalUser(input)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   });
@@ -184,6 +214,88 @@ describe('accounts and tokens on Postgres', () => {
     expect(await responses[0].json()).toEqual(await responses[1].json());
   });
 
+  it.each(['email', 'IP', 'both'])('refuses a correct password after ten failures by %s until the window ends', async (shared) => {
+    const windowMs = 15 * 60_000;
+    const start = Math.floor(Date.now() / windowMs) * windowMs;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
+    await signUp(account);
+    const headers = { origin, 'x-forwarded-for': '192.0.2.90, 198.51.100.1' };
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const email = shared === 'IP' ? `unknown${attempt}@example.com` : account.email;
+      const ip = shared === 'email' ? `192.0.2.${attempt}` : '192.0.2.90';
+      expect((await login(request('/api/auth/login', 'POST', { email, password: 'wrong password' }, {
+        origin, 'x-forwarded-for': `${ip}, 198.51.100.1`,
+      }))).status).toBe(401);
+    }
+    const blocked = await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+    now.mockReturnValue(start + windowMs - 1);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(429);
+    now.mockReturnValue(start + windowMs);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+  });
+
+  it('allows thirty successful logins in a row by refunding each reserved slot', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    await signUp(account);
+    const headers = { origin, 'x-forwarded-for': '192.0.2.90' };
+    for (let attempt = 0; attempt < 30; attempt++) {
+      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+    }
+    const counters = await db.select().from(usageCounters);
+    expect(counters).toHaveLength(2);
+    expect(counters.every((counter) => counter.count === 0)).toBe(true);
+  });
+
+  it('checks at most ten of forty parallel password attempts including one correct password', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    await signUp(account);
+    const responses = await Promise.all(Array.from({ length: 40 }, (_, attempt) =>
+      login(request('/api/auth/login', 'POST', {
+        email: account.email, password: attempt === 0 ? password : 'wrong password',
+      }, { origin, 'x-forwarded-for': '192.0.2.90' }))));
+    const results = await Promise.all(responses.map(async (response) => ({ status: response.status, body: await response.json() })));
+    expect(results.every((result) => [200, 401, 429].includes(result.status))).toBe(true);
+    expect(results.filter((result) => result.body.error?.code !== 'RATE_LIMITED').length).toBeLessThanOrEqual(10);
+    expect(results.filter((result) => result.body.error?.code === 'RATE_LIMITED').length).toBeGreaterThanOrEqual(30);
+  });
+
+  it('refunds only the successful slot after nine failures and keeps those failures counted', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    await signUp(account);
+    const headers = { origin, 'x-forwarded-for': '192.0.2.90' };
+    for (let attempt = 0; attempt < 9; attempt++) {
+      expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers))).status).toBe(401);
+    }
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(200);
+    const counters = await db.select().from(usageCounters);
+    expect(counters).toHaveLength(2);
+    expect(counters.every((counter) => counter.count === 9)).toBe(true);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password: 'wrong password' }, headers))).status).toBe(401);
+    expect((await login(request('/api/auth/login', 'POST', { email: account.email, password }, headers))).status).toBe(429);
+  });
+
+  it('does not charge successful direct logIn calls against the email failure limit', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const user = await signUp(account);
+    for (let attempt = 0; attempt < 12; attempt++) expect(await logIn(account.email, password)).toEqual(user);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await expect(logIn(account.email, 'wrong password')).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+    }
+    await expect(logIn(account.email, 'wrong password')).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+  });
+
+  it.each(['email', 'IP', 'both'])('limits parallel login failures by %s to exactly ten ordinary rejections', async (shared) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const responses = await Promise.all(Array.from({ length: 20 }, (_, attempt) =>
+      login(request('/api/auth/login', 'POST', {
+        email: shared === 'IP' ? `unknown${attempt}@example.com` : 'unknown@example.com', password,
+      }, { origin, 'x-forwarded-for': `${shared === 'email' ? `192.0.2.${attempt}` : '192.0.2.100'}, 198.51.100.${attempt}` }))));
+    expect(responses.filter((response) => response.status === 401)).toHaveLength(10);
+    expect(responses.filter((response) => response.status === 429)).toHaveLength(10);
+  });
+
   it('limits login attempts to 10 per normalized email across IP addresses', async () => {
     const windowMs = 15 * 60_000;
     const start = Math.floor(Date.now() / windowMs) * windowMs;
@@ -225,6 +337,25 @@ describe('accounts and tokens on Postgres', () => {
     expect(await hitLimit('concurrent', 10, windowMs)).toBe(true);
     now.mockReturnValue(start + windowMs);
     expect(await hitLimit('concurrent', 10, windowMs)).toBe(false);
+  });
+
+  it('refunds the original counter window without going below zero or changing the new window', async () => {
+    const windowMs = 15 * 60_000;
+    const start = Math.floor(Date.now() / windowMs) * windowMs;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
+    const keys = ['test:email', 'test:ip'];
+    const reservation = await rateLimits.reserveLimits(keys, 10, windowMs);
+    expect(reservation.over).toBe(false);
+    now.mockReturnValue(start + windowMs + 1);
+    for (const key of keys) expect(await hitLimit(key, 10, windowMs)).toBe(false);
+    await rateLimits.releaseLimits(reservation);
+    await rateLimits.releaseLimits(reservation);
+    const oldWindow = await db.select({ count: usageCounters.count }).from(usageCounters)
+      .where(eq(usageCounters.window_start, new Date(start)));
+    const newWindow = await db.select({ count: usageCounters.count }).from(usageCounters)
+      .where(eq(usageCounters.window_start, new Date(start + windowMs)));
+    expect(oldWindow).toEqual([{ count: 0 }, { count: 0 }]);
+    expect(newWindow).toEqual([{ count: 1 }, { count: 1 }]);
   });
 
   it('creates 32-byte prefixed tokens, stores only hashes, and recognizes every token kind', async () => {
@@ -315,7 +446,25 @@ describe('accounts and tokens on Postgres', () => {
   });
 
   it.each([
-    { diet: 'veg', city: 'Atlantis' }, { diet: 'veg', city: 'Bengaluru', allergens: ['unknown'] },
+    { extra: 'ignored', user_id: randomUUID(), email: 'ignored@example.com', name: 'Ignored', is_eval: false },
+    { allergens: null }, { budget: null }, { allergens: null, budget: null, extra: { nested: true } },
+  ])('ignores unknown eval fields and treats null options as missing: %j', async (extras) => {
+    const response = await evalToken(request('/api/eval/token', 'POST', { diet: 'non-veg', city: 'Bangalore', ...extras }));
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    expect(Object.keys(result)).toEqual(['token']);
+    const authenticated = await authenticate(result.token);
+    expect(authenticated).toMatchObject({ kind: 'eval', profile: {
+      name: 'Eval user', diet: 'nonveg', city: 'Bengaluru', allergens: [], defaultBudget: null,
+    } });
+    const [user] = await db.select().from(users).where(eq(users.id, authenticated!.profile.userId));
+    expect(user).toMatchObject({ email: null, password_hash: null, is_eval: true });
+    expect(user.id).not.toBe('user_id' in extras ? extras.user_id : undefined);
+  });
+
+  it.each([
+    { diet: 'veg', city: 'Atlantis', extra: true }, { diet: 'veg', city: 'Bengaluru', allergens: ['unknown'], extra: true },
+    { diet: 'vegan', city: 'Bengaluru', extra: true },
   ])('returns 400 for an unknown eval value %j', async (body) => {
     const response = await evalToken(request('/api/eval/token', 'POST', body));
     expect(response.status).toBe(400);
@@ -372,6 +521,54 @@ describe('accounts and tokens on Postgres', () => {
   it('rejects unknown demo profiles and user-id injection', async () => {
     for (const body of [{ profile: 'missing' }, { profile: 'jain', user_id: randomUUID() }]) {
       expect((await demo(request('/api/demo', 'POST', body, { origin }))).status).toBe(400);
+    }
+  });
+
+  it.each([
+    ['/api/auth/signup', signup, 201], ['/api/demo', demo, 200],
+  ] as const)('limits %s to 60 per hour per first forwarded IP, including parallel requests', async (path, handler, success) => {
+    const windowMs = 60 * 60_000;
+    const start = Math.floor(Date.now() / windowMs) * windowMs;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
+    // Invalid bodies consume requests without creating sixty accounts.
+    const responses = await Promise.all(Array.from({ length: 61 }, (_, attempt) =>
+      handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }))));
+    expect(responses.filter((response) => response.status === 400)).toHaveLength(60);
+    expect(responses.filter((response) => response.status === 429)).toHaveLength(1);
+    const body = path === '/api/demo' ? { profile: 'jain' } : account;
+    now.mockReturnValue(start + windowMs - 1);
+    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }))).status).toBe(429);
+    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }))).status).toBe(success);
+    now.mockReturnValue(start + windowMs);
+    const nextBody = path === '/api/demo' ? body : { ...account, email: 'next@example.com' };
+    expect((await handler(request(path, 'POST', nextBody, { origin, 'x-forwarded-for': '192.0.2.120' }))).status).toBe(success);
+  });
+
+  it('cleans up old demo and eval users on a demo request while retaining recent and normal users', async () => {
+    const oldDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'jain' }, { origin }));
+    expect(oldDemoResponse.status).toBe(200);
+    const oldDemoCookie = cookie(oldDemoResponse);
+    const oldDemo = await requireUser(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }));
+    const recentDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'veg-peanut' }, { origin }));
+    expect(recentDemoResponse.status).toBe(200);
+    const recentDemoCookie = cookie(recentDemoResponse);
+    const oldEval = await bearer();
+    const recentEval = await bearer();
+    const normal = await signUp(account);
+    const past = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+    for (const userId of [oldDemo.userId, oldEval.profile.userId, normal.userId]) {
+      await db.update(users).set({ created_at: past }).where(eq(users.id, userId));
+    }
+    expect((await demo(request('/api/demo', 'POST', { profile: 'nonveg-shellfish' }, { origin }))).status).toBe(200);
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }))).status).toBe(401);
+    expect(await authenticate(oldEval.token)).toBeNull();
+    expect((await me(request('/api/me', 'GET', undefined, { cookie: recentDemoCookie }))).status).toBe(200);
+    expect(await authenticate(recentEval.token)).not.toBeNull();
+    expect(await db.select({ id: users.id }).from(users).where(eq(users.id, normal.userId))).toHaveLength(1);
+    for (const userId of [oldDemo.userId, oldEval.profile.userId]) {
+      expect(await db.select().from(carts).where(eq(carts.user_id, userId))).toEqual([]);
+      expect(await db.select().from(conversations).where(eq(conversations.user_id, userId))).toEqual([]);
+      expect(await db.select().from(accessTokens).where(eq(accessTokens.user_id, userId))).toEqual([]);
     }
   });
 
