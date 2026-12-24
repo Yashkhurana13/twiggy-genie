@@ -1,0 +1,247 @@
+import { createHash } from 'node:crypto';
+import { streamText, isStepCount, type LanguageModel, type ModelMessage } from 'ai';
+import { AppError } from '@/core/errors';
+import { checkDish } from '@/core/guardrails';
+import { usualOrders } from '@/core/orders';
+import { reserveLimits, releaseLimits } from '@/core/rate-limit';
+import { CartOut, OrderOut } from '@/core/schemas';
+import type { Profile } from '@/core/types';
+import type { Turn } from '@/lib/chat-client';
+import { basicMode, showSearchOptions } from './basic-mode';
+import { confirmationGate } from './confirm-gate';
+import { addMessage, assertOwner, ConversationBusy, LockLost, modelMessages, readTurnRules, releaseConversation, saveConversation, takeConversation, trimDishes } from './conversation';
+import type { GenieEvent } from './events';
+import { TurnTools, compactCart, compactOrder } from './local-tools';
+import { openMcp } from './mcp-client';
+import { createRouter, defaultCandidates } from './model-router';
+import { allowedTools, buildPrompt, chooseSkill, detectLanguage } from './prompt';
+import { answerQuestion } from './questions';
+import { sanitiseMessage } from './sanitise';
+import { smallTalk } from './small-talk';
+
+globalThis.AI_SDK_LOG_WARNINGS = false;
+
+
+
+// Injectable by server-side callers only. HTTP bodies cannot choose a model or an origin.
+export type TurnEnvironment = { origin: string; ip?: string; signal?: AbortSignal; model?: LanguageModel };
+let router: ReturnType<typeof createRouter> | undefined;
+function defaultModel() { return router ??= createRouter(defaultCandidates(process.env)); }
+
+export function turnError(error: unknown): string {
+  if (error instanceof ConversationBusy) return error.message;
+  if (error instanceof LockLost) return 'This reply took too long. Reload the chat and try again.';
+  if (error instanceof AppError) {
+    const next: Partial<Record<AppError['code'], string>> = {
+      CART_HAS_OTHER_RESTAURANT: 'Tell me whether to replace those items.',
+      OVER_MAX_TOTAL: 'Remove an item or tell me a new budget.',
+      CART_ITEMS_CONFLICT: 'Remove the named items before continuing.',
+      CONFIRMATION_INVALID: 'Ask for a fresh preview and confirm again.',
+      ACKNOWLEDGEMENT_REQUIRED: 'Check the preview total and tap Confirm again.',
+    };
+    return `${error.message} ${next[error.code] ?? error.nextStep}`.replace(/\s+/g, ' ').trim();
+  }
+  return 'I couldn’t finish that reply. Check your cart and try again.';
+}
+
+/** Drain commerce work on cancellation, then save state and release only this turn’s lock. */
+export async function* runTurn(profile: Profile, input: Turn, environment?: TurnEnvironment): AsyncGenerator<GenieEvent> {
+  const disconnect = new AbortController();
+  const signal = environment?.signal ? AbortSignal.any([environment.signal, disconnect.signal]) : disconnect.signal;
+  const queue: GenieEvent[] = [];
+  let wake: (() => void) | undefined;
+  let finished = false;
+  let loggedError = false;
+  const reportError = (error: unknown) => {
+    if (loggedError) return;
+    loggedError = true;
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    console.warn(JSON.stringify({ name: error instanceof Error ? error.name : 'UnknownError', ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}) }));
+  };
+  const emit = (event: GenieEvent) => { queue.push(event); wake?.(); wake = undefined; };
+  const work = executeTurn(profile, input, { ...environment, origin: environment?.origin ?? process.env.APP_URL ?? 'http://127.0.0.1:3000', signal }, emit, reportError)
+    .catch(error => { reportError(error); if (!signal.aborted) emit({ type: 'error', message: turnError(error) }); })
+    .finally(() => { emit({ type: 'done' }); finished = true; });
+  try {
+    while (!finished || queue.length) {
+      if (!queue.length) await new Promise<void>(resolve => { wake = resolve; });
+      while (queue.length) yield queue.shift()!;
+    }
+  } finally { disconnect.abort(); await work; }
+}
+
+function dailyLimit(value: string | undefined, fallback: number): number {
+  const limit = value && !/\D/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
+}
+
+async function reserveAi(userId: string, ip: string) {
+  const day = 86_400_000;
+  const ipHash = createHash('sha256').update(ip).digest('hex');
+  const reservations = await Promise.all([
+    reserveLimits([`genie:user:${userId}`], dailyLimit(process.env.GENIE_DAILY_PER_USER, 40), day),
+    reserveLimits([`genie:ip:${ipHash}`], dailyLimit(process.env.GENIE_DAILY_PER_IP, 80), day),
+  ]);
+  let released = false;
+  const refund = async () => { if (!released) { released = true; await Promise.all(reservations.map(releaseLimits)); } };
+  const allowed = !reservations.some(r => r.over);
+  if (!allowed) await refund();
+  return { allowed, refund };
+}
+
+async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
+  const started = Date.now();
+  const input = { ...original, text: sanitiseMessage(original.text ?? '') };
+  env.signal.throwIfAborted();
+  const { state, owner } = await takeConversation(profile.userId);
+  let tools: TurnTools | undefined;
+  let mcp: Awaited<ReturnType<typeof openMcp>> | undefined;
+  try {
+    const secret = state.pending?.preview.confirmation_id;
+    if (secret) input.text = input.text.replaceAll(secret, '[confirmation]');
+    const vegan = readTurnRules(state, input.text);
+    state.language = detectLanguage(input.text, state.language);
+    addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
+    mcp = await openMcp(profile.userId, env.origin);
+    const cart = CartOut.parse(await mcp.call('view_cart', {}));
+    const latest = await mcp.call('track_order', {}).catch(error => {
+      if (error instanceof AppError && error.code === 'NOT_FOUND') return null;
+      throw error;
+    });
+    if (latest) state.latestOrder = OrderOut.parse(latest);
+    const guard = () => assertOwner(profile.userId, owner);
+    tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text });
+    const checkedEmit = (event: GenieEvent) => {
+      emit(event);
+      if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
+    };
+    if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein catalogue mein check nahi ho sakti.' : 'I’ll use veg dishes without dairy or egg. Honey and similar ingredients can’t be checked in this catalogue.');
+    if (await answerQuestion(tools, input)) return;
+    if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
+      if (!state.pending && state.latestOrder) await tools.call('view_cart', {});
+      state.clarifyStreak = 0; return;
+    }
+    if (input.choose_dish_id) {
+      const option = state.options.find(row => row.dish.id === input.choose_dish_id);
+      if (!option) throw new AppError('INVALID_INPUT', 'That dish was not offered in this chat.', 'Choose one of the shown options.');
+      await tools.call('add_to_cart', { dish_id: option.dish.id, quantity: 1 });
+      if (tools.ended) return;
+      await tools.preview(); tools.confirm(); state.clarifyStreak = 0; return;
+    }
+    if (smallTalk(tools, input.text)) return;
+    env.signal.throwIfAborted();
+    const quota = await reserveAi(profile.userId, env.ip ?? 'unknown');
+    if (!quota.allowed) {
+      emit({ type: 'mode', mode: 'basic', model: null });
+      await basicMode(tools, input.text);
+    } else {
+      try {
+        const model = env.model ?? defaultModel();
+        const usage = await modelTurn(profile, tools, model, env.signal, Math.max(1, 45_000 - (Date.now() - started)));
+        emit({ type: 'mode', mode: 'ai', model: typeof model === 'string' ? model : 'lastUsed' in model && typeof model.lastUsed === 'function' ? model.lastUsed() : model.modelId, ...(usage ? { usage } : {}) });
+      } catch (error) {
+        reportError(error);
+        await tools.settled();
+        if (!tools.modelOutput) await quota.refund();
+        if (tools.mutationAttempted) {
+          // A failed model or lost write response can never justify repeating an add.
+          await tools.call('view_cart', {}); tools.cartChanged = true;
+        } else if (!env.signal.aborted && !tools.ended) {
+          emit({ type: 'mode', mode: 'basic', model: null });
+          // Once useful text is visible, a timeout gets a short ending instead of a second answer.
+          if (!tools.modelOutput || (error instanceof Error && error.name === 'AllModelsBusy')) await basicMode(tools, input.text);
+          else tools.say(tools.factualLine());
+        }
+      }
+    }
+  } finally {
+    try {
+      if (tools) {
+        await tools.settled();
+        // This also runs after browser cancellation; reload must recover a changed cart’s preview.
+        if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length && !state.pendingQuestion) await tools.preview().catch(error => { reportError(error); emit({ type: 'error', message: turnError(error) }); });
+        if (!tools.spoken && !env.signal.aborted) {
+          if (tools.previewFresh) tools.confirm(); else tools.say(tools.factualLine());
+        }
+        trimDishes(state, tools.cart);
+        state.clarifyStreak = tools.asked ? 1 : 0;
+      }
+      await saveConversation(profile.userId, owner, state);
+    } finally {
+      try { await mcp?.close(); }
+      finally { await releaseConversation(profile.userId, owner); }
+    }
+  }
+}
+
+async function contextMessages(profile: Profile, tools: TurnTools): Promise<ModelMessage[]> {
+  const usual = (await usualOrders(profile)).filter(row => checkDish(profile, tools.state.rules, row.dish, row.restaurant).length === 0).slice(0, 3);
+  tools.additionalFacts = usual;
+  const data = {
+    cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
+    last_search: tools.state.searchFeedback,
+    latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
+    usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
+  };
+  return [
+    ...modelMessages(tools.state),
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'current-state', toolName: 'view_cart', input: {} }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'current-state', toolName: 'view_cart', output: { type: 'json', value: data } }] },
+  ];
+}
+
+async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageModel, disconnect: AbortSignal, remaining: number) {
+  const timeout = AbortSignal.timeout(remaining);
+  const signal = AbortSignal.any([disconnect, timeout]);
+  const skill = chooseSkill({ optionsShown: tools.state.options.length > 0, cartItems: tools.cart.items.length, activeOrder: !!tools.state.latestOrder && !['DELIVERED', 'CANCELLED'].includes(tools.state.latestOrder.status) });
+  const names = allowedTools(skill, { askedLastTurn: tools.state.clarifyStreak > 0 });
+  const offered = tools.modelTools(names, signal);
+  const messages = await contextMessages(profile, tools);
+  const system = () => buildPrompt(skill, { profile, cart: null, replyLanguage: tools.state.language, rules: tools.state.rules, nothingFound: tools.nothingFound });
+  const result = streamText({
+    model, tools: offered, messages,
+    // Commerce/tool data travels exclusively in tool messages, never in the system instructions.
+    system: system(),
+    maxOutputTokens: 500, maxRetries: 0, temperature: 0.4, abortSignal: signal,
+    stopWhen: [isStepCount(8), () => tools.ended],
+    prepareStep: () => ({ system: system(), activeTools: Object.keys(offered).filter(name => !(name === 'search_restaurants' && tools.searchFailures >= 2)) }),
+    onError: () => {},
+  });
+  let buffer = '';
+  let blockedQuestion = false;
+  const sentence = async (text: string) => {
+    if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
+    tools.modelOutput = true;
+    if ((/\bconfirm\b|\bshall (?:i|we)\b|पुष्टि|कन्फर्म/u.test(text.toLowerCase()) || (/[?？]$/u.test(text) && /\b(order|checkout|proceed|go ahead|kar du|kar doon)\b|कर दू[ँं]/iu.test(text))) && !tools.state.pending) {
+      if (!tools.cart.items.length) { tools.say(tools.lines.empty); return; }
+      await tools.preview();
+    }
+    if (/[?？]$/u.test(text) && !tools.state.pending) {
+      if (tools.lastAlternatives.length) return;
+      if (tools.state.clarifyStreak) { blockedQuestion = true; return; }
+      tools.askUser({ question: text, choices: [] }); return;
+    }
+    tools.say(text);
+  };
+  for await (const part of result.fullStream) {
+    if (part.type === 'error') throw part.error;
+    if (part.type === 'text-delta' && !tools.ended) {
+      buffer += part.text;
+      let match: RegExpExecArray | null;
+      while ((match = /^([\s\S]*?[.!?।])(?=\s)/u.exec(buffer))) {
+        await sentence(match[1].trim()); buffer = buffer.slice(match[0].length).trimStart();
+      }
+    }
+  }
+  signal.throwIfAborted();
+  if (/[\p{L}\p{N}]/u.test(buffer) && !tools.ended) await sentence(/[.!?।]$/u.test(buffer.trim()) ? buffer.trim() : `${buffer.trim()}.`);
+  if (tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !tools.state.pending) await showSearchOptions(tools, []);
+  if (blockedQuestion && !tools.ended && !tools.state.pending) await basicMode(tools, '');
+  const [usage, steps] = await Promise.all([result.usage, result.steps]);
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined) return;
+  return {
+    ...(usage.inputTokens === undefined ? {} : { input_tokens: usage.inputTokens }),
+    ...(usage.outputTokens === undefined ? {} : { output_tokens: usage.outputTokens }),
+    steps: steps.length,
+  };
+}

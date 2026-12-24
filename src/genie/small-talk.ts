@@ -1,0 +1,19 @@
+import type { TurnTools } from './local-tools';
+
+const greetings = new Set(['hi', 'hello', 'hey', 'hi there', 'hello there', 'hi bhai', 'hello bhai', 'aur bhai', 'kaise ho', 'aur kaise ho', 'how are you', 'how is it going', 'whats up', 'namaste', 'नमस्ते', 'कैसे हो']);
+const thanks = new Set(['thanks', 'thank you', 'thank you so much', 'shukriya', 'dhanyavaad', 'धन्यवाद', 'शुक्रिया']);
+const copy = {
+  english: { hello: 'Hey! Good to see you.', thanks: 'Anytime!', question: 'What sounds good today?' },
+  hinglish: { hello: 'Arre, hello! Sab badhiya.', thanks: 'Kabhi bhi!', question: 'Aaj kya khane ka mann hai?' },
+  hindi: { hello: 'नमस्ते! स्वागत है।', thanks: 'ज़रूर!', question: 'आज क्या खाने का मन है?' },
+};
+
+export function smallTalk(tools: TurnTools, text: string): boolean {
+  const phrase = text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+  if (!greetings.has(phrase) && !thanks.has(phrase)) return false;
+  const lines = copy[tools.state.language];
+  const warm = thanks.has(phrase) ? lines.thanks : lines.hello;
+  if (tools.state.clarifyStreak) tools.say(warm);
+  else tools.askUser({ question: `${warm} ${lines.question}`, choices: [] });
+  return true;
+}

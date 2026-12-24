@@ -80,8 +80,18 @@ export const conversations = pgTable('conversations', {
   messages: jsonb('messages').$type<unknown[]>().notNull().default([]),
   order_rules: jsonb('order_rules').$type<OrderRules>().notNull().default({ diets: [], allergens: [], maxTotal: null }),
   pending_confirmation: jsonb('pending_confirmation').$type<Record<string, unknown>>(),
+  options: jsonb('options').$type<unknown[]>().notNull().default([]),
+  known_facts: jsonb('known_facts').$type<Record<string, unknown>>().notNull().default({}),
+  reply_language: text('reply_language').notNull().default('english'),
+  lock_owner: uuid('lock_owner'), lock_expires_at: date('lock_expires_at'),
   clarify_streak: integer('clarify_streak').notNull().default(0), updated_at: date('updated_at').notNull().defaultNow(),
 });
+
+export const orderStreamLeases = pgTable('order_stream_leases', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  user_id: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  expires_at: date('expires_at').notNull(),
+}, (t) => [index('order_stream_leases_user_expiry_idx').on(t.user_id, t.expires_at)]);
 
 export const usageCounters = pgTable('usage_counters', {
   key: text('key').notNull(), window_start: date('window_start').notNull(), count: integer('count').notNull().default(0),

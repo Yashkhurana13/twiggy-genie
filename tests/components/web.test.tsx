@@ -31,6 +31,8 @@ beforeEach(() => {
       turnBody = JSON.parse(init.body as string);
       return new Response(new ReadableStream({ start(c) { push = e => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); } }));
     }
+    if (url === '/api/chat' && init?.method === 'DELETE') return Response.json({ ok: true });
+    if (url === '/api/chat') return Response.json({ messages: [], options: [], preview: null, cart: { ...cart, items: [], total: 0 }, order: null });
     if (url === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
     if (url === '/api/me') return Response.json(profile);
     if (url.startsWith('/api/auth/') || url === '/api/demo') return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
@@ -48,6 +50,46 @@ async function emit(...events: GenieEvent[]) { await act(async () => { events.fo
 async function done() { await emit({ type: 'done' });  }
 
 describe('chat', () => {
+  it('restores the waiting preview on reload and sends its confirmation', async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Dosa please' }, { role: 'assistant', text: 'Ready to confirm?' }], options: [], preview: { preview: { ...cart, address: 'MG Road', confirmation_id: 'saved-private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }, cart, order: null });
+      return original(url, init);
+    });
+    render(<Chat />);
+    await screen.findByText('Dosa please');
+    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+  });
+  it.each([
+    { question: 'Your cart has items from Dosa stall. Replace them with Another kitchen?', choices: ['Yes, replace them', 'No, keep my cart'] },
+    { question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] },
+  ])('restores a pending decision and sends its choice as normal text: $question', async question => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Please help' }, { role: 'assistant', text: question.question }], options: [], preview: null, question, cart, order: null });
+      return original(url, init);
+    });
+    render(<Chat />);
+    const choice = await screen.findByRole('button', { name: question.choices[0] });
+    expect(screen.getAllByText(question.question)).toHaveLength(1);
+    fireEvent.click(choice);
+    await waitFor(() => expect(turnBody).toEqual({ text: question.choices[0], via: 'typed' }));
+    await done();
+  });
+  it('New chat clears messages while keeping the current cart', async () => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Previous meal' }], options: [], preview: null, cart, order: null });
+      return original(url, init);
+    });
+    render(<Chat />); await screen.findByText('Previous meal');
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    await waitFor(() => expect(screen.queryByText('Previous meal')).toBeNull());
+    expect(screen.getByRole('button', { name: /Open cart, 1 item/ })).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith('/api/chat', expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('announces arriving sentences as plain text, with no model-created images or links', async () => {
     const { container } = render(<Chat />);
     await send();
@@ -182,6 +224,15 @@ describe('voice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     expect(Microphone.latest.lang).toBe('hi-IN');
   });
+  it('reads decision questions aloud while keeping listening off', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
+    const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn() };
+    vi.stubGlobal('speechSynthesis', synthesis);
+    render(<Chat />); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+    await send(); await emit({ type: 'question', question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] });
+    expect(synthesis.speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Cancel this order?' }));
+    await done();
+  });
   it('does not accept a late recognition result after the microphone was stopped', async () => {
     vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />);
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
@@ -211,7 +262,7 @@ describe('resilience and keyboard use', () => {
   it('leaves Shift+Enter available for a new line', async () => {
     render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'rice' } });
     fireEvent.keyDown(screen.getByLabelText('Message Genie'), { key: 'Enter', shiftKey: true });
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => url === '/api/chat')).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) => url === '/api/chat' && init?.method === 'POST')).toBe(false);
   });
   it('shows reconnect state and receives named status events without duplicating the order', async () => {
     render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
@@ -262,9 +313,9 @@ describe('cart loading', () => {
   it('keeps the streamed cart when a slower initial cart request finishes late', async () => {
     const existingFetch = fetch;
     let resolveCart: (response: Response) => void = () => {};
-    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url === '/api/cart' ? new Promise<Response>(resolve => { resolveCart = resolve; }) : existingFetch(url, init)));
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url === '/api/chat' && !init?.method ? new Promise<Response>(resolve => { resolveCart = resolve; }) : existingFetch(url, init)));
     render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
-    await act(async () => resolveCart(Response.json({ ...cart, items: [], total: 0 })));
+    await act(async () => resolveCart(Response.json({ messages: [], options: [], preview: null, order: null, cart: { ...cart, items: [], total: 0 } })));
     expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
   });
 });

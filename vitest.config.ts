@@ -16,11 +16,11 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: 'main', include: ['tests/**/*.test.{ts,tsx}'], exclude: ['tests/contract/**'] },
+        test: { name: 'main', include: ['tests/**/*.test.{ts,tsx}'], exclude: ['tests/contract/**', 'tests/integration/genie.test.ts'] },
       },
       {
         extends: true,
-        test: { name: 'contract', include: ['tests/contract/**/*.test.ts'], globalSetup: ['tests/helpers/contract-setup.ts'] },
+        test: { name: 'contract', include: ['tests/contract/**/*.test.ts', 'tests/integration/genie.test.ts'], globalSetup: ['tests/helpers/contract-setup.ts'] },
       },
     ],
   },

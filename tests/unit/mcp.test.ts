@@ -88,7 +88,7 @@ describe('MCP boundaries without services', () => {
       { id: 'D0003', restaurant_id: 'R001', name: 'Chicken', veg_type: 'nonveg' as const, jain_friendly: false, spice_level: 4, allergens: [], price: 300, prep_minutes: 20, rating: 4.6 },
     ];
     vi.spyOn(catalogue, 'searchRestaurants').mockResolvedValue({ restaurants: [{ restaurant, dishes: dishes.map((dish) => ({ ...dish, eta_minutes: 25 })) }], profile_rules: { diet: 'nonveg', allergens: [] }, rules: emptyCart.rules, reason: null, relax_filter: null });
-    vi.spyOn(catalogue, 'getMenu').mockResolvedValue({ restaurant: { ...restaurant, is_open: false }, dishes, hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } });
+    vi.spyOn(catalogue, 'getMenu').mockResolvedValue({ restaurant: { ...restaurant, is_open: false }, dishes: dishes.map(dish => ({ ...dish, eta_minutes: 25 })), hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } });
     for (const [name, args, state] of [['search_restaurants', {}, 'open'], ['get_menu', { restaurant_id: 'R001' }, 'closed']] as const) {
       const result = await connected.callTool({ name, arguments: args });
       expect(result.isError).not.toBe(true);
@@ -104,6 +104,7 @@ describe('MCP boundaries without services', () => {
         expect(line).toContain(`spice ${spice}/5`);
         expect(line).toContain(`rating ${rating}/5`);
         expect(line).toContain(`allergens: ${allergens}`);
+        expect(line).toContain('ETA 25 minutes.');
       }
     }
   });

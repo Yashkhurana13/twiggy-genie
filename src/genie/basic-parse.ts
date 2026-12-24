@@ -19,6 +19,13 @@ const cuisines = ['South Indian', 'North Indian', 'Chinese', 'Biryani', 'Street 
 const numbers: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, ek: 1, do: 2 };
 const ordinalChoices: Record<string, 1 | 2 | 3> = { first: 1, second: 2, third: 3, '1': 1, '2': 2, '3': 3 };
 
+const commandAliases: Record<string, string[]> = {
+  'track order': ['mera order kahan hai', 'order kahan hai', 'kahan hai', 'kab aayega', 'mera order kab aayega', 'order kab aayega', 'मेरा ऑर्डर कहाँ है', 'ऑर्डर कहाँ है', 'कहाँ है', 'कब आएगा', 'मेरा ऑर्डर कब आएगा', 'ऑर्डर कब आएगा'],
+  'cancel order': ['order rok do', 'mera order rok do', 'yeh order rok do', 'ऑर्डर रोक दो', 'मेरा ऑर्डर रद्द करो', 'ऑर्डर रद्द करो', 'ऑर्डर रद्द करें'],
+  'view cart': ['cart dikhao', 'mera cart dikhao', 'कार्ट दिखाओ', 'मेरा कार्ट दिखाओ'],
+  'you choose': ['tum choose karo', 'kuch bhi', 'तुम चुनो', 'कुछ भी', 'आप चुन लें'],
+};
+
 function readQuantity(text: string): number | undefined {
   const match = text.match(/^(?:order\s+|get me\s+)?(\d+|one|two|three|four|five|six|ten|ek|do)\b/) ??
     text.match(/\b(?:for|make it|make that)\s+(\d+|one|two|three|four|five|six|ten|ek|do)\b/);
@@ -56,10 +63,12 @@ function readQuery(text: string, cuisine?: string, diet?: string): string | unde
 
 export function basicParse(text: string): BasicRequest {
   let clean = sanitiseMessage(text).toLowerCase().replace(/\s+/g, ' ');
+  const phrase = clean.replace(/[.!?।]+$/u, '').trim();
+  clean = Object.entries(commandAliases).find(([, aliases]) => aliases.includes(phrase))?.[0] ?? clean;
   if (/^(hi|hello|thanks)[.!?]*$/.test(clean)) return { intent: 'chat' };
   clean = clean.replace(/^(hi|hello)(?:\s*,\s*|\s+)/, '');
   if (/^(?:track|where is) (?:my )?order[.!?]?$/.test(clean)) return { intent: 'track' };
-  if (/^cancel (?:my |the )?order[.!]?$/.test(clean)) return { intent: 'cancel' };
+  if (/^(?:please )?cancel (?:my |the )?order[.!]?$/.test(clean)) return { intent: 'cancel' };
   if (/^(?:show|view) (?:my |the )?cart[.!?]?$/.test(clean)) return { intent: 'view_cart' };
   if (/^add one more[.!]?$/.test(clean)) return { intent: 'change_cart', quantity_delta: 1 };
   const remove = clean.match(/^remove (?:the )?(.+?)[.!]?$/);
