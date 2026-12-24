@@ -17,6 +17,8 @@
     "lint": "eslint .",
     "test": "vitest run --project main",
     "test:contract": "if [ -z \"$TWIGGY_URL\" ]; then pnpm build; fi && vitest run --project contract",
+    "eval": "node --import tsx evals/run.ts",
+    "eval:attacks": "node --import tsx evals/run-attacks.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --import tsx src/db/migrate.ts",
     "db:seed": "node --import tsx src/db/seed.ts",
