@@ -1,0 +1,72 @@
+import { z } from 'zod';
+import { authenticate } from '@/core/auth';
+import { AppError, type ErrorCode } from '@/core/errors';
+import type { Profile } from '@/core/types';
+
+type RouteContext = { params: Promise<Record<string, string>> };
+export type RouteHandler = (req: Request, context?: RouteContext) => Promise<Response>;
+const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login', '/api/demo']);
+const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+const statuses: Partial<Record<ErrorCode, number>> = {
+  INVALID_INPUT: 400, UNAUTHENTICATED: 401, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,
+};
+
+function errorResponse(code: string, message: string, nextStep: string, status: number): Response {
+  return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+export function route(handler: RouteHandler): RouteHandler {
+  return async (req, context) => {
+    try {
+      const url = new URL(req.url);
+      const bearer = /^Bearer\s+\S+$/i.test(req.headers.get('authorization') ?? '');
+      if (!safeMethods.has(req.method) && !bearer && (req.headers.has('cookie') || cookieEndpoints.has(url.pathname))
+          && req.headers.get('origin') !== url.origin) {
+        return errorResponse('INVALID_INPUT', 'Origin does not match.', 'Send the request from this website.', 403);
+      }
+      const response = await handler(req, context);
+      response.headers.set('cache-control', 'no-store');
+      return response;
+    } catch (error) {
+      if (error instanceof AppError) return errorResponse(error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
+      if (error instanceof z.ZodError || error instanceof SyntaxError) {
+        return errorResponse('INVALID_INPUT', 'Invalid request.', 'Check the JSON body and supported fields.', 400);
+      }
+      // Database errors can contain bound passwords or other personal data.
+      console.error('Request failed.');
+      return errorResponse('INTERNAL_ERROR', 'Request could not be completed.', 'Try again shortly.', 500);
+    }
+  };
+}
+
+export function requestToken(req: Request, allowBearer = true): string {
+  const authorization = req.headers.get('authorization');
+  if (authorization !== null) {
+    const match = /^Bearer\s+(\S+)$/i.exec(authorization);
+    if (!allowBearer || !match) throw new AppError('UNAUTHENTICATED', 'Invalid credentials.', 'Log in or provide a valid bearer token.');
+    return match[1];
+  }
+  const cookies = req.headers.get('cookie')?.split(';').map((part) => part.trim()) ?? [];
+  const value = cookies.find((part) => part.startsWith('twg_session='))?.slice('twg_session='.length);
+  if (!value) throw new AppError('UNAUTHENTICATED', 'Sign in to continue.', 'Log in or provide a bearer token.');
+  try { return decodeURIComponent(value); }
+  catch { throw new AppError('UNAUTHENTICATED', 'Invalid session.', 'Log in again.'); }
+}
+
+export async function requireUser(req: Request, opts?: { allowBearer?: boolean }): Promise<Profile> {
+  const token = requestToken(req, opts?.allowBearer ?? true);
+  const user = await authenticate(token);
+  if (!user) throw new AppError('UNAUTHENTICATED', 'Session or token is invalid or expired.', 'Log in or create a new token.');
+  return user.profile;
+}
+
+export function clientIp(req: Request): string {
+  return req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'unknown';
+}
+
+export function sessionResponse(token: string, body: unknown, status = 200): Response {
+  return Response.json(body, {
+    status,
+    headers: { 'set-cookie': `twg_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}` },
+  });
+}
