@@ -2,9 +2,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { Profile } from '@/core/types';
 import type { CartOut, OrderOut } from '@/core/schemas';
-import { api, requiresSignIn, rupees, streamTurn, type Turn } from '@/lib/chat-client';
+import { api, requiresSignIn, rupees, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
 import Shell, { ErrorNotice } from './shell';
 import Cart from './cart';
@@ -57,13 +56,28 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   useEffect(() => {
     const abort = new AbortController();
     if (!mock) {
-      api<Profile>('/api/me', { signal: abort.signal })
-        .then(() => api<CartOut>('/api/cart', { signal: abort.signal }))
-        .then(value => { if (!abort.signal.aborted && currentTurn.current === 0) setCart(value); })
+      api<VisibleConversation>('/api/chat', { signal: abort.signal })
+        .then(value => {
+          if (abort.signal.aborted || currentTurn.current !== 0) return;
+          const restored: Message[] = [];
+          let turn = 0;
+          const ensureTurn = () => {
+            if (!turn) { turn = 1; restored.push({ id: nextId.current++, turn, user: 'Your saved chat' }); }
+          };
+          for (const message of value.messages) {
+            if (message.role === 'user') restored.push({ id: nextId.current++, turn: ++turn, user: message.text });
+            else if (message.role === 'assistant') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'text', text: message.text } }); }
+          }
+          if (value.options.length) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'options', options: value.options } }); }
+          if (value.preview) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview } }); }
+          if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
+          currentTurn.current = turn; setActiveTurn(turn);
+          setMessages(restored); setCart(value.cart);
+        })
         .catch(e => {
           if (abort.signal.aborted) return;
           if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
-          if (currentTurn.current === 0) setNotice(e instanceof Error ? e.message : 'Couldn’t load your cart. Try again.');
+          if (currentTurn.current === 0) setNotice(e instanceof Error ? e.message : 'Couldn’t restore your chat. Reload to try again.');
         });
     }
     return () => { abort.abort(); controller.current?.abort(); recognition.current?.abort(); stopSpeech(); };
@@ -174,7 +188,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     followReply();
     try {
       if (!mock) await api('/api/chat', { method: 'DELETE' });
-      setMessages([]); setCart(null); setOrder(null); setHeard(''); setText(''); setError(''); setNotice('');
+      setMessages([]); setOrder(null); setHeard(''); setText(''); setError(''); setNotice('');
     } catch (e) {
       if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t start a new chat. Try again.');

@@ -3,6 +3,7 @@ import { CartOut, DishOut, OrderOut, PreviewOut, RestaurantOut } from '@/core/sc
 import type { accessTokens } from '@/db/schema';
 import type { GenieEvent } from '@/genie/events';
 
+export type { VisibleConversation } from '@/genie/conversation';
 export type Turn = { text?: string; action?: 'confirm' | 'reject'; choose_dish_id?: string; via: 'typed' | 'voice' };
 const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tool_start'), id: z.string(), label: z.string() }),

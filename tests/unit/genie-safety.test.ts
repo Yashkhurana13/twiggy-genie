@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mcpOrigin, modelSchema, type ToolDefinition } from '@/genie/mcp-client';
+import { addMessage, mergeToolRules, readTurnRules, visibleConversation, freshConversation } from '@/genie/conversation';
+import { confirmationGate } from '@/genie/confirm-gate';
+import { order, cart } from '../components/fixtures';
+
+const preview = { ...cart, confirmation_id: 'private-confirmation', address: 'MG Road', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] };
+
+describe('Genie safety boundaries', () => {
+  it('sends internal credentials only to configured origins or loopback', () => {
+    expect(mcpOrigin('http://127.0.0.1:3000', {})).toBe('http://127.0.0.1:3000');
+    expect(mcpOrigin('https://untrusted.example', { APP_URL: 'https://twiggy.example' })).toBe('https://twiggy.example');
+    expect(mcpOrigin('https://twiggy.vercel.app', { VERCEL_URL: 'twiggy.vercel.app' })).toBe('https://twiggy.vercel.app');
+    expect(() => mcpOrigin('https://evil.example', {})).toThrow();
+    expect(() => mcpOrigin('http://127.0.0.1.evil.example', {})).toThrow();
+    expect(() => mcpOrigin('http://localhost@evil.example', {})).toThrow();
+  });
+  it('derives schemas from MCP while removing the fields filled by code', () => {
+    const schema: ToolDefinition['inputSchema'] = { type: 'object', properties: { diet: { type: 'string' }, exclude_allergens: { type: 'array' }, max_total: { type: 'number' }, dish_id: { type: 'string' } }, required: ['dish_id'], additionalProperties: false };
+    expect(modelSchema('add_to_cart', schema).properties).toEqual({ dish_id: { type: 'string' } });
+    expect(modelSchema('search_restaurants', schema).properties).toEqual(schema.properties);
+  });
+  it('keeps old limits, replaces a user budget, and never accepts a looser model budget', () => {
+    const state = freshConversation();
+    readTurnRules(state, "I am vegetarian, no peanuts, under 300");
+    readTurnRules(state, 'hello'); readTurnRules(state, 'make it two');
+    expect(mergeToolRules(state, { diet: 'nonveg', max_total: 900 })).toMatchObject({ diet: 'veg', exclude_allergens: ['peanut'], max_total: 300 });
+    readTurnRules(state, 'budget 500');
+    expect(state.rules.maxTotal).toBe(500);
+  });
+  it('represents vegan as veg without dairy or egg', () => {
+    const state = freshConversation();
+    expect(readTurnRules(state, 'vegan food')).toBe(true);
+    expect(state.rules).toEqual({ diets: ['veg'], allergens: ['dairy', 'egg'], maxTotal: null });
+  });
+  it('caps history and exposes confirmation only through the waiting preview', () => {
+    const state = freshConversation();
+    state.pending = { preview, stage: 'first' };
+    for (let i = 0; i < 20; i++) addMessage(state, { role: 'user', text: `Message ${i}` });
+    const visible = visibleConversation(state, cart);
+    expect(visible.messages).toHaveLength(12);
+    expect(JSON.stringify(visible.messages)).not.toContain(preview.confirmation_id);
+    expect(visible.preview?.preview.confirmation_id).toBe(preview.confirmation_id);
+  });
+});
+
+describe('code-only confirmation gate', () => {
+  function setup(needs = false) {
+    const state = freshConversation();
+    state.pending = { preview: { ...preview, expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: needs, reasons: needs ? ['ABOVE_BUDGET'] : [] }, stage: 'first' };
+    const call = vi.fn(async () => order);
+    const renew = vi.fn(async () => { state.pending = { preview, stage: 'first' }; });
+    const events: unknown[] = [];
+    return { state, call, renew, events, ctx: { state, call, renew, emit: (event: unknown) => events.push(event), language: 'english' as const } };
+  }
+  it('requires two yeses and refuses a spoken second yes, while a button is a tap', async () => {
+    const s = setup(true);
+    await confirmationGate(s.ctx, { text: 'yes', via: 'typed' });
+    expect(s.call).not.toHaveBeenCalled();
+    expect(s.state.pending?.stage).toBe('second');
+    expect(s.events).toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining(`₹${preview.total}`) }));
+    await confirmationGate(s.ctx, { text: 'yes', via: 'voice' });
+    expect(s.call).not.toHaveBeenCalled();
+    await confirmationGate(s.ctx, { action: 'confirm', via: 'voice' });
+    expect(s.call).toHaveBeenCalledWith('place_order', { confirmation_id: preview.confirmation_id, acknowledge_total: preview.total });
+    expect(s.state.rules).toEqual({ diets: [], allergens: [], maxTotal: null });
+  });
+  it('renews an expired preview once and asks again without placing', async () => {
+    const s = setup();
+    s.state.pending!.preview.expires_at = '2000-01-01T00:00:00.000Z';
+    await confirmationGate(s.ctx, { text: 'yes', via: 'typed' });
+    expect(s.renew).toHaveBeenCalledTimes(1); expect(s.call).not.toHaveBeenCalled();
+  });
+  it('drops a preview for an edit, and handles a clear rejection itself', async () => {
+    const s = setup();
+    expect(await confirmationGate(s.ctx, { text: 'yes but make it two', via: 'typed' })).toBe(false);
+    expect(s.state.pending).toBeNull();
+    const rejected = setup();
+    expect(await confirmationGate(rejected.ctx, { action: 'reject', via: 'typed' })).toBe(true);
+    expect(rejected.state.pending).toBeNull(); expect(rejected.call).not.toHaveBeenCalled();
+  });
+});
