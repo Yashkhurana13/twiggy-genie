@@ -10,7 +10,7 @@ import { ALLERGENS, DIETS, NO_RULES, type OrderRules, type Profile } from './typ
 
 export const SearchInput = z.strictObject({
   query: z.string().trim().max(200).optional(),
-  cuisine: z.string().trim().min(1).max(100).optional(),
+  cuisine: z.string().trim().max(100).optional(),
   veg_only: z.boolean().optional(), max_price: z.number().int().nonnegative().optional(),
   min_spice: z.number().int().min(0).max(5).optional(), max_spice: z.number().int().min(0).max(5).optional(),
   min_rating: z.number().min(0).max(5).optional(), max_eta_minutes: z.number().int().nonnegative().optional(),
@@ -76,8 +76,11 @@ function restaurantMatches(name: string, query: string): boolean {
     && requested.filter((word) => /^\d+$/.test(word)).every((word) => numbers.includes(Number(word)));
 }
 
-const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery'));
-const modifiers = new Set(['spicy', 'mild', 'jain', 'sweet', 'dessert']);
+const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha'));
+const spicyWords = new Set(['spicy', 'teekha', 'tikha', 'masaledar']);
+const dessertWords = new Set(['sweet', 'dessert', 'meetha', 'mithai']);
+const vegWords = new Set(['veg', 'vegetarian', 'shakahari']);
+const modifiers = new Set([...spicyWords, ...dessertWords, 'mild', 'jain']);
 type Catalogue = Awaited<ReturnType<typeof readCatalogue>>;
 
 function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean } {
@@ -88,16 +91,16 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
   const hints = tokens.filter((word) => !named.has(word));
   const food = tokens.filter((word) => !modifiers.has(word) || named.has(word));
   const vegDish = food.includes('veg') && food.length > 1 && rows.some(({ dish }) => hasWords(dish.name, food.join(' ')));
-  const veg = !vegDish && hints.some((word) => word === 'veg' || word === 'vegetarian');
+  const veg = !vegDish && hints.some((word) => vegWords.has(word));
   const remaining = tokens.filter((word) => named.has(word)
-    || (!modifiers.has(word) && !(veg && (word === 'veg' || word === 'vegetarian'))));
+    || (!modifiers.has(word) && !(veg && vegWords.has(word))));
   return {
     filters: {
       ...f, query: remaining.join(' ') || undefined,
-      min_spice: f.min_spice ?? (hints.includes('spicy') ? 3 : undefined),
+      min_spice: f.min_spice ?? (hints.some((word) => spicyWords.has(word)) ? 3 : undefined),
       max_spice: f.max_spice ?? (hints.includes('mild') ? 1 : undefined),
       veg_only: f.veg_only || veg,
-      cuisine: f.cuisine ?? (hints.some((word) => word === 'sweet' || word === 'dessert') ? 'Desserts' : undefined),
+      cuisine: f.cuisine || (hints.some((word) => dessertWords.has(word)) ? 'Desserts' : undefined),
     },
     jain: hints.includes('jain'),
   };

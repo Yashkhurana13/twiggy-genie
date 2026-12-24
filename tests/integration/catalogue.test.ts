@@ -70,7 +70,7 @@ it.each(['Spice House 7', 'Junction 7', 'Dosa Junction 7 97'])('refuses an incom
 
 it.each([
   'food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery',
-  'please order something nice', '',
+  'please order something nice', '', 'halka khana kuch chahiye jaldi sasta accha',
 ])('treats a query containing no specific words as no text filter: %s', async (query) => {
   const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query });
@@ -78,19 +78,25 @@ it.each([
   expect(result.reason).toBeNull();
 });
 
-it.each([{ query: 'something spicy please', min: 3, max: 5 }, { query: 'some mild food', min: 0, max: 1 }])('interprets spice words in loose queries: $query', async ({ query, min, max }) => {
+it.each([
+  { query: 'something spicy please', min: 3, max: 5 }, { query: 'some mild food', min: 0, max: 1 },
+  { query: 'teekha veg', min: 3, max: 5 }, { query: 'tikha khana', min: 3, max: 5 },
+  { query: 'masaledar kuch chahiye', min: 3, max: 5 },
+])('interprets spice words in loose queries: $query', async ({ query, min, max }) => {
   const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query });
   expect(result.restaurants.length).toBeGreaterThan(0);
   for (const entry of result.restaurants) for (const dish of entry.dishes) {
     expect(dish.spice_level).toBeGreaterThanOrEqual(min);
     expect(dish.spice_level).toBeLessThanOrEqual(max);
+    if (query === 'teekha veg') expect(dish.veg_type).toBe('veg');
   }
 });
 
 it.each([
   { query: 'spicy Mysore Masala Dosa', spice: 0 },
   { query: 'mild Mysore Masala Dosa', spice: 3 },
+  { query: 'teekha Mysore Masala Dosa', spice: 0 },
 ])('honors explicit spice filters over query hints: $query', async ({ query, spice }) => {
   const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
   const [saved] = await db.select({ spice_level: dishes.spice_level }).from(dishes).where(eq(dishes.id, 'D0001'));
@@ -102,7 +108,7 @@ it.each([
   } finally { await db.update(dishes).set(saved).where(eq(dishes.id, 'D0001')); }
 });
 
-it.each(['veg food', 'vegetarian food'])('treats diet words outside a dish name as filters: %s', async (query) => {
+it.each(['veg food', 'vegetarian food', 'shakahari khana'])('treats diet words outside a dish name as filters: %s', async (query) => {
   const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query });
   expect(result.restaurants.length).toBeGreaterThan(0);
@@ -118,11 +124,19 @@ it('adds Jain from the query without discarding an explicit diet rule', async ()
   for (const entry of result.restaurants) for (const dish of entry.dishes) expect(dish.jain_friendly).toBe(true);
 });
 
-it.each(['sweet', 'sweets', 'dessert'])('searches the Desserts cuisine for %s', async (query) => {
+it.each(['sweet', 'sweets', 'dessert', 'meetha', 'mithai'])('searches the Desserts cuisine for %s', async (query) => {
   const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query });
   expect(result.restaurants.length).toBeGreaterThan(0);
   for (const entry of result.restaurants) expect(entry.restaurant.cuisine).toBe('Desserts');
+});
+
+it.each(['', ' \t\n '])('treats blank query and cuisine as absent: %j', async (blank) => {
+  expect(SearchInput.safeParse({ query: blank, cuisine: blank }).success).toBe(true);
+  const p = { ...await profile(), diet: 'nonveg' as const, allergens: [] };
+  expect(await searchRestaurants(p, { query: blank, cuisine: blank })).toEqual(await searchRestaurants(p, {}));
+  expect(await searchRestaurants(p, { query: 'teekha veg', cuisine: blank }))
+    .toEqual(await searchRestaurants(p, { min_spice: 3, veg_only: true }));
 });
 
 it('preserves Veg when it belongs to a dish name instead of inventing a diet filter', async () => {
