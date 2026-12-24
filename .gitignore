@@ -4,3 +4,7 @@
 node_modules
 .next
 WALKTHROUGH.md
+.superpowers/
+*.tsbuildinfo
+coverage/
+.pnpm-store/
