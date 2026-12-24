@@ -1,0 +1,147 @@
+import { eq, getTableColumns, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
+import { db, type Db, type Tx } from '../db/client';
+import { dishes, restaurants } from '../db/schema';
+import { AppError } from './errors';
+import { cartEta, distanceKm } from './eta';
+import { checkDish, mergeRules } from './guardrails';
+import { CartOut, DishOut, RestaurantOut } from './schemas';
+import { ALLERGENS, DIETS, NO_RULES, type OrderRules, type Profile } from './types';
+
+export const SearchInput = z.strictObject({
+  query: z.string().trim().min(1).max(200).optional(),
+  cuisine: z.string().trim().min(1).max(100).optional(),
+  veg_only: z.boolean().optional(), max_price: z.number().int().nonnegative().optional(),
+  min_spice: z.number().int().min(0).max(5).optional(), max_spice: z.number().int().min(0).max(5).optional(),
+  min_rating: z.number().min(0).max(5).optional(), max_eta_minutes: z.number().int().nonnegative().optional(),
+  include_closed: z.boolean().optional(), limit: z.number().int().min(1).max(8).optional(),
+  diet: z.string().optional(), exclude_allergens: z.array(z.string()).optional(),
+  max_total: z.number().int().nonnegative().optional(),
+});
+export type SearchInput = z.infer<typeof SearchInput>;
+
+const filters = ['query', 'cuisine', 'max_price', 'max_total', 'min_spice', 'max_spice', 'min_rating', 'max_eta_minutes', 'include_closed'] as const;
+export const SearchOut = z.object({
+  restaurants: z.array(z.object({ restaurant: RestaurantOut, dishes: z.array(DishOut.extend({ eta_minutes: z.number().int().nonnegative() })) })),
+  profile_rules: z.object({ diet: z.enum(DIETS), allergens: z.array(z.enum(ALLERGENS)) }),
+  rules: CartOut.shape.rules, reason: z.string().nullable(), relax_filter: z.enum(filters).nullable(),
+});
+export type SearchOut = z.infer<typeof SearchOut>;
+
+export const MenuOut = z.object({
+  restaurant: RestaurantOut, dishes: z.array(DishOut),
+  hidden_by_reason: z.object({ DIET_BLOCKED: z.number().int().nonnegative(), ALLERGEN_BLOCKED: z.number().int().nonnegative() }),
+});
+export type MenuOut = z.infer<typeof MenuOut>;
+
+const restaurantFields = {
+  id: restaurants.id, name: restaurants.name, city: restaurants.city, cuisine: restaurants.cuisine,
+  lat: restaurants.lat, lng: restaurants.lng, rating: restaurants.rating, open_hours: restaurants.open_hours,
+  is_open: restaurants.is_open, price_band: restaurants.price_band,
+};
+type Restaurant = { [K in keyof typeof restaurantFields]: (typeof restaurants.$inferSelect)[K] };
+
+// Shared database reads project only the fields that commerce is allowed to use.
+export async function readCatalogue(conn: Db | Tx, where?: SQL) {
+  const rows = await conn.select({ dish: getTableColumns(dishes), restaurant: restaurantFields })
+    .from(dishes).innerJoin(restaurants, eq(dishes.restaurant_id, restaurants.id)).where(where).orderBy(dishes.id);
+  return rows.map(({ dish, restaurant }) => ({
+    dish: DishOut.parse({ ...dish, allergens: [...new Set([...dish.allergens, ...dish.extra_allergens])] }), restaurant,
+  }));
+}
+
+export function restaurantOut(p: Profile, r: Restaurant): RestaurantOut {
+  return RestaurantOut.parse({ ...r, summary: `${r.cuisine} food in ${r.city}.`, deliverable: r.city === p.city });
+}
+
+function words(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((word) => {
+    if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+    if (/(ches|shes|xes|zes|sses)$/.test(word)) return word.slice(0, -2);
+    if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+    return word;
+  });
+}
+
+function hasWords(text: string, query: string): boolean {
+  const tokens = new Set(words(text));
+  return words(query).every((word) => tokens.has(word));
+}
+
+function textRank(dish: DishOut, r: Restaurant, query?: string): number {
+  if (!query) return 1;
+  if (hasWords(dish.name, query)) return 3;
+  if (hasWords(r.name, query)) return 2;
+  return hasWords(r.cuisine, query) ? 1 : 0;
+}
+
+function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant): boolean {
+  const km = distanceKm(p, r);
+  return checkDish(p, rules, dish, { is_open: f.include_closed || r.is_open }).length === 0
+    && textRank(dish, r, f.query) > 0
+    && (!f.cuisine || hasWords(r.cuisine, f.cuisine))
+    && (!f.veg_only || dish.veg_type === 'veg')
+    && (f.max_price === undefined || dish.price <= f.max_price)
+    && (rules.maxTotal === null || dish.price <= rules.maxTotal)
+    && (f.min_spice === undefined || dish.spice_level >= f.min_spice)
+    && (f.max_spice === undefined || dish.spice_level <= f.max_spice)
+    && (f.min_rating === undefined || (r.rating >= f.min_rating && dish.rating >= f.min_rating))
+    && (f.max_eta_minutes === undefined || cartEta([dish.prep_minutes], km) <= f.max_eta_minutes);
+}
+
+export async function searchRestaurants(p: Profile, f: SearchInput): Promise<SearchOut> {
+  const parsed = SearchInput.safeParse(f);
+  if (!parsed.success) throw new AppError('INVALID_INPUT', 'Invalid search filters.', 'Check the search limits.');
+  f = parsed.data;
+  const rules = mergeRules(NO_RULES, f);
+  const rows = await readCatalogue(db, eq(restaurants.city, p.city));
+  const found = rows.filter(({ dish, restaurant }) => matches(p, rules, f, dish, restaurant))
+    .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
+  found.sort((a, b) => b.rank - a.rank || b.dish.rating - a.dish.rating || a.eta - b.eta || a.dish.id.localeCompare(b.dish.id));
+  const groups = new Map<string, typeof found>();
+  for (const row of found) {
+    const group = groups.get(row.restaurant.id) ?? [];
+    group.push(row);
+    groups.set(row.restaurant.id, group);
+  }
+  const ranked = [...groups.values()].sort((a, b) => b[0].rank - a[0].rank
+    || b[0].restaurant.rating - a[0].restaurant.rating
+    || Math.min(...a.map((r) => r.eta)) - Math.min(...b.map((r) => r.eta))
+    || a[0].restaurant.id.localeCompare(b[0].restaurant.id));
+  const result: SearchOut = {
+    restaurants: ranked.slice(0, f.limit ?? 8).map((group) => ({
+      restaurant: restaurantOut(p, group[0].restaurant),
+      dishes: group.slice(0, 3).map(({ dish, eta }) => ({ ...dish, eta_minutes: eta })),
+    })),
+    profile_rules: { diet: p.diet, allergens: p.allergens },
+    rules: { diets: rules.diets, allergens: rules.allergens, max_total: rules.maxTotal },
+    reason: null, relax_filter: null,
+  };
+  if (found.length === 0) {
+    const active = filters.filter((key) => f[key] !== undefined);
+    const filter = active.find((key) => {
+      const relaxed = { ...f, [key]: undefined };
+      const safeRules = mergeRules(NO_RULES, relaxed);
+      return rows.some(({ dish, restaurant }) => matches(p, safeRules, relaxed, dish, restaurant));
+    }) ?? active[0] ?? 'query';
+    result.relax_filter = filter;
+    result.reason = `No matching dishes are available in ${p.city}. Try changing ${filter}; keep your diet and allergen restrictions.`;
+  }
+  return result;
+}
+
+export async function getMenu(p: Profile, restaurantId: string): Promise<MenuOut> {
+  const [r] = await db.select(restaurantFields).from(restaurants).where(eq(restaurants.id, restaurantId));
+  if (!r) throw new AppError('NOT_FOUND', 'Restaurant not found.', 'Choose a restaurant from search.');
+  const rows = await readCatalogue(db, eq(restaurants.id, restaurantId));
+  const hidden = { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 };
+  const safe: DishOut[] = [];
+  for (const { dish } of rows) {
+    const violations = checkDish(p, NO_RULES, dish, { is_open: true });
+    if (violations.length === 0) safe.push(dish);
+    for (const code of new Set(violations.map((v) => v.code))) {
+      if (code !== 'RESTAURANT_CLOSED') hidden[code]++;
+    }
+  }
+  return { restaurant: restaurantOut(p, r), dishes: safe, hidden_by_reason: hidden };
+}
