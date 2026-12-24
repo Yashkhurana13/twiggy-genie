@@ -1,3 +1,4 @@
+import { TOKEN_KINDS } from '@/core/types';
 import { searchRestaurants, SearchOut } from '@/core/catalogue';
 import { AppError } from '@/core/errors';
 import { requireUser, route } from '@/lib/http';
@@ -8,7 +9,7 @@ const numbers = new Set(['max_price', 'min_spice', 'max_spice', 'min_rating', 'm
 const booleans = new Set(['veg_only', 'include_closed']);
 
 export const GET = route(async (req) => {
-  const profile = await requireUser(req);
+  const profile = await requireUser(req, { allowedKinds: TOKEN_KINDS });
   const params = new URL(req.url).searchParams;
   const input: Record<string, unknown> = {};
   for (const key of new Set(params.keys())) {

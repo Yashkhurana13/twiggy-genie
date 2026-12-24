@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import * as catalogue from '@/core/catalogue';
 import { CartOut, OrderOut, PreviewOut } from '@/core/schemas';
 import { contractApp } from '../helpers/app';
-import { api, evalToken, mcpClient, tool, toolError } from '../helpers/contract';
+import { api, evalToken, mcpClient, sessionToken, tool, toolError } from '../helpers/contract';
 
 const names = ['search_restaurants', 'get_menu', 'add_to_cart', 'update_cart_item', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order'];
 
@@ -55,14 +55,13 @@ describe('MCP over HTTP', () => {
   });
 
   it('rejects missing, malformed, cookie-only, revoked and session credentials with a bearer challenge', async () => {
-    const token = await evalToken(url);
+    const token = await sessionToken(url);
     const created = await api(url, token, '/api/tokens', 'POST', { label: 'revoked contract' });
+    expect(created.status).toBe(201);
     const { token: revoked } = await created.json();
     const tokens = await (await api(url, token, '/api/tokens')).json();
     expect((await api(url, token, `/api/tokens/${tokens[0].id}`, 'DELETE')).status).toBe(200);
-    const demo = await fetch(new URL('/api/demo', url), { method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'jain' }) });
-    const session = demo.headers.get('set-cookie')!.split(';')[0].split('=')[1];
-    const invalidHeaders: Record<string, string>[] = [{}, { authorization: 'Basic wrong' }, { authorization: 'Bearer wrong' }, { cookie: `twg_session=${token}` }, { authorization: `Bearer ${revoked}` }, { authorization: `Bearer ${session}` }];
+    const invalidHeaders: Record<string, string>[] = [{}, { authorization: 'Basic wrong' }, { authorization: 'Bearer wrong' }, { cookie: `twg_session=${token}` }, { authorization: `Bearer ${revoked}` }, { authorization: `Bearer ${token}` }];
     for (const headers of invalidHeaders) {
       const response = await fetch(new URL('/mcp', url), { method: 'POST', headers, body: 'not-json' });
       expect(response.status).toBe(401);

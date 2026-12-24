@@ -58,6 +58,12 @@ async function bearer(profile: unknown = { diet: 'veg', city: 'Bengaluru' }) {
   return { token, profile: user!.profile, headers: { authorization: `Bearer ${token}` } };
 }
 
+async function sessionBearer() {
+  const fixture = await bearer();
+  const token = await issueToken(fixture.profile.userId, 'session', { ttlMs: 60_000 });
+  return { ...fixture, token, headers: { authorization: `Bearer ${token}` } };
+}
+
 describe('HTTP boundaries without Postgres', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
@@ -574,8 +580,8 @@ describe('accounts and tokens on Postgres', () => {
   });
 
   it('PATCH /api/me updates only the caller, normalizes fields, and recentres on a new city', async () => {
-    const a = await bearer();
-    const b = await bearer();
+    const a = await sessionBearer();
+    const b = await sessionBearer();
     const response = await patchMe(request('/api/me', 'PATCH', {
       name: 'Updated', diet: 'non-veg', allergens: ['Milk'], budget: 700, address_text: 'New home', city: 'Bombay',
     }, a.headers), routeContext);
@@ -593,7 +599,7 @@ describe('accounts and tokens on Postgres', () => {
   });
 
   it('rejects unsafe profile fields, incomplete locations and invalid profile updates', async () => {
-    const a = await bearer();
+    const a = await sessionBearer();
     for (const input of [
       { id: randomUUID() }, { email: 'hijack@example.com' }, { password_hash: 'x' }, { is_eval: false },
       { lat: 12 }, { lng: 77 }, { lat: 91, lng: 77 }, { budget: -1 }, { allergens: ['xyz'] },
@@ -619,8 +625,8 @@ describe('accounts and tokens on Postgres', () => {
   });
 
   it('shows MCP tokens once and prevents listing or revoking another user tokens', async () => {
-    const a = await bearer();
-    const b = await bearer();
+    const a = await sessionBearer();
+    const b = await sessionBearer();
     const response = await newToken(request('/api/tokens', 'POST', { label: 'Laptop' }, a.headers), routeContext);
     expect(response.status).toBe(201);
     const { token } = await response.json();

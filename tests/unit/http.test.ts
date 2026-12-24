@@ -3,6 +3,7 @@ import * as auth from '@/core/auth';
 import * as cart from '@/core/cart';
 import * as checkout from '@/core/checkout';
 import * as orders from '@/core/orders';
+import * as limits from '@/core/rate-limit';
 import { AppError } from '@/core/errors';
 import { OrderOut } from '@/core/schemas';
 import { route, type RouteHandler } from '@/lib/http';
@@ -18,6 +19,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 describe('optional REST bodies', () => {
   beforeEach(() => {
+    vi.spyOn(limits, 'hitLimit').mockResolvedValue(false);
     vi.spyOn(auth, 'authenticate').mockResolvedValue({ profile, kind: 'eval' });
     vi.spyOn(orders, 'cancelOrder').mockResolvedValue(cancelled);
     vi.spyOn(checkout, 'previewOrder').mockRejectedValue(new AppError('CART_EMPTY'));

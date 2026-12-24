@@ -1,14 +1,15 @@
 import { z } from 'zod';
 import { authenticate } from '@/core/auth';
 import { AppError, type ErrorCode } from '@/core/errors';
-import type { Profile } from '@/core/types';
+import { hitLimit } from '@/core/rate-limit';
+import type { Profile, TokenKind } from '@/core/types';
 
 type RouteContext = { params: Promise<Record<string, string>> };
 export type RouteHandler = (req: Request, context: RouteContext) => Promise<Response>;
 const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login', '/api/demo']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {
-  INVALID_INPUT: 400, UNAUTHENTICATED: 401, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,
+  INVALID_INPUT: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,
 };
 
 function errorResponse(code: string, message: string, nextStep: string, status: number): Response {
@@ -43,7 +44,11 @@ export function route(handler: RouteHandler): RouteHandler {
       response.headers.set('cache-control', 'no-store');
       return response;
     } catch (error) {
-      if (error instanceof AppError) return errorResponse(error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
+      if (error instanceof AppError) {
+        const response = errorResponse(error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
+        if (error.code === 'RATE_LIMITED') response.headers.set('retry-after', String(error.retryAfter ?? 600));
+        return response;
+      }
       if (error instanceof z.ZodError || error instanceof SyntaxError) {
         return errorResponse('INVALID_INPUT', 'Invalid request.', 'Check the JSON body and supported fields.', 400);
       }
@@ -68,10 +73,20 @@ export function requestToken(req: Request, allowBearer = true): string {
   catch { throw new AppError('UNAUTHENTICATED', 'Invalid session.', 'Log in again.'); }
 }
 
-export async function requireUser(req: Request, opts?: { allowBearer?: boolean }): Promise<Profile> {
+export async function checkUserLimit(userId: string): Promise<void> {
+  if (await hitLimit(`requests:user:${userId}`, 600, 10 * 60_000)) {
+    throw new AppError('RATE_LIMITED', 'Too many requests.', 'Try again in ten minutes.', undefined, 600);
+  }
+}
+
+export async function requireUser(req: Request, opts?: { allowBearer?: boolean; allowedKinds?: readonly TokenKind[] }): Promise<Profile> {
   const token = requestToken(req, opts?.allowBearer ?? true);
   const user = await authenticate(token);
   if (!user) throw new AppError('UNAUTHENTICATED', 'Session or token is invalid or expired.', 'Log in or create a new token.');
+  await checkUserLimit(user.profile.userId);
+  if (!(opts?.allowedKinds ?? ['session']).some((kind) => kind === user.kind)) {
+    throw new AppError('FORBIDDEN', 'This token cannot perform that action.', 'Sign in on the website to continue.');
+  }
   return user.profile;
 }
 

@@ -5,12 +5,21 @@ import { AppError } from '@/core/errors';
 import { OrderOut } from '@/core/schemas';
 import { GET as events } from '@/app/api/orders/[id]/events/route';
 
+const { acquire, release } = vi.hoisted(() => ({ acquire: vi.fn(), release: vi.fn() }));
+vi.mock('@/core/rate-limit', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/core/rate-limit')>(),
+  hitLimit: vi.fn(async () => false),
+  acquireOrderStream: acquire,
+}));
+
 describe('order stream without services', () => {
   const profile = { userId: 'stream-user', name: 'Test', diet: 'nonveg' as const, allergens: [], defaultBudget: null, city: 'Bengaluru' as const, lat: 12.97, lng: 77.59, addressText: 'Home' };
   const placed: OrderOut = { id: '550e8400-e29b-41d4-a716-446655440000', status: 'PLACED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'PLACED', at: '2026-12-25T00:00:00.000Z' }], can_cancel: true };
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
   function setup() {
     vi.useFakeTimers();
+    release.mockReset().mockResolvedValue(undefined);
+    acquire.mockReset().mockResolvedValue(release);
     vi.spyOn(auth, 'authenticate').mockResolvedValue({ profile, kind: 'eval' });
     return vi.spyOn(orders, 'trackOrder');
   }
@@ -31,6 +40,8 @@ describe('order stream without services', () => {
     expect(text).toContain('event: status');
     expect(text).toContain('"status":"PLACED"');
     expect(text).toContain(`"status":"${status}"`);
+    expect(acquire).toHaveBeenCalledWith(profile.userId);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('stops polling on request abort and reader cancellation', async () => {
@@ -48,6 +59,7 @@ describe('order stream without services', () => {
     await another.body!.cancel();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(reads).toBe(2);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
   it('sends heartbeat comments during quiet periods without repeating a status', async () => {
@@ -87,6 +99,7 @@ describe('order stream without services', () => {
     const response = await open();
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(acquire).not.toHaveBeenCalled();
   });
 
   it('hides and logs no personal data if polling fails after the stream opens', async () => {
@@ -100,6 +113,46 @@ describe('order stream without services', () => {
     expect(text).toContain('event: error');
     expect(JSON.stringify([text, messages])).not.toContain('secret-order-address');
     expect(messages.length).toBeGreaterThan(0);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a sixth stream with Retry-After before returning SSE', async () => {
+    setup().mockResolvedValue(placed);
+    acquire.mockRejectedValue(new AppError('RATE_LIMITED', 'Too many streams.', 'Close an order stream and retry.'));
+    const response = await open();
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(await response.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it.each(['DELIVERED', 'CANCELLED'] as const)('releases an already %s order immediately', async (status) => {
+    setup().mockResolvedValue({ ...placed, status, timeline: [...placed.timeline, { status, at: '2026-12-25T00:04:00.000Z' }] });
+    const response = await open();
+    expect(await response.text()).toContain(`"status":"${status}"`);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the lease if the request was aborted while opening', async () => {
+    setup().mockResolvedValue(placed);
+    const controller = new AbortController();
+    acquire.mockImplementation(async () => { controller.abort(); return release; });
+    const response = await open(controller.signal);
+    expect(await response.text()).toBe('');
+    expect(release).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(orders.trackOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends after five minutes and releases its lease even without a disconnect', async () => {
+    setup().mockResolvedValue(placed);
+    const response = await open();
+    const body = response.text();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(await body).toContain(': heartbeat');
+    const reads = vi.mocked(orders.trackOrder).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(orders.trackOrder).toHaveBeenCalledTimes(reads);
   });
 });
-
