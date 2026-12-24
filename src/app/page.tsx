@@ -1,3 +1,3 @@
-export default function Home() {
-  return <main><h1>Twiggy Genie</h1></main>;
-}
+import Landing from '@/components/landing';
+export const metadata = { title: 'Twiggy · Good food, sorted' };
+export default function Home() { return <Landing />; }

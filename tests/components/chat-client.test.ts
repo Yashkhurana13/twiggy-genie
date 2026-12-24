@@ -1,0 +1,36 @@
+import { describe, expect, it, vi, afterEach } from 'vitest';
+import { streamTurn, api } from '@/lib/chat-client';
+
+afterEach(() => vi.unstubAllGlobals());
+describe('chat transport', () => {
+  it('reads checked sentences across SSE and UTF-8 chunk boundaries and sends only the turn', async () => {
+    const bytes = new TextEncoder().encode('data: {"type":"text","text":"₹343 dosa"}\r\n\r\ndata: {"type":"done"}\n\n');
+    const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(new ReadableStream({ start(c) { for (const byte of bytes) c.enqueue(new Uint8Array([byte])); c.close(); } })));
+    vi.stubGlobal('fetch', fetcher);
+    const events = [];
+    for await (const event of streamTurn({ text: 'dosa', via: 'typed' })) events.push(event);
+    expect(events).toEqual([{ type: 'text', text: '₹343 dosa' }, { type: 'done' }]);
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string)).toEqual({ text: 'dosa', via: 'typed' });
+  });
+  it('reports a broken stream rather than silently completing', async () => {
+    vi.stubGlobal('fetch', async () => new Response('data: {"type":"text","text":"Wait"}\n\n'));
+    await expect(async () => { for await (const event of streamTurn({ text: 'food', via: 'typed' })) void event; }).rejects.toThrow('interrupted');
+  });
+  it('shows the server next step on an HTTP failure', async () => {
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { message: 'Session expired.', next_step: 'Sign in again.' } }), { status: 401 }));
+    await expect(api('/api/me')).rejects.toThrow('Session expired. Sign in again.');
+  });
+  it('never uses the mock stream outside development', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const fetcher = vi.fn(async () => new Response('data: {"type":"done"}\n\n'));
+    vi.stubGlobal('fetch', fetcher);
+    for await (const event of streamTurn({ via: 'typed', text: 'hello' }, { mock: true })) void event;
+    expect(fetcher).toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+});
+
+it('rejects malformed server events with a plain recovery message', async () => {
+  vi.stubGlobal('fetch', async () => new Response('data: {"type":"preview","preview":{}}\n\n'));
+  await expect(async () => { for await (const event of streamTurn({ text: 'dosa', via: 'typed' })) void event; }).rejects.toThrow('unreadable reply');
+});
