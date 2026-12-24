@@ -9,12 +9,12 @@ import { CartOut, DishOut, RestaurantOut } from './schemas';
 import { ALLERGENS, DIETS, NO_RULES, type OrderRules, type Profile } from './types';
 
 export const SearchInput = z.strictObject({
-  query: z.string().trim().min(1).max(200).optional(),
+  query: z.string().trim().max(200).optional(),
   cuisine: z.string().trim().min(1).max(100).optional(),
   veg_only: z.boolean().optional(), max_price: z.number().int().nonnegative().optional(),
   min_spice: z.number().int().min(0).max(5).optional(), max_spice: z.number().int().min(0).max(5).optional(),
   min_rating: z.number().min(0).max(5).optional(), max_eta_minutes: z.number().int().nonnegative().optional(),
-  include_closed: z.boolean().optional(), limit: z.number().int().min(1).max(8).optional(),
+  include_closed: z.boolean().optional(), limit: z.number().int().min(1).max(50).optional(),
   diet: z.string().optional(), exclude_allergens: z.array(z.string()).optional(),
   max_total: z.number().int().nonnegative().optional(),
 });
@@ -22,7 +22,7 @@ export type SearchInput = z.infer<typeof SearchInput>;
 
 const filters = ['query', 'cuisine', 'max_price', 'max_total', 'min_spice', 'max_spice', 'min_rating', 'max_eta_minutes', 'include_closed'] as const;
 export const SearchOut = z.object({
-  restaurants: z.array(z.object({ restaurant: RestaurantOut, dishes: z.array(DishOut.extend({ eta_minutes: z.number().int().nonnegative() })) })),
+  restaurants: z.array(z.object({ restaurant: RestaurantOut, dishes: z.array(DishOut.extend({ eta_minutes: z.number().int().nonnegative() })).max(3) })).max(20),
   profile_rules: z.object({ diet: z.enum(DIETS), allergens: z.array(z.enum(ALLERGENS)) }),
   rules: CartOut.shape.rules, reason: z.string().nullable(), relax_filter: z.enum(filters).nullable(),
 });
@@ -68,11 +68,71 @@ function hasWords(text: string, query: string): boolean {
   return words(query).every((word) => tokens.has(word));
 }
 
+function restaurantMatches(name: string, query: string): boolean {
+  const named = words(name);
+  const requested = words(query);
+  const numbers = named.filter((word) => /^\d+$/.test(word)).map(Number);
+  return named.filter((word) => !/^\d+$/.test(word)).every((word) => requested.includes(word))
+    && requested.filter((word) => /^\d+$/.test(word)).every((word) => numbers.includes(Number(word)));
+}
+
+const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery'));
+const modifiers = new Set(['spicy', 'mild', 'jain', 'sweet', 'dessert']);
+type Catalogue = Awaited<ReturnType<typeof readCatalogue>>;
+
+function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean } {
+  const query = f.query ?? '';
+  const named = new Set(rows.filter(({ restaurant }) => restaurantMatches(restaurant.name, query))
+    .flatMap(({ restaurant }) => words(restaurant.name)));
+  const tokens = words(query).filter((word) => !genericWords.has(word) || named.has(word));
+  const hints = tokens.filter((word) => !named.has(word));
+  const food = tokens.filter((word) => !modifiers.has(word) || named.has(word));
+  const vegDish = food.includes('veg') && food.length > 1 && rows.some(({ dish }) => hasWords(dish.name, food.join(' ')));
+  const veg = !vegDish && hints.some((word) => word === 'veg' || word === 'vegetarian');
+  const remaining = tokens.filter((word) => named.has(word)
+    || (!modifiers.has(word) && !(veg && (word === 'veg' || word === 'vegetarian'))));
+  return {
+    filters: {
+      ...f, query: remaining.join(' ') || undefined,
+      min_spice: f.min_spice ?? (hints.includes('spicy') ? 3 : undefined),
+      max_spice: f.max_spice ?? (hints.includes('mild') ? 1 : undefined),
+      veg_only: f.veg_only || veg,
+      cuisine: f.cuisine ?? (hints.some((word) => word === 'sweet' || word === 'dessert') ? 'Desserts' : undefined),
+    },
+    jain: hints.includes('jain'),
+  };
+}
+
 function textRank(dish: DishOut, r: Restaurant, query?: string): number {
   if (!query) return 1;
   if (hasWords(dish.name, query)) return 3;
-  if (hasWords(r.name, query)) return 2;
+  if (restaurantMatches(r.name, query)) {
+    const name = new Set(words(r.name));
+    const food = words(query).filter((word) => !name.has(word)).join(' ');
+    if (!food || hasWords(dish.name, food)) return 2;
+    return hasWords(r.cuisine, food) ? 1 : 0;
+  }
   return hasWords(r.cuisine, query) ? 1 : 0;
+}
+
+function explainEmpty(p: Profile, f: SearchInput, baseRules: OrderRules, rows: Catalogue): Pick<SearchOut, 'reason' | 'relax_filter'> {
+  if (f.query && !rows.some(({ dish, restaurant }) => textRank(dish, restaurant, f.query) > 0)) {
+    return { reason: `No ${f.query} is sold in ${p.city}. Ask the user whether to try a different dish.`, relax_filter: 'query' };
+  }
+  const rules = mergeRules(baseRules, f);
+  if (!f.include_closed && rows.some(({ dish, restaurant }) => matches(p, rules, { ...f, include_closed: true }, dish, restaurant))) {
+    return { reason: `The matching restaurants in ${p.city} are closed.`, relax_filter: 'include_closed' };
+  }
+  const active = filters.filter((key) => f[key] !== undefined);
+  const filter = active.find((key) => {
+    const relaxed = { ...f, [key]: undefined };
+    const safeRules = mergeRules(baseRules, relaxed);
+    return rows.some(({ dish, restaurant }) => matches(p, safeRules, relaxed, dish, restaurant));
+  }) ?? active[0] ?? 'query';
+  return {
+    relax_filter: filter,
+    reason: `No matching dishes are available in ${p.city}. Ask the user whether to change ${filter}; keep your diet and allergen restrictions.`,
+  };
 }
 
 function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant): boolean {
@@ -92,9 +152,11 @@ function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r
 export async function searchRestaurants(p: Profile, f: SearchInput): Promise<SearchOut> {
   const parsed = SearchInput.safeParse(f);
   if (!parsed.success) throw new AppError('INVALID_INPUT', 'Invalid search filters.', 'Check the search limits.');
-  f = parsed.data;
-  const rules = mergeRules(NO_RULES, f);
   const rows = await readCatalogue(db, eq(restaurants.city, p.city));
+  const query = readQuery(parsed.data, rows);
+  f = query.filters;
+  const baseRules = mergeRules(NO_RULES, query.jain ? { diet: 'jain' } : {});
+  const rules = mergeRules(baseRules, f);
   const found = rows.filter(({ dish, restaurant }) => matches(p, rules, f, dish, restaurant))
     .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
   found.sort((a, b) => b.rank - a.rank || b.dish.rating - a.dish.rating || a.eta - b.eta || a.dish.id.localeCompare(b.dish.id));
@@ -109,7 +171,7 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
     || Math.min(...a.map((r) => r.eta)) - Math.min(...b.map((r) => r.eta))
     || a[0].restaurant.id.localeCompare(b[0].restaurant.id));
   const result: SearchOut = {
-    restaurants: ranked.slice(0, f.limit ?? 8).map((group) => ({
+    restaurants: ranked.slice(0, Math.min(f.limit ?? 8, 20)).map((group) => ({
       restaurant: restaurantOut(p, group[0].restaurant),
       dishes: group.slice(0, 3).map(({ dish, eta }) => ({ ...dish, eta_minutes: eta })),
     })),
@@ -117,16 +179,7 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
     rules: { diets: rules.diets, allergens: rules.allergens, max_total: rules.maxTotal },
     reason: null, relax_filter: null,
   };
-  if (found.length === 0) {
-    const active = filters.filter((key) => f[key] !== undefined);
-    const filter = active.find((key) => {
-      const relaxed = { ...f, [key]: undefined };
-      const safeRules = mergeRules(NO_RULES, relaxed);
-      return rows.some(({ dish, restaurant }) => matches(p, safeRules, relaxed, dish, restaurant));
-    }) ?? active[0] ?? 'query';
-    result.relax_filter = filter;
-    result.reason = `No matching dishes are available in ${p.city}. Try changing ${filter}; keep your diet and allergen restrictions.`;
-  }
+  if (found.length === 0) Object.assign(result, explainEmpty(p, f, baseRules, rows));
   return result;
 }
 

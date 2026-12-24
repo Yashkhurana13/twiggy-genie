@@ -56,11 +56,22 @@ export async function readCart(conn: Db | Tx, p: Profile): Promise<CartOut> {
   return cart;
 }
 
+function dishViolations(p: Profile, cart: CartOut) {
+  return cart.items.flatMap(({ dish }) => checkDish(p, cartRules(cart), dish, cart.restaurant!)
+    .map((v) => ({ ...v, dish_id: dish.id, name: dish.name })));
+}
+
+function addsViolation(p: Profile, before: CartOut, after: CartOut): boolean {
+  const previous = new Set(dishViolations(p, before).map((v) => `${v.dish_id}:${v.code}:${v.message}`));
+  const added = dishViolations(p, after).some((v) => !previous.has(`${v.dish_id}:${v.code}:${v.message}`));
+  const max = after.rules.max_total;
+  return added || (max !== null && after.total > max && (before.rules.max_total !== max || before.total <= max));
+}
+
 export function checkCart(p: Profile, cart: CartOut, newRules = false): void {
   if (!cart.items.length || !cart.restaurant) throw new AppError('CART_EMPTY', 'Your cart is empty.', 'Add a dish first.');
-  const rules = { diets: cart.rules.diets, allergens: cart.rules.allergens, maxTotal: cart.rules.max_total };
-  const violations = cart.items.flatMap(({ dish }) => checkDish(p, rules, dish, cart.restaurant!)
-    .map((v) => ({ ...v, dish_id: dish.id, name: dish.name })));
+  const rules = cartRules(cart);
+  const violations = dishViolations(p, cart);
   const conflicts = violations.filter((v) => v.code !== 'RESTAURANT_CLOSED');
   if (newRules && conflicts.length) {
     throw new AppError('CART_ITEMS_CONFLICT', `These items break the new rules: ${[...new Set(conflicts.map((v) => v.name))].join(', ')}.`, 'Remove those items before adding the rule.', conflicts);
@@ -70,7 +81,7 @@ export function checkCart(p: Profile, cart: CartOut, newRules = false): void {
     throw new AppError(first.code, `${first.name}: ${first.message}`, 'Remove the blocked item or choose an open restaurant.', violations);
   }
   if (rules.maxTotal !== null && cart.total > rules.maxTotal) {
-    throw new AppError('OVER_MAX_TOTAL', `The cart total of ₹${cart.total} exceeds ₹${rules.maxTotal}.`, 'Remove an item or raise max_total.');
+    throw new AppError('OVER_MAX_TOTAL', `The cart total of ₹${cart.total} exceeds ₹${rules.maxTotal}.`, 'Ask the user whether to remove an item or change the budget.');
   }
 }
 
@@ -103,9 +114,9 @@ export async function addToCart(p: Profile, i: { dish_id: string; quantity?: num
     if (!row) throw new AppError('NOT_FOUND', 'Dish not found.', 'Choose a dish from the menu.');
     const blocked = checkDish(p, rules, row.dish, row.restaurant);
     if (blocked.length) throw new AppError(blocked[0].code, `${row.dish.name}: ${blocked[0].message}`, 'Choose a safe dish at an open restaurant.', blocked);
-    checkNewRules(p, current, rules, input);
     const replacing = current.restaurant !== null && current.restaurant.id !== row.restaurant.id;
     if (replacing && !input.replace_cart) throw new AppError('CART_HAS_OTHER_RESTAURANT', 'Your cart has items from another restaurant.', 'Set replace_cart only after agreeing to replace those items.');
+    if (!replacing) checkNewRules(p, current, rules, input);
     if (replacing) await tx.delete(cartItems).where(eq(cartItems.user_id, p.userId));
     const existing = replacing ? 0 : current.items.find((item) => item.dish.id === input.dish_id)?.quantity ?? 0;
     const quantity = existing + input.quantity;
@@ -126,7 +137,8 @@ export async function updateCartItem(p: Profile, i: { dish_id: string; quantity:
   return db.transaction(async (tx) => {
     await lockCart(tx, p.userId);
     const current = await readCart(tx, p);
-    if (!current.items.some((item) => item.dish.id === input.dish_id)) throw new AppError('NOT_FOUND', 'That dish is not in your cart.', 'View the cart before updating it.');
+    const existing = current.items.find((item) => item.dish.id === input.dish_id);
+    if (!existing) throw new AppError('NOT_FOUND', 'That dish is not in your cart.', 'View the cart before updating it.');
     const rules = mergeRules(cartRules(current), input);
     const where = and(eq(cartItems.user_id, p.userId), eq(cartItems.dish_id, input.dish_id));
     if (input.quantity === 0) await tx.delete(cartItems).where(where);
@@ -134,9 +146,10 @@ export async function updateCartItem(p: Profile, i: { dish_id: string; quantity:
     const remaining = current.items.length - (input.quantity === 0 ? 1 : 0);
     await saveCart(tx, p.userId, remaining ? current.restaurant!.id : null, remaining ? rules : NO_RULES);
     const cart = await readCart(tx, p);
-    // Removal must work even if another item now breaks a changed profile.
-    if (input.quantity > 0) checkCart(p, cart, input.diet !== undefined || input.exclude_allergens !== undefined);
-    else checkNewRules(p, cart, rules, input);
+    // Removals always work; reductions may keep existing violations, but add none.
+    if (input.quantity > 0 && (input.quantity >= existing.quantity || addsViolation(p, current, cart))) {
+      checkCart(p, cart, input.diet !== undefined || input.exclude_allergens !== undefined);
+    }
     return cart;
   });
 }
