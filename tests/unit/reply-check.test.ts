@@ -57,10 +57,10 @@ describe('reply check', () => {
   it('rejects a limit amount absent from both the tools and the user words', () => {
     expect(checkSentence('Nothing under ₹201 fits.', { ...facts, userWords: ['under ₹200'] }).ok).toBe(false);
   });
-  it.each(['260 rupees', '260 rs', '260/-', '₹ 260'])('reads a known price written as %s', (amount) => {
+  it.each(['260 rupees', '260 rs', '260/-', '₹ 260', '260 ₹'])('reads a known price written as %s', (amount) => {
     expect(checkSentence(`It costs ${amount}.`, facts)).toEqual({ ok: true });
   });
-  it.each(['999 rupees', '999 rs', '999/-', '₹ 999'])('rejects an unknown price written as %s', (amount) => {
+  it.each(['999 rupees', '999 rs', '999/-', '₹ 999', '999 ₹'])('rejects an unknown price written as %s', (amount) => {
     expect(checkSentence(`It costs ${amount}.`, facts).ok).toBe(false);
   });
   it.each(['rupees', 'rs', '/-'])('reads a user limit in suffix form: %s', (unit) => {

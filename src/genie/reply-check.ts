@@ -58,7 +58,7 @@ function rangeAmounts(text: string, unit: string): number[] {
 
 function prices(text: string): number[] {
   text = text.normalize('NFKC');
-  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-)/gi)]
+  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-|₹)/gi)]
     .map((match) => amount(match[1] ?? match[2]));
   return [...single, ...rangeAmounts(text, moneyUnit)];
 }

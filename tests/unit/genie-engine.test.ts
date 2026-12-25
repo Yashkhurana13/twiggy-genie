@@ -173,6 +173,75 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one of these options.']);
     expect(calls).not.toContain('add_to_cart');
   });
+
+  describe.each(['search_restaurants', 'get_menu'])('dish prose recovery after %s', tool => {
+    const desserts = [
+      { ...dish, id: 'D0801', name: 'Gulab Jamun (Regular)', price: 148, eta_minutes: 25 },
+      { ...dish, id: 'D0802', name: 'Rasmalai (Large)', price: 223, eta_minutes: 25 },
+      { ...dish, id: 'D0803', name: 'Rasmalai (Combo)', price: 148, eta_minutes: 25 },
+    ];
+    const listing = 'Here are some tasty veg options from Dosa Junction 7 that are peanut-free: Gulab Jamun (Regular) – sweet treat, 148 ₹   Rasmalai (Large) – creamy delight, 223 ₹   Rasmalai (Combo) – combo value, 148 ₹   Which one would you like?';
+    const lookup = { calls: [{ name: tool, input: tool === 'get_menu' ? { restaurant_id: restaurant.id } : { query: 'Dosa Junction 7' } }] };
+    beforeEach(async () => {
+      const connection = await mocks.open(); const actual = connection.call;
+      connection.call = async (name: string, args: Record<string, unknown>) => name === tool
+        ? tool === 'get_menu' ? { restaurant, dishes: desserts, hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } }
+          : { restaurants: [{ restaurant, dishes: desserts }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null }
+        : actual(name, args);
+    });
+    it('replaces the real listing and its trailing question with three cards', async () => {
+      const events = await collect({ text: 'Order from Dosa Junction 7, whatever they recommend.', via: 'typed' }, scriptedModel([lookup, { text: listing }]).model);
+      expect(events.filter(e => e.type === 'options')).toHaveLength(1);
+      expect(events.find(e => e.type === 'options')?.options.map(row => row.dish.id)).toEqual(['D0801', 'D0802', 'D0803']);
+      expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one of these options.']);
+      expect(events.some(e => e.type === 'question')).toBe(false);
+    });
+    it('ignores a question inside the listing and follows the order named', async () => {
+      const events = await collect({ text: 'Order from Dosa Junction 7.', via: 'typed' }, scriptedModel([lookup, { text: 'Want something sweet? Rasmalai (Combo) is 148 ₹, Gulab Jamun (Regular) is 148 ₹, Rasmalai (Large) is 223 ₹.' }]).model);
+      expect(events.find(e => e.type === 'options')?.options.map(row => row.dish.id)).toEqual(['D0803', 'D0801', 'D0802']);
+      expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one of these options.']);
+      expect(events.some(e => e.type === 'question')).toBe(false);
+    });
+    it.each(['Rasmalai is ₹223 there.', 'Rasmalai is 223 ₹ there.', 'Rasmalai (Large) is ₹223 there.'])('keeps a normal sentence and adds its single matching card: %s', async text => {
+      const events = await collect({ text: 'Order from Dosa Junction 7.', via: 'typed' }, scriptedModel([lookup, { text }]).model);
+      expect(events.find(e => e.type === 'options')?.options.map(row => row.dish.id)).toEqual(['D0802']);
+      expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual([text]);
+    });
+    it('does not recover cards after an actual ask_user question', async () => {
+      const events = await collect({ text: 'Order from Dosa Junction 7.', via: 'typed' }, scriptedModel([lookup, { text: listing, calls: [{ name: 'ask_user', input: { question: 'Mild or spicy?', choices: ['Mild', 'Spicy'] } }] }]).model);
+      expect(events.filter(e => e.type === 'options')).toHaveLength(0);
+      expect(events.filter(e => e.type === 'question')).toEqual([{ type: 'question', question: 'Mild or spicy?', choices: ['Mild', 'Spicy'] }]);
+    });
+    it('does not recover cards after the cart changes', async () => {
+      const events = await collect({ text: 'Order from Dosa Junction 7.', via: 'typed' }, scriptedModel([
+        lookup, { calls: [{ name: 'add_to_cart', input: { dish_id: 'D0802' } }] }, { text: 'Rasmalai (Large) is 223 ₹ there.' },
+      ]).model);
+      expect(events.filter(e => e.type === 'options')).toHaveLength(0);
+      expect(events.some(e => e.type === 'preview')).toBe(true);
+      expect(realCart.items.map(row => row.dish.id)).toEqual(['D0802']);
+    });
+  });
+  it('does not recover a dish retained only from an earlier turn', async () => {
+    state.dishes = [{ dish: { ...dish, name: 'Rasmalai (Large)', price: 223 }, restaurant, eta_minutes: 25 }];
+    const events = await collect({ text: 'Tell me about dessert.', via: 'typed' }, scriptedModel([{ text: 'Rasmalai is ₹223 there.' }]).model);
+    expect(events.filter(e => e.type === 'options')).toHaveLength(0);
+    expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Rasmalai is ₹223 there.']);
+  });
+  it.each([
+    ['Order from Spice House 7.', 'No spice house 7 is sold in Bengaluru.', "I couldn't find Spice House 7 in Bengaluru. Try another dish or restaurant."],
+    ['Spice House 7 se order chahiye', 'No spice house 7 is sold in Bengaluru.', 'Bengaluru mein Spice House 7 nahi mila. Koi aur dish ya restaurant batayein.'],
+    ['मुझे Spice House 7 से खाना चाहिए।', 'No spice house 7 is sold in Bengaluru.', 'Bengaluru में Spice House 7 नहीं मिला। कोई दूसरी डिश या रेस्टोरेंट बताएँ।'],
+    ['Order from Spice House 7.', null, "I couldn't find Spice House 7."],
+  ])('keeps the user’s capitalization in a missing-name reply: %s / %s', async (text, reason, expected) => {
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants'
+      ? { restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason, relax_filter: 'query' }
+      : actual(name, args);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([
+      { calls: [{ name: 'search_restaurants', input: { query: 'spice house 7' } }] }, { text: "I couldn't find spice house 7." },
+    ]).model);
+    expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual([expected]);
+  });
   it('strips markdown even when no dish can become a card', async () => {
     const events = await collect({ text: 'Help with dinner.', via: 'typed' }, scriptedModel([{ text: '- **Choose a cuisine**\n- Tell me a budget.' }]).model);
     expect(events.filter(e => e.type === 'text').map(e => e.text).join(' ')).not.toMatch(/\*\*|^\s*[-*+]|\n\s*[-*+]/);

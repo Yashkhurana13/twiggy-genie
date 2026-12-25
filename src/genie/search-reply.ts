@@ -32,9 +32,14 @@ export function safeSearchFeedback(feedback: Feedback | null, city: string): Fee
   if (!feedback || !unknownName(feedback)) return feedback;
   return { ...feedback, reason: notFound(city, 'english', unknownName(feedback)) };
 }
-export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage): string {
+export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage, request = ''): string {
+  const requested = requestedSearchName(request);
+  if (requested && ordinaryName(requested) && saysUnavailable(text)) {
+    text = text.replace(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${requested}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'), requested);
+  }
   const name = unknownName(feedback);
-  return name && (normalName(text).includes(normalName(name)) || saysUnavailable(text)) ? notFound(city, language, name) : text;
+  const displayName = requested && name && normalName(requested) === normalName(name) ? requested : name;
+  return name && (normalName(text).includes(normalName(name)) || saysUnavailable(text)) ? notFound(city, language, displayName) : text;
 }
 export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
   const unknown = unknownName(feedback);

@@ -139,7 +139,7 @@ export class TurnTools {
   }
   checked(text: string, fallback: string, block?: string): string {
     text = plainReply(text);
-    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language);
+    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
     const check = checkSentence(text, { ...this.facts(), replyBlock: block });
     if (check.ok) {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
