@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { CartOut, OrderOut } from '@/core/schemas';
+import type { OrderOut } from '@/core/schemas';
 import { api, ApiError, requiresSignIn } from '@/lib/chat-client';
 import { useOrderChanges, useStore } from './store';
 import OrderCard from './order-card';
@@ -12,7 +12,7 @@ import styles from './order-detail.module.css';
 export default function OrderDetail({ id }: { id: string }) {
   const router = useRouter();
   const { ask, dialog } = useConfirmDialog();
-  const { signInPath, setQuantity, setCart } = useStore();
+  const { signInPath, setQuantity, readCart } = useStore();
   const [order, setOrder] = useState<OrderOut | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
@@ -47,9 +47,9 @@ export default function OrderDetail({ id }: { id: string }) {
     let replacementApproved = false;
     try {
       for (const item of order.items) {
-        const cart = await api<CartOut>('/api/cart');
+        const cart = await readCart();
         const existing = cart.items.find(current => current.dish.id === item.dish_id)?.quantity ?? 0;
-        if (existing >= item.quantity) { setCart(cart); added = true; continue; }
+        if (existing >= item.quantity) { added = true; continue; }
         try { await setQuantity(item.dish_id, item.quantity); added = true; }
         catch (e) {
           if (requiresSignIn(e)) { signIn(); return; }

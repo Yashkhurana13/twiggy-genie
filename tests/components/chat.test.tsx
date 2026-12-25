@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Chat from '@/components/chat';
 import { StoreProvider, useStore } from '@/components/store';
 import type { GenieEvent } from '@/genie/events';
-import { cart, profile } from './fixtures';
+import { cart, order, profile } from './fixtures';
+import { installDialogSupport } from './dialog-support';
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
+vi.mock('next/navigation', () => ({ usePathname: () => '/', useRouter: () => ({ replace: vi.fn() }) }));
 
 class Microphone {
   static latest: Microphone;
@@ -56,6 +57,7 @@ function close(route: typeof routes[number]) {
   } else fireEvent.click(screen.getByRole('button', { name: 'Close Genie' }));
 }
 beforeEach(() => {
+  installDialogSupport();
   vi.clearAllMocks(); synthesis.speaking = false; synthesis.pending = false;
   emit = undefined!; streamSignal = undefined;
   vi.stubGlobal('SpeechRecognition', Microphone);
@@ -77,6 +79,28 @@ beforeEach(() => {
   }));
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('answers no and closes only the order cancellation dialog on the first Escape, then closes Genie on the second', async () => {
+  class Events extends EventTarget { close = vi.fn(); }
+  vi.stubGlobal('EventSource', Events);
+  await mount(); await send();
+  await reply({ type: 'order', order }, { type: 'done' });
+  const opener = await screen.findByRole('button', { name: 'Cancel order' });
+  fireEvent.click(opener);
+  const dialog = await screen.findByRole('dialog', { name: 'Cancel order?' });
+  fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Keep order' }), { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+  expect(screen.getByRole('complementary', { name: 'Genie' })).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false);
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+  fireEvent.keyDown(opener, { key: 'Escape' });
+  expect(screen.queryByRole('complementary', { name: 'Genie' })).toBeNull();
+  // Asking again proves Escape resolved the pending question as "no".
+  fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  fireEvent.click(opener);
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep order' }));
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+});
 
 it.each(routes)('stops the microphone via %s, ignores its late result, and keeps the typed draft', async route => {
   await mount();

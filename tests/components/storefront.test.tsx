@@ -115,14 +115,15 @@ describe('shared store', () => {
   it('serializes additions, updates and removal, choosing endpoints after the previous reply', async () => {
     const { result } = await store(); const addition = deferred<Response>();
     const updated = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 686 }], total: 686 };
-    vi.mocked(fetch).mockClear().mockImplementationOnce(() => addition.promise).mockResolvedValueOnce(Response.json(updated)).mockResolvedValueOnce(Response.json(emptyCart));
+    vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json(emptyCart)).mockImplementationOnce(() => addition.promise).mockResolvedValueOnce(Response.json(updated)).mockResolvedValueOnce(Response.json(emptyCart));
     let add!: Promise<CartOut>, update!: Promise<CartOut>, remove!: Promise<CartOut>;
     act(() => { add = result.current.setQuantity('D0001', 1, { replaceCart: true }); update = result.current.setQuantity('D0001', 2); remove = result.current.setQuantity('D0001', 0); });
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(fetch).toHaveBeenNthCalledWith(1, '/api/cart/items', expect.objectContaining({ method: 'POST', body: JSON.stringify({ dish_id: 'D0001', quantity: 1, replace_cart: true }) }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/cart', expect.anything());
+    expect(fetch).toHaveBeenNthCalledWith(2, '/api/cart/items', expect.objectContaining({ method: 'POST', body: JSON.stringify({ dish_id: 'D0001', quantity: 1, replace_cart: true }) }));
     await act(async () => { addition.resolve(Response.json(cart)); expect(await add).toEqual(cart); expect(await update).toEqual(updated); expect(await remove).toEqual(emptyCart); });
-    expect(fetch).toHaveBeenNthCalledWith(2, '/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":2}' }));
-    expect(fetch).toHaveBeenNthCalledWith(3, '/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":0}' }));
+    expect(fetch).toHaveBeenNthCalledWith(3, '/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":2}' }));
+    expect(fetch).toHaveBeenNthCalledWith(4, '/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":0}' }));
     expect(result.current.cart).toEqual(emptyCart);
   });
   it('settles an add before refreshing and choosing PATCH for the next quantity', async () => {
@@ -151,7 +152,7 @@ describe('shared store', () => {
   it('ignores a refresh reply arriving after a newer quantity write', async () => {
     const { result } = await store(); const pending = deferred<Response>();
     const updated = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 686 }], total: 686 };
-    vi.mocked(fetch).mockImplementationOnce(() => pending.promise).mockResolvedValueOnce(Response.json(updated));
+    vi.mocked(fetch).mockImplementationOnce(() => pending.promise).mockResolvedValueOnce(Response.json(emptyCart)).mockResolvedValueOnce(Response.json(updated));
     let refresh!: Promise<void>;
     act(() => { refresh = result.current.refreshCart(); });
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
@@ -161,7 +162,7 @@ describe('shared store', () => {
   });
   it('passes the server error code on and keeps the queue usable after rejection', async () => {
     const { result } = await store();
-    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code: 'CART_HAS_OTHER_RESTAURANT', message: 'Replace your cart?' } }, { status: 409 })).mockResolvedValueOnce(Response.json(cart));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(emptyCart)).mockResolvedValueOnce(Response.json({ error: { code: 'CART_HAS_OTHER_RESTAURANT', message: 'Replace your cart?' } }, { status: 409 })).mockResolvedValueOnce(Response.json(emptyCart)).mockResolvedValueOnce(Response.json(cart));
     await act(async () => {
       await expect(result.current.setQuantity('D0001', 1)).rejects.toMatchObject({ code: 'CART_HAS_OTHER_RESTAURANT', status: 409 });
       await result.current.setQuantity('D0001', 1, { replaceCart: true });
@@ -186,10 +187,10 @@ describe('shared store', () => {
   });
   it('does not let a late mutation overwrite a newer streamed cart', async () => {
     const { result } = await store(); const pending = deferred<Response>();
-    vi.mocked(fetch).mockImplementationOnce(() => pending.promise);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(emptyCart)).mockImplementationOnce(() => pending.promise);
     let change!: Promise<CartOut>;
     act(() => { change = result.current.setQuantity('D0001', 1); });
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     const newer = { ...cart, total: 686 };
     act(() => result.current.setCart(newer));
     await act(async () => { pending.resolve(Response.json(cart)); await change; });
