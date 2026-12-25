@@ -6,3 +6,5 @@
 .card :global(.timeline time) { margin-left:auto; color:var(--muted); }
 .card :global(.timeline-dot) { width:8px; height:8px; background:var(--aubergine); border-radius:50%; flex-shrink:0; }
 .card :global(p[role=status]:empty) { display:none; }
+
+.actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }

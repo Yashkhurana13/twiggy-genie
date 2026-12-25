@@ -2,15 +2,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { OrderOut } from '@/core/schemas';
+import type { CartOut, OrderOut } from '@/core/schemas';
 import { api, ApiError, requiresSignIn } from '@/lib/chat-client';
 import { useStore } from './store';
 import OrderCard from './order-card';
+import { useConfirmDialog } from './confirm-dialog';
 import { ErrorNotice } from './ui';
 import styles from './order-detail.module.css';
 export default function OrderDetail({ id }: { id: string }) {
   const router = useRouter();
-  const { signInPath, setQuantity, cart } = useStore();
+  const { ask, dialog } = useConfirmDialog();
+  const { signInPath, setQuantity, setCart } = useStore();
   const [order, setOrder] = useState<OrderOut | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
@@ -32,7 +34,7 @@ export default function OrderDetail({ id }: { id: string }) {
     });
     return () => abort.abort();
   }, [id, retry, signIn]);
-  async function again() {
+  async function again(opener: HTMLElement) {
     if (!order || locked.current) return;
     locked.current = true; setBusy(true); setError('');
     const skipped: string[] = [];
@@ -40,11 +42,14 @@ export default function OrderDetail({ id }: { id: string }) {
     let replacementApproved = false;
     try {
       for (const item of order.items) {
+        const cart = await api<CartOut>('/api/cart');
+        const existing = cart.items.find(current => current.dish.id === item.dish_id)?.quantity ?? 0;
+        if (existing >= item.quantity) { setCart(cart); added = true; continue; }
         try { await setQuantity(item.dish_id, item.quantity); added = true; }
         catch (e) {
           if (requiresSignIn(e)) { signIn(); return; }
           if (e instanceof ApiError && e.code === 'CART_HAS_OTHER_RESTAURANT') {
-            if (!replacementApproved && !window.confirm(`Replace your cart from ${cart?.restaurant?.name ?? 'another restaurant'} with the dishes from this order?`)) return;
+            if (!replacementApproved && !await ask({ heading: 'Replace cart?', message: `This will replace your cart from ${cart?.restaurant?.name ?? 'another restaurant'} with the dishes from this order.`, action: 'Replace cart', safe: 'Keep cart', opener })) return;
             replacementApproved = true;
             try { await setQuantity(item.dish_id, item.quantity, { replaceCart: true }); added = true; }
             catch (replacementError) { if (requiresSignIn(replacementError)) { signIn(); return; } skipped.push(item.name); }
@@ -53,15 +58,19 @@ export default function OrderDetail({ id }: { id: string }) {
       }
       if (skipped.length) setError(`${skipped.join(', ')} couldn’t be added. ${added ? 'The other dishes are in your cart.' : 'Choose something else from the menu.'}`);
       else router.push('/cart');
+    } catch (e) {
+      if (requiresSignIn(e)) signIn();
+      else setError('Couldn’t load your cart. Try ordering again.');
     } finally { locked.current = false; setBusy(false); }
   }
-  return <main id="main" className={`page-content ${styles.page}`}><Link href="/orders" className={styles.back}>Your orders</Link><h1>Your order</h1>
+  return <main id="main" className={`page-content ${styles.page}`}><Link href="/orders" className={styles.back}>← All orders</Link>{!order && <h1>Your order</h1>}
     {loading ? <p role="status">Getting your order…</p> : missing ? <section className="card"><h2>We couldn’t find that order</h2><p>Check your orders to find the meal you’re looking for.</p><Link className="button primary" href="/orders">View your orders</Link></section> : <>
       <ErrorNotice message={error} />{!order ? <button className="button secondary" onClick={() => { setError(''); setLoading(true); setRetry(n => n + 1); }}>Try again</button> : <>
-        <OrderCard key={order.id} order={order} onChange={setOrder} expanded onSignInRequired={signIn} />
-        <div className={styles.actions}><button className="button primary" disabled={busy || !order.items.length} onClick={() => void again()}>Order again</button><Link className="button secondary" href="/cart">View cart</Link></div>
+        <OrderCard key={order.id} order={order} onChange={setOrder} expanded detail disabled={busy} onSignInRequired={signIn}
+          actions={<button className={`button ${['DELIVERED', 'CANCELLED'].includes(order.status) ? 'primary' : 'secondary'}`} disabled={busy || !order.items.length} onClick={event => void again(event.currentTarget)}>Order again</button>} />
         {busy && <p role="status">Adding dishes to your cart…</p>}
       </>}
     </>}
+    {dialog}
   </main>;
 }

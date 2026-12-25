@@ -11,7 +11,7 @@ export default function OrderProgress({ order }: { order: OrderOut }) {
     const time = order.timeline.find(step => step.status === status)?.at;
     return <li key={status} aria-current={index === current ? 'step' : undefined} className={index < current ? styles.complete : undefined}>
       <span className={styles.dot} aria-hidden="true" /><span>{labels[index]}</span>
-      {time && <time dateTime={time}>{new Date(time).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</time>}
+      {index < current && time && <time dateTime={time}>{new Date(time).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}</time>}
     </li>;
   })}</ol></div>;
 }

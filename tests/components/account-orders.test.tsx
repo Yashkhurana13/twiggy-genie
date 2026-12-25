@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StoreProvider, useStore } from '@/components/store';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
+import OrderProgress from '@/components/order-progress';
 import { cart, order, profile } from './fixtures';
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => navigation, usePathname: () => '/account', redirect: (path: string) => { throw new Error(`Redirect: ${path}`); } }));
@@ -26,7 +27,7 @@ it('saves account changes and refreshes the store user', async () => {
   render(<StoreProvider><Settings /><User /></StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Account' })).toBeTruthy();
   expect(await screen.findByRole('region', { name: 'Food preferences' })).toBeTruthy();
-  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Ash' } }); fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Ash' } }); fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   expect(await screen.findByText('Changes saved')).toBeTruthy(); expect(screen.getByTestId('user-name').textContent).toBe('Ash');
 });
 it('redirects the old settings path to account', async () => {
@@ -62,4 +63,32 @@ it('starts with loading states before the account and order responses arrive', a
   vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? new Promise(resolve => { finish = resolve; }) : original(url, init));
   render(<StoreProvider><Orders /></StoreProvider>); expect(screen.getByText('Getting your orders…')).toBeTruthy();
   await waitFor(() => expect(finish).toBeTypeOf('function')); await act(async () => finish(Response.json([]))); expect(screen.getByText('No orders yet')).toBeTruthy();
+});
+
+it('shows times only for completed progress steps in India time', () => {
+  render(<OrderProgress order={{ ...order, status: 'PREPARING', timeline: [
+    { status: 'PLACED', at: '2026-12-25T08:26:00Z' },
+    { status: 'ACCEPTED', at: '2026-12-25T08:27:00Z' },
+    { status: 'PREPARING', at: '2026-12-25T08:28:00Z' },
+  ] }} />);
+  const steps = screen.getByRole('list', { name: 'Order progress' }).children;
+  expect(steps[0].querySelector('time')?.textContent).toBe('1:56 pm');
+  expect(steps[1].querySelector('time')?.textContent).toBe('1:57 pm');
+  expect(steps[2].getAttribute('aria-current')).toBe('step');
+  expect(steps[2].querySelector('time')).toBeNull();
+  expect(steps[3].querySelector('time')).toBeNull();
+});
+it('keeps profile success and token failure beside their own actions', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/tokens' && init?.method === 'POST'
+    ? Response.json({ error: { code: 'UNAVAILABLE', message: 'Try creating a token again.' } }, { status: 503 }) : original(url, init));
+  render(<StoreProvider><Settings /></StoreProvider>);
+  const save = await screen.findByRole('button', { name: 'Save changes' });
+  fireEvent.click(save);
+  expect(await within(save.parentElement!).findByText('Changes saved')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Laptop' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+  const tokens = screen.getByRole('region', { name: 'Connect other AI apps' });
+  expect(await within(tokens).findByRole('alert')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Your details' })).queryByRole('alert')).toBeNull();
 });

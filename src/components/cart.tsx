@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { OrderOut, PreviewOut } from '@/core/schemas';
 import { api, ApiError, requiresSignIn, rupees } from '@/lib/chat-client';
+import { useConfirmDialog } from './confirm-dialog';
 import { ConfirmationNotice } from './confirmation';
 import { useStore } from './store';
 import { ErrorNotice, Price, QuantityStepper, VegMark } from './ui';
@@ -20,6 +21,10 @@ function customerWarning(message: string) {
 type Bill = { preview: PreviewOut; version: number; second: boolean };
 export default function Cart() {
   const router = useRouter();
+  const { ask, dialog } = useConfirmDialog();
+  const billHeading = useRef<HTMLHeadingElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const hadBill = useRef(false);
   const { user, ready, cart, setCart, refreshCart, setQuantity, signInPath, openGenie } = useStore();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -57,6 +62,17 @@ export default function Cart() {
     const timer = setTimeout(() => { billRef.current = null; updateBill(null); setError(expired); }, Math.max(0, Date.parse(bill.preview.expires_at) - Date.now()));
     return () => clearTimeout(timer);
   }, [bill]);
+  const billOpen = Boolean(bill);
+  useEffect(() => {
+    if (billOpen && !hadBill.current) { billHeading.current?.focus(); hadBill.current = true; }
+    else if (!billOpen && hadBill.current && !busy) { reviewButton.current?.focus(); hadBill.current = false; }
+  }, [billOpen, busy]);
+  async function clearCart(opener: HTMLElement) {
+    if (locked.current) return;
+    if (await ask({ heading: 'Clear cart?', message: 'This will remove all items from your cart.', action: 'Clear cart', safe: 'Keep cart', opener })) {
+      await change(async () => { await api('/api/cart', { method: 'DELETE' }); setCart(null); });
+    }
+  }
   async function change(action: () => Promise<unknown>) {
     if (locked.current) return;
     locked.current = true; setBusy(true); setError(billRef.current ? reviewAgain : ''); setBill(null); ++previewRequest.current;
@@ -102,42 +118,47 @@ export default function Cart() {
       else setError('This bill is no longer current. Review your order again before confirming.');
     } finally { locked.current = false; setBusy(false); }
   }
-  const limits = cart && [...new Set([...(user ? [user.diet] : []), ...cart.rules.diets])].map(diet => diets[diet]).concat(
+  const limits = cart && [...new Set([...(user ? [user.diet] : []), ...cart.rules.diets])].map(diet => diets[diet].toLowerCase()).concat(
     [...new Set([...(user?.allergens ?? []), ...cart.rules.allergens])].map(allergen => `no ${allergens[allergen]}`),
     cart.rules.max_total !== null ? [`up to ${rupees(cart.rules.max_total)}`] : [],
   ).join(', ');
+  const restaurant = bill?.preview.restaurant ?? cart?.restaurant;
   return <main id="main" className={`page-content ${styles.page}`}>
     <h1>Your cart</h1>
     {!ready || !user || loading ? <p role="status">Getting your cart…</p> : loadError ? <><ErrorNotice message={loadError} /><button className="button secondary" onClick={() => { setLoading(true); setRetry(n => n + 1); }}>Try again</button></> : <>
       <ErrorNotice message={error} />{unknown && <Link className="button secondary" href="/orders">Check your orders</Link>}
       {!cart?.items.length ? <section className="card"><h2>Your cart is empty</h2><div className={styles.actions}><Link className="button primary" href="/">Browse restaurants</Link><button className="button genie-button" onClick={() => openGenie()}>Ask Genie</button></div></section> : <div className={styles.columns}>
         <section aria-label="Cart items" className={styles.items}>
-          <div className={styles.heading}><h2><Link href={`/restaurants/${encodeURIComponent(cart.restaurant!.id)}`}>{cart.restaurant!.name}</Link></h2><button className="text-button" disabled={busy} onClick={() => { if (window.confirm('Clear all items from your cart?')) void change(async () => { await api('/api/cart', { method: 'DELETE' }); setCart(null); }); }}>Clear cart</button></div>
-          <ul className={styles.list}>{cart.items.map(item => <li key={item.dish.id}>
+          <div className={styles.heading}><h2><Link href={`/restaurants/${encodeURIComponent(restaurant!.id)}`}>{restaurant!.name}</Link></h2><button className="text-button" disabled={busy} onClick={event => void clearCart(event.currentTarget)}>Clear cart</button></div>
+          <ul className={styles.list}>{(bill?.preview.items ?? cart.items).map(item => <li key={item.dish.id}>
             <div className={styles.dish}><VegMark type={item.dish.veg_type} /><div><h3>{item.dish.name}</h3><p><Price value={item.dish.price} /> each</p></div><Price value={item.line_total} /></div>
             <div className={styles.actions}><QuantityStepper label={`${item.dish.name} quantity`} quantity={item.quantity} disabled={busy} onChange={quantity => void change(() => setQuantity(item.dish.id, quantity))} /><button className="text-button" disabled={busy} aria-label={`Remove ${item.dish.name}`} onClick={() => void change(() => setQuantity(item.dish.id, 0))}>Remove</button></div>
           </li>)}</ul>
-          <Link className="button secondary" href={`/restaurants/${encodeURIComponent(cart.restaurant!.id)}`}>Add more items</Link>
+          <Link className="button secondary" href={`/restaurants/${encodeURIComponent(restaurant!.id)}`}>Add more items</Link>
         </section>
         <aside className={styles.summary} aria-label="Order summary">
-          <h2>Delivery address</h2><p className="address-line">{user.addressText}</p><Link href="/account">Change address</Link>
-          <p className={styles.estimate}>Estimated arrival {cart.eta_minutes} min</p>
-          <h3>Saved limits for this order</h3><p>{limits || 'No extra limits for this order.'}</p>
-          {cart.warnings.length > 0 && <div role="status"><h3>Before you order</h3><ul>{cart.warnings.map((warning, i) => <li key={i}>{customerWarning(warning)}</li>)}</ul></div>}
-          <p className="total-line"><span>Total</span><Price value={cart.total} /></p><p className="muted">No delivery fees or taxes.</p>
-          {bill ? <section className={styles.bill} aria-label="Review your order"><h2>Review your order</h2>
-            <ul className="plain-list">{bill.preview.items.map(item => <li key={item.dish.id}><span>{item.quantity} × {item.dish.name}</span><Price value={item.line_total} /></li>)}</ul>
-            <p className="total-line"><span>Total</span><Price value={bill.preview.total} /></p><p>{bill.preview.address}</p><p>Estimated arrival {bill.preview.eta_minutes} min</p>
+          {bill ? <section className={styles.bill} aria-label="Review your order"><h2 ref={billHeading} tabIndex={-1}>Review your order</h2>
+            <p className="total-line"><span>Total</span><Price value={bill.preview.total} /></p>
+            <p className="address-line">{bill.preview.address} · About {bill.preview.eta_minutes} min</p>
+            {bill.preview.warnings.length > 0 && <ul role="status">{bill.preview.warnings.map((warning, i) => <li key={i}>{customerWarning(warning)}</li>)}</ul>}
             <ConfirmationNotice event={{ type: 'preview', preview: bill.preview, stage: bill.second ? 'second' : 'first', bill: '' }} />
             <p className="fine-print">Preview release. Payments and deliveries are simulated.</p>
             <div className={styles.actions}>
               {bill.second ? <button className="button primary full" disabled={busy} onClick={() => void confirm(true)}>Yes, order for {rupees(bill.preview.total)}</button> : <button className="button primary full" disabled={busy} onClick={() => void confirm(false)}>Confirm order</button>}
               <button className="button secondary full" disabled={busy} onClick={() => setBill(null)}>Edit cart</button>
             </div>
-          </section> : <button className="button primary full" disabled={busy || unknown} onClick={() => void review()}>Review order</button>}
+          </section> : <>
+            <p className="total-line"><span>Total</span><Price value={cart.total} /></p>
+            <button ref={reviewButton} className="button primary full" disabled={busy || unknown} onClick={() => void review()}>Review order</button>
+            <div className={styles.address}><p className="address-line">{user.addressText}</p><Link href="/account">Change</Link></div>
+            <p>About {cart.eta_minutes} min</p>
+            {limits && <p className={styles.limits}>Checked for: {limits}</p>}
+            {cart.warnings.length > 0 && <ul role="status">{cart.warnings.map((warning, i) => <li key={i}>{customerWarning(warning)}</li>)}</ul>}
+          </>}
           {busy && <p role="status">Updating your order…</p>}
         </aside>
       </div>}
     </>}
+    {dialog}
   </main>;
 }
