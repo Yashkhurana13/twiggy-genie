@@ -20,6 +20,29 @@ function setup(messages: RecentMessage[] = []) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it.each(['track_order', 'cancel_order'])('accepts the restaurant returned by %s without search or cart facts', async name => {
+    const s = setup();
+    const tools = new TurnTools({ ...s.tools.settings, text: 'cancel my order', cart: { ...cart, restaurant: null, items: [], total: 0 } });
+    s.call.mockResolvedValue({ ...order, status: name === 'cancel_order' ? 'CANCELLED' : 'PLACED' });
+    await tools.call(name, { order_id: order.id });
+    expect(tools.checked('Your order is from Chaat Hub 1.', 'fallback')).toBe('Your order is from Chaat Hub 1.');
+  });
+  it('retains restaurants from every order tool result in the same turn', async () => {
+    const s = setup();
+    const tools = new TurnTools({ ...s.tools.settings, text: 'cancel my order', cart: { ...cart, restaurant: null, items: [], total: 0 } });
+    s.call.mockResolvedValueOnce(order).mockResolvedValueOnce({ ...order, id: 'O2', status: 'CANCELLED', restaurant: { id: 'other', name: 'Dilli Kitchen' } });
+    await tools.call('track_order', { order_id: 'O1' });
+    await tools.call('cancel_order', { order_id: 'O2' });
+    expect(tools.checked('The orders are from Chaat Hub 1 and Dilli Kitchen.', 'fallback')).toBe('The orders are from Chaat Hub 1 and Dilli Kitchen.');
+  });
+  it('retains the initial latest-order restaurant after another order is returned', async () => {
+    const s = setup();
+    s.state.latestOrder = order;
+    const tools = new TurnTools({ ...s.tools.settings, cart: { ...cart, restaurant: null, items: [], total: 0 } });
+    s.call.mockResolvedValue({ ...order, id: 'O2', restaurant: { id: 'other', name: 'Dilli Kitchen' } });
+    await tools.call('track_order', { order_id: 'O2' });
+    expect(tools.checked('The orders are from Chaat Hub 1 and Dilli Kitchen.', 'fallback')).toBe('The orders are from Chaat Hub 1 and Dilli Kitchen.');
+  });
   it.each([
     ['one matching pick', 'Dosa Junction 7 ka Rasmalai', ['D0151'], ['D0151']],
     ['two matching picks', 'Dosa Junction 7 ka Rasmalai', ['D0172', 'D0151'], ['D0172', 'D0151']],

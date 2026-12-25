@@ -54,6 +54,7 @@ export class TurnTools {
   replies: string[] = [];
   nothingFound: boolean;
   additionalFacts: Omit<SavedDish, 'eta_minutes'>[] = [];
+  private orderRestaurants: OrderOut['restaurant'][] = [];
   private approvedReplacement: string | null = null;
   private approvedCancellation: string | null = null;
   private readonly previousQuestion: PendingQuestion | null;
@@ -78,6 +79,7 @@ export class TurnTools {
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
     this.cart = settings.cart;
+    if (settings.state.latestOrder?.restaurant) this.orderRestaurants.push(settings.state.latestOrder.restaurant);
     this.initialItems = this.itemSignature();
     this.previousQuestion = settings.state.pendingQuestion;
     this.userMessages = settings.state.messages.filter(message => message.role === 'user');
@@ -136,7 +138,8 @@ export class TurnTools {
     return {
       cartUnchanged: !this.itemsChanged,
       rules: this.state.rules, profile: this.settings.profile,
-      dishes: [...this.state.dishes, ...this.additionalFacts].map(({ dish }) => dish), restaurants: [...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant),
+      dishes: [...this.state.dishes, ...this.additionalFacts].map(({ dish }) => dish),
+      restaurants: [...[...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant), ...this.orderRestaurants],
       cart: this.cart, latestOrder: this.state.latestOrder,
       etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
       userWords: this.state.messages.filter(m => m.role === 'user').map(m => m.text),
@@ -336,6 +339,7 @@ export class TurnTools {
     if (name === 'preview_order') this.checkCart();
     if (name === 'cancel_order' && this.approvedCancellation !== args.order_id && basicParse(this.settings.text).intent !== 'cancel') {
       const order = OrderOut.parse(await this.settings.mcp.call('track_order', { order_id: args.order_id }));
+      if (order.restaurant) this.orderRestaurants.push(order.restaurant);
       this.state.latestOrder = order; this.settings.emit({ type: 'order', order });
       return this.decision(cancellationQuestion(order.id, this.state.language));
     }
@@ -403,6 +407,7 @@ export class TurnTools {
         label = name === 'preview_order' ? 'Your bill is ready' : name === 'view_cart' ? 'Checked your cart' : 'Updated your cart';
       } else {
         const order = OrderOut.parse(raw); this.state.latestOrder = order;
+        if (order.restaurant) this.orderRestaurants.push(order.restaurant);
         result = order;
         this.orderShown = true;
         if (name !== 'place_order') this.settings.emit({ type: 'order', order });

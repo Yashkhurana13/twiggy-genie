@@ -23,6 +23,7 @@ export type KnownFacts = {
     total: CartOut['total'];
   } | null;
   latestOrder: {
+    restaurant?: Pick<RestaurantOut, 'name'>;
     status: OrderOut['status'];
     placed_at?: OrderOut['placed_at'];
     items: readonly Pick<OrderOut['items'][number], 'name' | 'unit_price' | 'quantity' | 'line_total'>[];
@@ -157,6 +158,7 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
   const knownNames = [
     ...facts.dishes, ...facts.restaurants, ...(facts.cart?.items.map(({ dish }) => dish) ?? []),
     ...(facts.cart?.restaurant ? [facts.cart.restaurant] : []), ...(facts.latestOrder?.items ?? []),
+    ...(facts.latestOrder?.restaurant ? [facts.latestOrder.restaurant] : []),
   ].map(({ name }) => normal(name));
   const userWords = facts.userWords.map(normal);
   let remaining = normal(sentence);
