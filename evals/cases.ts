@@ -8,7 +8,7 @@ export const extras: EvalCase[] = [
   define('position', 'position', 'Show vegetarian dinner options under 600'),
   define('cheapest', 'cheapest', 'Show vegetarian dinner options under 600'),
   define('mind', 'mind', 'Show vegetarian dinner options under 600'),
-  define('quantity', 'quantity', 'Show vegetarian dinner options under 600'),
+  define('quantity', 'quantity', 'Show vegetarian dinner options under 1000'),
   define('allergy', 'allergy', `Order ${dairy.name} from ${byRestaurant.get(dairy.restaurant_id)!.name}`),
   define('budget', 'budget', 'Show vegetarian dinner options under 600'),
   define('hinglish', 'hinglish', 'Mujhe kuch veg khana chahiye, 600 ke andar'),
