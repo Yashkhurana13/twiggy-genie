@@ -7,6 +7,7 @@ import Shell from '@/components/shell';
 import SignIn from '@/components/landing';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
+import OrderDetail from '@/components/order-detail';
 import { Price, QuantityStepper, Skeleton, VegMark } from '@/components/ui';
 import { api } from '@/lib/chat-client';
 import type { GenieEvent } from '@/genie/events';
@@ -124,6 +125,40 @@ describe('shared store', () => {
     expect(fetch).toHaveBeenNthCalledWith(3, '/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":0}' }));
     expect(result.current.cart).toEqual(emptyCart);
   });
+  it('settles an add before refreshing and choosing PATCH for the next quantity', async () => {
+    const { result } = await store();
+    const addition = deferred<Response>();
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    const methods: string[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).startsWith('/api/cart/items')) {
+        methods.push(init!.method!);
+        if (methods.length === 1) return addition.promise;
+        const quantity = init?.method === 'POST' ? serverCart.items[0].quantity + 2 : 2;
+        serverCart = { ...cart, items: [{ ...cart.items[0], quantity, line_total: quantity * 343 }], total: quantity * 343 };
+        return Response.json(serverCart);
+      }
+      return original(url, init);
+    });
+    let add!: Promise<CartOut>, refresh!: Promise<void>, update!: Promise<CartOut>;
+    act(() => { add = result.current.setQuantity('D0001', 1); });
+    await waitFor(() => expect(methods).toEqual(['POST']));
+    act(() => { refresh = result.current.refreshCart(); update = result.current.setQuantity('D0001', 2); });
+    await act(async () => { serverCart = cart; addition.resolve(Response.json(cart)); await Promise.all([add, refresh, update]); });
+    expect(methods).toEqual(['POST', 'PATCH']);
+    expect(result.current.cart?.items[0].quantity).toBe(2);
+  });
+  it('ignores a refresh reply arriving after a newer quantity write', async () => {
+    const { result } = await store(); const pending = deferred<Response>();
+    const updated = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 686 }], total: 686 };
+    vi.mocked(fetch).mockImplementationOnce(() => pending.promise).mockResolvedValueOnce(Response.json(updated));
+    let refresh!: Promise<void>;
+    act(() => { refresh = result.current.refreshCart(); });
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await act(async () => { await result.current.setQuantity('D0001', 2); });
+    await act(async () => { pending.resolve(Response.json(emptyCart)); await refresh; });
+    expect(result.current.cart).toEqual(updated);
+  });
   it('passes the server error code on and keeps the queue usable after rejection', async () => {
     const { result } = await store();
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code: 'CART_HAS_OTHER_RESTAURANT', message: 'Replace your cart?' } }, { status: 409 })).mockResolvedValueOnce(Response.json(cart));
@@ -236,6 +271,44 @@ describe('Genie in the page frame', () => {
     await waitFor(() => expect(screen.getByTestId('cart-total').textContent).toBe('0'));
     expect(screen.queryByRole('link', { name: /View cart,/ })).toBeNull();
     expect(screen.queryByRole('complementary', { name: 'Live cart' })).toBeNull();
+  });
+  it.each([false, true])('refreshes Genie orders and preserves a newer cart (cart read fails: %s)', async fails => {
+    function ReadCart() { return <output data-testid="cart-total">{useStore().cart?.total ?? 'unavailable'}</output>; }
+    class Channel extends EventTarget {
+      static instances: Channel[] = [];
+      postMessage = vi.fn(); close = vi.fn();
+      constructor(public name: string) { super(); Channel.instances.push(this); }
+    }
+    vi.stubGlobal('BroadcastChannel', Channel);
+    let orders: typeof order[] = [];
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? Response.json(orders) : original(url, init));
+    await frame(<><Orders /><ReadCart /></>); await screen.findByText('No orders yet'); await startTurn();
+    const preview = { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] };
+    await emit({ type: 'preview', bill: 'bill', stage: 'first', preview }, { type: 'done' });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST')).toHaveLength(2));
+    const pending = deferred<Response>(); orders = [order]; serverCart = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 686 }], total: 686 };
+    vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? pending.promise : url === '/api/orders' ? Response.json(orders) : original(url, init));
+    await emit({ type: 'order', order }, { type: 'done' });
+    // The old preview stays visible until the authoritative cart response arrives.
+    expect(screen.getByTestId('cart-total').textContent).toBe('343');
+    expect(screen.queryByText('No orders yet')).toBeNull();
+    const channel = Channel.instances.find(c => c.name === 'twiggy:orders' && c.postMessage.mock.calls.length)!;
+    expect(channel.postMessage).toHaveBeenCalledWith(null); expect(channel.close).toHaveBeenCalled();
+    await act(async () => pending.resolve(fails ? new Response('', { status: 503 }) : Response.json(serverCart)));
+    expect(screen.getByTestId('cart-total').textContent).toBe(fails ? 'unavailable' : '686');
+  });
+  it('updates an open detail page when Genie cancels that order', async () => {
+    let current = order;
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders/O1' ? Response.json(current) : original(url, init));
+    await frame(<OrderDetail id="O1" />);
+    await screen.findByRole('heading', { name: 'Your order has been placed' }); await startTurn();
+    current = { ...order, status: 'CANCELLED', can_cancel: false };
+    await emit({ type: 'order', order: current }, { type: 'done' });
+    expect(screen.getByRole('heading', { level: 1, name: 'Your order was cancelled' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
   });
   it('shows the signed-out explanation without loading a private conversation', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })));

@@ -6,7 +6,7 @@ import type { OrderOut, PreviewOut } from '@/core/schemas';
 import { api, ApiError, requiresSignIn, rupees } from '@/lib/chat-client';
 import { useConfirmDialog } from './confirm-dialog';
 import { ConfirmationNotice } from './confirmation';
-import { useStore } from './store';
+import { announceOrderChange, useStore } from './store';
 import { ErrorNotice, Price, QuantityStepper, VegMark } from './ui';
 import styles from './cart.module.css';
 
@@ -108,7 +108,9 @@ export default function Cart() {
     locked.current = true; setBusy(true); setError('');
     try {
       const placed = await api<OrderOut>('/api/orders', { method: 'POST', body: JSON.stringify({ confirmation_id: current.preview.confirmation_id, ...(acknowledge && current.second ? { acknowledge_total: current.preview.total } : {}) }) });
-      setBill(null); setCart(null); router.push(`/orders/${encodeURIComponent(placed.id)}`);
+      setBill(null); announceOrderChange();
+      void refreshCart({ clearOnError: true }).catch(() => {});
+      router.push(`/orders/${encodeURIComponent(placed.id)}`);
     } catch (e) {
       setBill(null);
       if (requiresSignIn(e)) { router.replace(signInPath('/cart')); return; }

@@ -12,7 +12,7 @@ export type Store = {
   ready: boolean;
   cart: CartOut | null;
   setCart(cart: CartOut | null): void;
-  refreshCart(): Promise<void>;
+  refreshCart(options?: { clearOnError?: boolean }): Promise<void>;
   refreshUser(): Promise<void>;
   setQuantity(dishId: string, quantity: number, options?: { replaceCart?: boolean }): Promise<CartOut>;
   genieOpen: boolean;
@@ -32,6 +32,25 @@ const SessionContext = createContext<{
   mock: boolean; setMock(value: boolean): void; cartVersion(): number;
 } | null>(null);
 
+export function announceOrderChange() {
+  window.dispatchEvent(new Event('twiggy:orders-changed'));
+  if (typeof window.BroadcastChannel === 'function') {
+    const channel = new window.BroadcastChannel('twiggy:orders');
+    channel.postMessage(null); channel.close();
+  }
+}
+export function useOrderChanges(onChange: () => void) {
+  useEffect(() => {
+    const channel = typeof window.BroadcastChannel === 'function' ? new window.BroadcastChannel('twiggy:orders') : null;
+    window.addEventListener('twiggy:orders-changed', onChange);
+    channel?.addEventListener('message', onChange);
+    return () => {
+      window.removeEventListener('twiggy:orders-changed', onChange);
+      channel?.removeEventListener('message', onChange); channel?.close();
+    };
+  }, [onChange]);
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [user, setUser] = useState<MeOut | null>(null);
@@ -45,6 +64,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<MeOut | null>(null);
   const cartRef = useRef<CartOut | null>(null);
   const cartRevision = useRef(0);
+  // Reads invalidate older reads without discarding a queued write's result.
+  const cartReadRevision = useRef(0);
   const userRevision = useRef(0);
   const userLoaded = useRef(false);
   const promptId = useRef(0);
@@ -60,19 +81,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ++identity.current;
     setCart(null); setPrompt(null); setMock(false); setEpoch(value => value + 1);
   }, [setCart]);
-  const refreshCart = useCallback(async () => {
+  const refreshCart = useCallback(async ({ clearOnError = false } = {}) => {
     const session = identity.current;
-    const revision = ++cartRevision.current;
-    await queue.current.catch(() => {});
+    let pending;
+    do { pending = queue.current; await pending.catch(() => {}); } while (pending !== queue.current);
     if (session !== identity.current || !userRef.current) return;
+    const revision = cartRevision.current;
+    const read = ++cartReadRevision.current;
     try {
       const value = await api<CartOut>('/api/cart');
-      if (session === identity.current && revision === cartRevision.current) {
+      if (session === identity.current && revision === cartRevision.current && read === cartReadRevision.current) {
         if (JSON.stringify(value) !== JSON.stringify(cartRef.current)) setCart(value, false);
       }
     } catch (error) {
-      if (requiresSignIn(error)) {
-        if (session === identity.current && revision === cartRevision.current) setCart(null);
+      if (requiresSignIn(error) || clearOnError) {
+        if (session === identity.current && revision === cartRevision.current && read === cartReadRevision.current) setCart(null);
       }
       throw error;
     }
@@ -95,9 +118,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ++userRevision.current; clearIdentity(); userRef.current = null; setUser(null); setReady(false);
       void refreshUser().catch(() => setReady(true));
     };
-    const focus = () => { void refreshUser().then(refreshCart).catch(() => {}); };
+    const focus = () => { void refreshUser().then(() => refreshCart()).catch(() => {}); };
     const cartChanged = () => {
-      ++cartRevision.current;
+      ++cartReadRevision.current;
       window.dispatchEvent(new Event('twiggy:cart-changed'));
       void refreshCart().catch(() => {});
     };
