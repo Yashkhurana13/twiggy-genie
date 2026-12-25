@@ -1,0 +1,6 @@
+.action { display:flex; flex-direction:column; align-items:start; gap:8px; max-width:100%; }
+.error { color:var(--danger); font-size:14px; margin:0; max-width:30ch; overflow-wrap:anywhere; }
+.closed { color:var(--muted); padding-block:10px; }
+.overlay { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:20px; background:rgb(43 27 51 / .45); overflow-y:auto; }
+.dialog { width:min(440px,100%); padding:28px; border-radius:16px; background:var(--white); box-shadow:0 16px 64px rgb(43 27 51 / .2); overflow-wrap:anywhere; }
+.buttons { display:flex; flex-wrap:wrap; gap:12px; }
