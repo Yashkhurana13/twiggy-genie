@@ -385,7 +385,7 @@ it.each([{ name: 'signin', page: <SignIn /> }, { name: 'settings', page: <Settin
   const { container } = await frame(page);
   expect(container.textContent).not.toMatch(/demo/i);
   for (const input of container.querySelectorAll('input')) expect(input.value).not.toMatch(/demo/i);
-  expect(screen.getByRole('contentinfo').textContent).toBe('Preview release. Payments and deliveries are simulated.');
+  expect(screen.getByRole('contentinfo').textContent).toContain('Preview release. Payments and deliveries are simulated.');
   fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
   expect(container.textContent).not.toMatch(/demo/i);
 });
