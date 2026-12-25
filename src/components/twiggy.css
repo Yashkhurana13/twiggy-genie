@@ -199,3 +199,171 @@ pre { white-space:pre-wrap; font:var(--type-small); }
   *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
   button:active:not(:disabled),a.button:active,.restaurant-card:hover .food-photo img { transform:none; }
 }
+
+/* Browse and restaurant pages. Keep these additions scoped: other pages share the parts above. */
+:root {
+  --craving-photo:112px;
+  --craving-photo-phone:76px;
+  --food-group-photo:96px;
+  --restaurant-thumb:64px;
+  --browse-sticky-top:var(--header-height);
+  --menu-nav-width:208px;
+  --menu-rail-card:400px;
+  --cart-bar-height:64px;
+}
+.browse-page { display:grid; gap:var(--section-gap); }
+.browse-heading,.browse-section-title { display:flex; align-items:center; justify-content:space-between; gap:var(--s4); }
+.browse-heading h1,.browse-heading p,.browse-section-title h2 { margin:0; }
+.browse-heading p { margin-top:var(--s2); }
+.browse-city { width:calc(var(--s8) * 3); flex-shrink:0; }
+.browse-section-title { margin-bottom:var(--s5); }
+.browse-rail-arrows { display:flex; gap:var(--s2); }
+.browse-rail-arrows .button { width:var(--touch-target); min-height:var(--touch-target); padding:var(--s2); border-radius:var(--r-full); }
+.browse-cravings,.browse-restaurant-rail,.menu-recommended-rail { display:flex; gap:var(--s5); overflow-x:auto; padding:var(--s1) var(--s1) var(--s4); scroll-snap-type:x proximity; scrollbar-width:thin; }
+.browse-cravings > a { flex:0 0 var(--craving-photo); display:grid; align-content:start; gap:var(--s3); text-align:center; text-decoration:none; font:var(--type-label); scroll-snap-align:start; }
+.browse-cravings .food-photo { width:var(--craving-photo); border-radius:var(--r-full); }
+.browse-restaurant-rail > * { flex:0 0 var(--rail-width); width:var(--rail-width); scroll-snap-align:start; }
+.browse-genie { background:var(--genie-soft); border-radius:var(--r-lg); padding:var(--s6); display:grid; gap:var(--s4); }
+.browse-genie-title { display:flex; align-items:center; gap:var(--s3); }
+.browse-genie-title h2,.browse-genie p { margin:0; }
+.browse-genie-title > svg { flex-shrink:0; color:var(--brand); }
+.browse-genie form { display:flex; gap:var(--s2); max-width:var(--cart-bar-width); }
+.browse-genie form input { min-width:0; border-color:var(--line); }
+.browse-genie form .button { width:var(--button-height); padding:var(--s3); flex-shrink:0; }
+.browse-genie-examples { display:flex; flex-wrap:wrap; gap:var(--s2); }
+.browse-genie p { font:var(--type-small); color:var(--ink-2); }
+.browse-filters { position:sticky; top:var(--browse-sticky-top); z-index:8; display:flex; align-items:center; gap:var(--s2); padding:var(--s3) 0; margin-bottom:var(--s5); background:var(--surface); border-bottom:1px solid var(--line); }
+.browse-filters > * { flex-shrink:0; }
+.browse-filters .chip { white-space:nowrap; }
+.browse-sort select,.menu-sort select { min-height:var(--button-small-height); padding:var(--s2) var(--s4); border:1px solid var(--line); border-radius:var(--r-full); font:var(--type-label); color:var(--ink-2); cursor:pointer; }
+.browse-cuisines { position:relative; }
+.browse-cuisines summary { list-style:none; cursor:pointer; }
+.browse-cuisines summary::-webkit-details-marker { display:none; }
+.browse-cuisine-menu { position:absolute; top:calc(100% + var(--s2)); right:0; width:calc(var(--rail-width) + var(--s8)); padding:var(--s4); display:flex; flex-wrap:wrap; gap:var(--s2); background:var(--surface); border:1px solid var(--line); border-radius:var(--r-md); box-shadow:var(--shadow-3); }
+.browse-restaurant-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--s6) var(--s5); }
+.browse-closed > h2 { color:var(--ink-3); }
+.browse-search-block { border-bottom:1px solid var(--line); padding:var(--s5) 0; }
+.browse-restaurant-line { display:flex; align-items:center; gap:var(--s4); text-decoration:none; }
+.browse-restaurant-line > .food-photo { width:var(--restaurant-thumb); flex-shrink:0; border-radius:var(--r-md); }
+.browse-restaurant-line > div { min-width:0; }
+.browse-restaurant-line h3 { margin:0 0 var(--s2); }
+.browse-restaurant-line p { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s3); margin:0; color:var(--ink-2); font:var(--type-small); }
+.browse-view-menu { display:inline-flex; align-items:center; white-space:nowrap; gap:var(--s1); margin-left:auto; color:var(--brand); font:var(--type-label); min-height:var(--touch-target); }
+.browse-matching-dishes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:var(--s6); }
+.browse-search-block--closed .browse-restaurant-line > .food-photo { filter:grayscale(1); }
+.browse-search-loading { display:grid; gap:var(--s5); }
+.menu-page { padding-bottom:var(--s7); }
+.menu-back { display:inline-flex; gap:var(--s2); align-items:center; min-height:var(--touch-target); margin-bottom:var(--s4); font:var(--type-label); text-decoration:none; color:var(--brand); }
+.menu-restaurant-header { border:1px solid var(--line); border-radius:var(--r-lg); overflow:hidden; }
+.menu-restaurant-description { padding:var(--s5); }
+.menu-restaurant-description h1 { margin-bottom:var(--s3); }
+.menu-restaurant-details { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s3) var(--s4); color:var(--ink-2); font:var(--type-small); margin:0; }
+.menu-restaurant-details > span { display:inline-flex; align-items:center; gap:var(--s1); }
+.menu-safety { display:flex; align-items:start; gap:var(--s3); padding:var(--s4); margin:var(--s5) 0; border-radius:var(--r-md); background:var(--veg-soft); color:var(--veg); }
+.menu-safety > svg { flex-shrink:0; margin-top:var(--s1); }
+.menu-safety p { margin:0; font:var(--type-label); }
+.menu-safety p + p { margin-top:var(--s1); font:var(--type-small); }
+.menu-guest { padding:var(--s4) 0; margin:var(--s2) 0; color:var(--ink-2); font:var(--type-small); }
+.menu-guest a { color:var(--brand); }
+.menu-tools { position:sticky; top:var(--browse-sticky-top); z-index:8; display:flex; align-items:center; gap:var(--s3); padding:var(--s3) 0; margin-bottom:var(--s6); background:var(--surface); border-bottom:1px solid var(--line); }
+.menu-search { position:relative; flex:1; min-width:0; }
+.menu-search > svg { position:absolute; top:50%; left:var(--s3); transform:translateY(-50%); color:var(--ink-3); }
+.menu-search input { padding-left:var(--s7); border-color:var(--line); }
+.menu-tools > .chip { white-space:nowrap; }
+.menu-sort { max-width:calc(var(--s8) * 3); }
+.menu-recommended { margin-bottom:var(--section-gap); }
+.menu-recommended-rail > .dish-card { flex:0 0 var(--menu-rail-card); scroll-snap-align:start; padding:var(--s4); border:1px solid var(--line); border-radius:var(--r-lg); }
+.menu-recommended-rail > .dish-card .dish-card-info { gap:var(--s2); }
+.menu-layout { display:grid; grid-template-columns:var(--menu-nav-width) minmax(0,1fr); gap:var(--s6); align-items:start; }
+.menu-food-nav { position:sticky; top:calc(var(--browse-sticky-top) + var(--button-height) + var(--s7)); max-height:calc(100dvh - var(--browse-sticky-top) - var(--button-height) - var(--s8) * 2); overflow-y:auto; padding-right:var(--s3); }
+.menu-food-nav a,.menu-dialog nav a { display:flex; align-items:center; justify-content:space-between; gap:var(--s3); min-height:var(--touch-target); padding:var(--s3); border-radius:var(--r-sm); text-decoration:none; font:var(--type-label); }
+.menu-food-nav a > span:last-child,.menu-dialog nav a > span:last-child { color:var(--ink-2); font:var(--type-small); }
+.menu-food-nav a[aria-current],.menu-dialog nav a[aria-current] { background:var(--brand-soft); color:var(--brand); }
+.menu-food-group { scroll-margin-top:calc(var(--browse-sticky-top) + var(--button-height) + var(--s7)); margin-bottom:var(--s5); }
+.menu-food-group > .dish-card { padding-top:0; }
+.menu-food-header { display:flex; align-items:center; gap:var(--s4); padding:var(--s4) 0; }
+.menu-food-header > .food-photo { flex:0 0 var(--food-group-photo); width:var(--food-group-photo); border-radius:var(--r-md); }
+.menu-food-name { display:flex; gap:var(--s2); align-items:baseline; }
+.menu-food-name h3,.menu-food-name h4 { margin:0; font:var(--type-heading); }
+.menu-food-header p { margin:var(--s2) 0 0; font:var(--type-small); color:var(--ink-2); }
+.menu-allergens { color:var(--ink-2); font:var(--type-small); margin:0; }
+.menu-variant { display:flex; align-items:center; justify-content:space-between; gap:var(--s4); padding:var(--s4) 0; border-bottom:1px solid var(--line); }
+.menu-variant-info { display:grid; gap:var(--s2); min-width:0; }
+.menu-variant-action { display:flex; align-items:center; justify-content:end; gap:var(--s5); }
+.menu-mobile-button { display:none; }
+.browse-cart-bar { position:fixed; z-index:19; bottom:var(--s5); left:50%; transform:translateX(-50%); width:min(var(--cart-bar-width),calc(100% - var(--page-padding) * 2)); border-radius:var(--r-md); box-shadow:var(--shadow-2); background:var(--veg); color:var(--surface); animation:browse-cart-enter var(--motion-dialog) var(--ease-out); }
+.browse-cart-bar a { display:flex; align-items:center; justify-content:space-between; gap:var(--s4); min-height:var(--cart-bar-height); padding:var(--s4) var(--s5); text-decoration:none; font:var(--type-label); font-variant-numeric:tabular-nums; }
+.browse-cart-bar span { display:inline-flex; align-items:center; gap:var(--s2); white-space:nowrap; }
+.menu-page--with-cart { padding-bottom:calc(var(--cart-bar-height) + var(--s7)); }
+@keyframes browse-cart-enter { from { translate:0 var(--s4); opacity:0; } to { translate:0 0; opacity:1; } }
+.menu-dialog-backdrop { position:fixed; inset:0; z-index:50; display:grid; align-items:end; padding:var(--s4); background:var(--overlay); }
+.menu-dialog { width:min(100%,var(--dialog-width)); max-height:75dvh; overflow:auto; margin-inline:auto; padding:var(--s5); background:var(--surface); border-radius:var(--r-lg); box-shadow:var(--shadow-3); }
+.menu-dialog .browse-section-title { margin-bottom:var(--s3); }
+.credits-list { list-style:none; padding:0; display:grid; gap:var(--s5); margin-top:var(--s6); }
+.credits-list li { display:flex; align-items:center; gap:var(--s5); padding:var(--s4) 0; border-bottom:1px solid var(--line); }
+.credits-list .food-photo { width:var(--food-group-photo); flex-shrink:0; border-radius:var(--r-md); }
+.credits-list h2 { margin-bottom:var(--s2); font:var(--type-heading); }
+.credits-list p { margin-bottom:var(--s2); color:var(--ink-2); font:var(--type-small); }
+.credits-links { display:flex; flex-wrap:wrap; gap:var(--s4); }
+.credits-links a { min-height:var(--touch-target); display:inline-flex; align-items:center; font:var(--type-label); color:var(--brand); }
+@media(hover:hover) and (pointer:fine) {
+  .browse-cravings a:hover { color:var(--brand); }
+  .browse-restaurant-line:hover .browse-view-menu { text-decoration:underline; }
+  .menu-food-nav a:hover,.menu-dialog nav a:hover { background:var(--brand-soft); }
+}
+@media(max-width:1100px) { .browse-restaurant-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:900px) {
+  .browse-restaurant-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .browse-matching-dishes { grid-template-columns:minmax(0,1fr); }
+  .menu-layout { grid-template-columns:var(--menu-nav-width) minmax(0,1fr); gap:var(--s4); }
+}
+@media(max-width:760px) {
+  :root { --craving-photo:var(--craving-photo-phone); --browse-sticky-top:120px; }
+  .browse-heading { align-items:start; flex-wrap:wrap; }
+  .browse-city { width:100%; }
+  .browse-rail-arrows { display:none; }
+  .browse-cravings { gap:var(--s4); }
+  .browse-cravings > a { font:var(--type-small); }
+  .browse-genie { padding:var(--s5) var(--s4); }
+  .browse-filters { overflow-x:auto; padding:var(--s3) var(--s1); }
+  .browse-cuisine-menu { position:fixed; left:var(--page-padding); right:var(--page-padding); top:calc(var(--browse-sticky-top) + var(--button-small-height) + var(--s5) + var(--s2)); width:auto; }
+  .browse-section-title { align-items:start; gap:var(--s2); }
+  .browse-section-title > .muted { white-space:nowrap; font:var(--type-small); }
+  .browse-view-menu { white-space:normal; }
+  .menu-restaurant-header > .food-photo { aspect-ratio:16 / 9!important; }
+  .menu-restaurant-description { padding:var(--s4); }
+  .menu-tools { flex-wrap:wrap; gap:var(--s2); }
+  .menu-search { flex-basis:100%; }
+  .menu-sort { max-width:none; flex:1; }
+  .menu-layout { display:block; }
+  .menu-food-nav { display:none; }
+  .menu-recommended-rail > .dish-card { flex-basis:calc(100vw - var(--page-padding) * 2 - var(--s4)); }
+  .menu-food-group { scroll-margin-top:calc(var(--browse-sticky-top) + var(--button-height) * 2 + var(--s7)); }
+  .menu-variant-action { flex-direction:column; align-items:end; gap:var(--s2); }
+  .menu-mobile-button { display:inline-flex; position:fixed; z-index:18; left:50%; transform:translateX(-50%); bottom:calc(var(--bottom-bar-height) + var(--s4) + env(safe-area-inset-bottom)); border-radius:var(--r-full); box-shadow:var(--shadow-2); }
+  .menu-mobile-button:active:not(:disabled) { transform:translateX(-50%) scale(.97); }
+  .menu-mobile-button--with-cart { bottom:calc(var(--bottom-bar-height) + var(--cart-bar-height) + var(--s6) + env(safe-area-inset-bottom)); }
+  .browse-cart-bar { bottom:calc(var(--bottom-bar-height) + var(--s2) + env(safe-area-inset-bottom)); }
+  .browse-cart-bar a { padding:var(--s4); }
+  .menu-page { padding-bottom:calc(var(--button-height) + var(--s7)); }
+  .menu-page--with-cart { padding-bottom:calc(var(--cart-bar-height) + var(--button-height) + var(--s8)); }
+}
+@media(max-width:600px) { .browse-restaurant-grid { grid-template-columns:minmax(0,1fr); } }
+@media(prefers-reduced-motion:reduce) {
+  .browse-cart-bar { animation:none; }
+  .menu-mobile-button:active:not(:disabled) { transform:translateX(-50%); }
+}
+.browse-sort { display:flex; align-items:center; border:1px solid var(--line); border-radius:var(--r-full); }
+.browse-sort select { border:0; background:transparent; }
+.browse-sort--selected { border-color:var(--brand); background:var(--brand-soft); }
+.browse-sort--selected select { color:var(--brand); }
+.browse-sort .button { padding:var(--s2); width:var(--touch-target); }
+.skeleton--restaurant-header { background:transparent; display:flex; flex-direction:column; gap:0; border:1px solid var(--line); border-radius:var(--r-lg); overflow:hidden; }
+.skeleton--restaurant-header .skeleton-photo { aspect-ratio:16 / 5; border-radius:0; }
+.skeleton--restaurant-header .skeleton-lines { padding:var(--s5); }
+.menu-header-skeleton { margin-bottom:var(--s5); }
+@media(max-width:760px) { .skeleton--restaurant-header .skeleton-photo { aspect-ratio:16 / 9; } }
+@media(min-width:761px) and (max-width:900px) {
+  .browse-filters { overflow-x:auto; }
+  .browse-cuisine-menu { position:fixed; left:var(--page-padding); right:var(--page-padding); top:calc(var(--browse-sticky-top) + var(--button-small-height) + var(--s5) + var(--s2)); width:auto; }
+}

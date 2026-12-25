@@ -11,10 +11,11 @@ export type DishCardProps = {
   restaurant: RestaurantOut;
   layout: 'row' | 'tile';
   signInNext: string;
+  headingId?: string;
 };
-export function DishCard({ dish, restaurant, layout, signInNext }: DishCardProps) {
+export function DishCard({ dish, restaurant, layout, signInNext, headingId }: DishCardProps) {
   return <article className={`dish-card dish-card--${layout}`}>
-    <div className="dish-card-info"><div className="dish-card-name"><VegMark type={dish.veg_type} /><h3>{dish.name}</h3></div><Price value={dish.price} />
+    <div className="dish-card-info"><div className="dish-card-name"><VegMark type={dish.veg_type} /><h3 id={headingId} tabIndex={headingId ? -1 : undefined}>{dish.name}</h3></div><Price value={dish.price} />
       <div className="dish-card-meta"><RatingBadge rating={dish.rating} /><span><Icon name="clock" size={16} />{dish.eta_minutes ?? dish.prep_minutes} min</span>{dish.spice_level >= 3 && <span><Icon name="flame" size={16} />{dish.spice_level === 3 ? 'Spicy' : dish.spice_level === 4 ? 'Very spicy' : 'Extra hot'}</span>}</div>
       {dish.allergens.length > 0 && <p className="dish-card-allergens">Contains {dish.allergens.map(allergen => allergenNames[allergen]).join(', ')}</p>}
     </div>

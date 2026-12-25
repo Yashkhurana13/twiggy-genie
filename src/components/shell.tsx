@@ -43,7 +43,9 @@ function DeliveryLocation() {
       const next = event.key === 'ArrowDown' ? (index + 1) % items.length : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length : event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : -1;
       if (next >= 0) { event.preventDefault(); items[next]?.focus(); }
     }}>{CITIES.map(option => <button key={option} type="button" role="menuitemradio" aria-checked={city === option} tabIndex={city === option ? 0 : -1} onClick={() => {
-      setOpen(false); trigger.current?.focus(); router.push(`/?city=${encodeURIComponent(option)}`);
+      const next = new URLSearchParams(params.toString());
+      next.set('city', option);
+      setOpen(false); trigger.current?.focus(); router.push(`/?${next}`);
     }}>{option}{city === option && <Icon name="check" size={16} />}</button>)}</div>}
   </div>;
 }
@@ -58,13 +60,10 @@ function HeaderSearch() {
   const q = params.get('q') ?? '';
   return <form className={styles.search} role="search" onSubmit={event => {
     event.preventDefault();
-    const next = new URLSearchParams();
-    for (const key of ['city', 'cuisine', 'veg_only', 'min_rating', 'max_eta_minutes']) {
-      const value = params.get(key);
-      if (value) next.set(key, value);
-    }
+    const next = new URLSearchParams(params.toString());
+    for (const key of ['genie', 'mock', 'signin', 'from']) next.delete(key);
     const search = String(new FormData(event.currentTarget).get('q') ?? '').trim();
-    if (search) next.set('q', search);
+    if (search) next.set('q', search); else next.delete('q');
     const query = [...next].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     router.push(query ? `/?${query}` : '/');
   }}><label className="sr-only" htmlFor="site-search">Search food or restaurants</label><input key={q} id="site-search" name="q" type="search" defaultValue={q} placeholder="Search for a dish or restaurant" maxLength={100} /><button className="text-button" type="submit" aria-label="Search"><Icon name="search" /></button></form>;
@@ -83,15 +82,30 @@ function QueryActions() {
 export default function Shell({ children }: { children: ReactNode }) {
   const { user, ready, cart, genieOpen, openGenie, signInPath } = useStore();
   const { epoch, mock } = useGenieSession();
+  const frame = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = header.current;
+    if (!element) return;
+    const measure = () => {
+      const height = element.getBoundingClientRect().height;
+      if (height > 0) frame.current?.style.setProperty('--browse-sticky-top', `${Math.ceil(height)}px`);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [genieOpen]);
   const pathname = usePathname();
   const current = (path: string) => pathname === path || (path !== '/' && pathname.startsWith(`${path}/`)) ? 'page' as const : undefined;
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
   const account = user ? '/account' : signInPath();
-  return <div className={`${styles.frame} ${genieOpen ? styles.withGenie : ''}`}>
+  return <div ref={frame} className={`${styles.frame} ${genieOpen ? styles.withGenie : ''}`}>
     <Suspense><QueryActions /></Suspense>
     <div className={styles.page}>
       <a className="skip-link" href="#main">Skip to content</a>
-      <header className={styles.header}>
+      <header ref={header} className={styles.header}>
         <Link href="/" className={styles.wordmark} aria-label="Twiggy home">twiggy</Link>
         <Suspense><DeliveryLocation /></Suspense>
         <Suspense><HeaderSearch /></Suspense>

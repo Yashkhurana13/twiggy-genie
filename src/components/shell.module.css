@@ -34,11 +34,13 @@
   .cityMenu button:hover { background:var(--brand-soft); }
 }
 @media(min-width:761px) {
-  .withGenie .page { margin-right:var(--legacy-genie-width); }
+  .withGenie { --browse-sticky-top:calc(var(--header-height) + var(--button-height) + var(--s3)); }
+  .withGenie .page { margin-right:var(--genie-width); }
   .withGenie .header { flex-wrap:wrap; padding-inline:var(--page-padding); }
   .withGenie .askGenie { display:none; }
   .withGenie .search { order:3; flex-basis:100%; }
   .withGenie .desktopNav { margin-left:auto; }
+  .withGenie :global(.browse-cart-bar),.withGenie :global(.menu-mobile-button) { left:calc((100% - var(--genie-width)) / 2); max-width:calc(100% - var(--genie-width) - var(--page-padding) * 2); }
 }
 @media(min-width:761px) and (max-width:1100px) {
   .header { gap:var(--s3); }
@@ -73,4 +75,30 @@
 @media(prefers-reduced-motion:reduce) {
   .cartBadge { animation:none; }
   .search button:active { transform:translateY(-50%); }
+}
+/* Respond to the space beside the Genie panel without containing fixed cart bars. */
+@media(min-width:761px) and (max-width:1520px) {
+  .withGenie :global(.browse-restaurant-grid) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media(min-width:761px) and (max-width:1320px) {
+  .withGenie :global(.browse-restaurant-grid) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .withGenie :global(.browse-matching-dishes) { grid-template-columns:minmax(0,1fr); }
+  .withGenie :global(.browse-filters) { overflow-x:auto; }
+  .withGenie :global(.browse-cuisine-menu) { position:fixed; left:var(--page-padding); right:calc(var(--genie-width) + var(--page-padding)); top:calc(var(--browse-sticky-top) + var(--button-small-height) + var(--s5) + var(--s2)); width:auto; }
+}
+@media(min-width:761px) and (max-width:1180px) {
+  .withGenie :global(.menu-layout) { display:block; }
+  .withGenie :global(.menu-food-nav) { display:none; }
+  .withGenie :global(.menu-tools) { flex-wrap:wrap; }
+  .withGenie :global(.menu-search) { flex-basis:100%; }
+  .withGenie :global(.menu-sort) { max-width:none; flex:1; }
+  .withGenie :global(.menu-mobile-button) { display:inline-flex; position:fixed; z-index:18; transform:translateX(-50%); bottom:var(--s5); border-radius:var(--r-full); box-shadow:var(--shadow-2); }
+  .withGenie :global(.menu-mobile-button--with-cart) { bottom:calc(var(--cart-bar-height) + var(--s7)); }
+  .withGenie :global(.menu-variant-action) { flex-direction:column; align-items:end; gap:var(--s2); }
+}
+@media(min-width:761px) and (max-width:1020px) {
+  .withGenie :global(.browse-restaurant-grid) { grid-template-columns:minmax(0,1fr); }
+}
+@media(min-width:761px) and (max-width:1180px) {
+  .withGenie :global(.menu-food-group) { scroll-margin-top:calc(var(--browse-sticky-top) + var(--button-height) * 2 + var(--s7)); }
 }
