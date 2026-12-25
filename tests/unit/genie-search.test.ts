@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TurnTools } from '@/genie/local-tools';
-import { basicMode } from '@/genie/basic-mode';
-import { freshConversation, readTurnRules } from '@/genie/conversation';
+import { basicMode, showSearchOptions } from '@/genie/basic-mode';
+import { freshConversation, readTurnRules, type SavedDish } from '@/genie/conversation';
 import type { GenieEvent } from '@/genie/events';
 import { dish, restaurant, cart, profile } from '../components/fixtures';
 
@@ -19,6 +19,30 @@ function setup(match: (args: Record<string, unknown>) => boolean) {
   return { state, tools, call, events };
 }
 describe('empty-search alternatives', () => {
+  it.each(["Chicken biryani isn't available in Delhi.", 'No chicken biryani is sold in Delhi.', 'Delhi mein chicken biryani nahi milta.', 'Delhi में chicken biryani नहीं मिलता।'])('does not repeat a model’s unavailable sentence: %s', async sentence => {
+    const s = setup(args => !args.query);
+    await s.tools.call('search_restaurants', { query: 'chicken biryani' });
+    s.tools.say(sentence); await showSearchOptions(s.tools, []);
+    expect(s.events.filter(event => event.type === 'text' && /chicken biryani/i.test(event.text))).toHaveLength(1);
+  });
+  it('still explains the requested item when the model mentioned a different unavailable dish', async () => {
+    const s = setup(args => !args.query);
+    await s.tools.call('search_restaurants', { query: 'chicken biryani' });
+    s.tools.say('Chicken soup is not available.'); await showSearchOptions(s.tools, []);
+    expect(s.events.some(event => event.type === 'text' && /No chicken biryani/.test(event.text))).toBe(true);
+  });
+  it.each(['english', 'hinglish', 'hindi'] as const)('gives three alternatives distinct, grounded reasons in %s', async language => {
+    const s = setup(() => true); s.state.language = language;
+    const rows: SavedDish[] = [0, 1, 2].map(i => ({ dish: { ...dish, id: `D${i}`, price: 200 + i * 50, rating: 4.9 - i / 10, spice_level: i + 1 }, restaurant: { ...restaurant, city: 'Delhi' }, eta_minutes: 20 + i * 5 }));
+    s.state.dishes = rows;
+    await showSearchOptions(s.tools, rows);
+    const event = s.events.find(event => event.type === 'options');
+    expect(event?.type).toBe('options'); if (event?.type !== 'options') return;
+    const reasons = event.options.map(row => row.reason);
+    expect(new Set(reasons).size).toBe(3); expect(reasons.join(' ')).not.toMatch(/safe|rules|सुरक्षित|नियम/i);
+    expect(reasons.join(' ')).toContain('₹250'); expect(reasons.join(' ')).toContain('30');
+    expect(reasons.join(' ')).toMatch(language === 'hindi' ? /मिनट/ : language === 'hinglish' ? /mein/ : /minutes/);
+  });
   it('tries individual query words last-first, then removes query and cuisine while preserving all other limits', async () => {
     const s = setup(args => !args.query && !args.cuisine);
     const result = await s.tools.call('search_restaurants', { query: 'chicken biryani', cuisine: 'Biryani', max_price: 450, max_eta_minutes: 30 });

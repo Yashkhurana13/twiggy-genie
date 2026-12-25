@@ -193,7 +193,8 @@ describe('skills and prompts', () => {
     expect(SKILLS.voice).toMatch(/vary[^\n]*openings/i);
     expect(SKILLS.voice).toMatch(/internal steps/i);
     expect(SKILLS.voice).toMatch(/before confirmation[^\n]*never[^\n]*place[^\n]*placed/i);
-    expect(SKILLS.voice).toContain('Confirm karein?');
+    expect(SKILLS.voice).toContain('Code adds the confirmation question in the reply language; leave that question to code.');
+    expect(SKILLS.voice.split('\n## Examples\n')[0]).not.toContain('Confirm karein?');
     const examples = SKILLS.voice.split('\n## Examples\n')[1];
     expect(examples).toBeDefined();
     const replies = examples.split('\n').filter((line) => line.startsWith('Genie:')).map((line) => line.match(/"([^"]+)"/)![1]);
@@ -262,6 +263,13 @@ describe('reply language detection', () => {
     'masala dosa', 'paneer', 'aloo paratha', 'I would like masala dosa',
     'Something light please', 'Do you have something spicy?', 'Add two to my cart',
     'I need a quick dinner under 300', 'Can you show more?',
+    'Do you have dal makhani?', 'Please show me chole bhature.',
+    'I want rasmalai from Dosa Junction 7.', 'Can I get rajma chawal?',
+    'I have had enough. Keep the current cart.', 'Order two idlis and send them here.',
+    'Have a look below and choose one.', 'Shall we confirm this?',
+    'Would you like me to order it?', 'It is done. Please show the bill.',
+    'Bring some chai and a samosa.', 'Make it two, then send it to me.',
+    'Show me a niche cuisine.',
   ])('keeps English words and food names in English: %s', (text) => {
     expect(detectLanguage(text, 'hinglish')).toBe('english');
   });
@@ -269,6 +277,11 @@ describe('reply language detection', () => {
     'bas kuch halka sa bata do', 'kuch', 'hai', 'chahiye', 'karo', 'kar do', 'wala', 'mujhe',
     'nahi', 'bhai', 'yaar', 'aur', '300 ke andar', 'teekha', 'bata', 'haan',
     'thoda mild', 'doosra option', 'yeh sahi hai', 'aloo paratha chahiye', 'NAHIN, koi aur',
+    'ho gaya', 'gaya', 'gayi', 'gaye', 'neeche', 'niche dekho', 'karein', 'karen',
+    'dekhkar', 'dekh ke', 'lein', 'dikhao', 'dikhaun', 'kaunsa', 'kaunsi', 'kaunse',
+    'chuno', 'chunein', 'mangwa', 'mangwao', 'bhej', 'bhejo', 'bhejna',
+    'neeche dekhkar lein', 'bill dikhao', 'confirm karein', 'kaunsa order mangwaun',
+    'badal do', 'badal dijiye', 'hata do', 'cart khaali karo',
   ])('recognizes Roman Hindi function words: %s', (text) => {
     expect(detectLanguage(text)).toBe('hinglish');
   });

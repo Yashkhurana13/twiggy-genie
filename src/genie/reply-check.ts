@@ -23,14 +23,17 @@ export type KnownFacts = {
 };
 
 function words(text: string): string[] {
-  return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 }
-function normal(text: string): string { return ` ${words(text).join(' ')} `; }
+function nameWords(text: string): string[] {
+  return words(text).map(word => word.length > 3 && /[a-z]s$/.test(word) && !word.endsWith('ss') ? word.slice(0, -1) : word);
+}
+function normal(text: string): string { return ` ${nameWords(text).join(' ')} `; }
 
 function containsName(full: string, short: string): boolean {
-  const wanted = words(short);
+  const wanted = nameWords(short);
   let index = 0;
-  for (const word of words(full)) if (word === wanted[index]) index++;
+  for (const word of nameWords(full)) if (word === wanted[index]) index++;
   return index === wanted.length;
 }
 
@@ -101,8 +104,30 @@ function placeAction(text: string): boolean {
   return /\b(?:order\s+place|place\s+(?:(?:your|the|an|another|this|my)\s+)?(?:order|it)|place\s+(?:karein|karen|karun|karna|karo))\b/i.test(text);
 }
 
+const unavailableAfterName = [
+  /^(?:(?:is|are) (?:not (?:available|sold|served)|unavailable)|(?:isn t|aren t) (?:available|sold|served))(?:\s|$)/u,
+  /^(?:(?:abhi )?(?:available nahi|nahi (?:milta|milti|milte|hai|hain))|(?:milta|milti|milte) nahi)(?:\s|$)/u,
+  /^(?:(?:अभी )?(?:उपलब्ध नहीं|नहीं (?:मिलता|मिलती|मिलते|है|हैं))|(?:मिलता|मिलती|मिलते) नहीं)(?:\s|$)/u,
+];
+function unavailableRequest(sentence: string, name: string, userWords: string[]): boolean {
+  const diet = /\b(?:pure veg|non veg|nonveg|veg|vegetarian|vegan|jain|eggetarian)\b|शाकाहारी|वेज|जैन/gu;
+  const base = name.replace(diet, ' ').replace(/\s+/g, ' ').trim();
+  if (!base || !userWords.some(text => containsName(text.replace(diet, ' '), base))) return false;
+  const text = normal(sentence);
+  for (let index = text.indexOf(name); index >= 0; index = text.indexOf(name, index + 1)) {
+    const after = text.slice(index + name.length).trimStart();
+    if (unavailableAfterName.some(pattern => pattern.test(after))) return true;
+    const before = text.slice(0, index).trimEnd().replace(diet, ' ').trimEnd();
+    if (/(?:^|\s)no$/u.test(before) && /^(?:(?:is|are) )?(?:available|sold|served)(?:\s|$)/u.test(after)) return true;
+  }
+  return false;
+}
+
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
   sentence = sentence.normalize('NFKC');
+  if (/\b[DR]\d+\b|`|<\||<\/?tool_call\b|\{[^{}]*["'“‘][^"'”’]+["'”’]\s*:|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|=>|\b[a-z][a-z\d]*_[a-z\d_]+\b/iu.test(sentence)) {
+    return { ok: false, reason: 'Internal tool syntax.' };
+  }
   const tokens = words(sentence);
   if (tokens.some((_, i) => copiedPhrases.has(tokens.slice(i, i + 8).join(' ')))) {
     return { ok: false, reason: 'Text copied from a skill.' };
@@ -148,7 +173,7 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
   let remaining = normal(sentence);
   for (const name of catalogueNames) {
     if (!remaining.includes(name)) continue;
-    if (!knownNames.some((full) => containsName(full, name)) && !userWords.some((text) => text.includes(name))) {
+    if (!knownNames.some((full) => containsName(full, name)) && !userWords.some((text) => text.includes(name)) && !unavailableRequest(sentence, name, userWords)) {
       return { ok: false, reason: 'Unknown dish or restaurant.' };
     }
     // Prefer the longest match: a known full dish name may contain a shorter catalogue name.

@@ -56,6 +56,185 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie turn coordinator with the actual AI SDK', () => {
+  // Whole-message phrase lists: vague requests and orphan edits ask; any real signal acts.
+  const askOrAct = [
+    ['something nice', 'ask'], ['Something good!', 'ask'], ["I'm hungry", 'ask'], ['I am hungry', 'ask'],
+    ['food please', 'ask'], ['order something', 'ask'], ['  SOMETHING   NICE?! ', 'ask'],
+    ['make it two', 'ask'], ['make that three', 'ask'], ['one more', 'ask'], ['add one more', 'ask'], ['remove it', 'ask'],
+    ['make it six', 'ask'], ['2', 'ask'], ['two kar do', 'ask'], ['remove', 'ask'],
+    ['kuch accha', 'ask'], ['kuch bhi accha sa', 'ask'], ['bhook lagi hai', 'ask'], ['khana mangwana hai', 'ask'],
+    ['kuch bhi achha sa', 'ask'], ['kuch acha sa', 'ask'],
+    ['2 kar do', 'ask'], ['do kar do', 'ask'], ['isko hata do', 'ask'], ['ek aur', 'ask'],
+    ['कुछ अच्छा', 'ask'], ['कुछ अच्छा सा', 'ask'], ['भूख लगी है', 'ask'], ['खाना मंगवाना है', 'ask'],
+    ['दो कर दो', 'ask'], ['२ कर दो', 'ask'], ['एक और', 'ask'], ['इसे हटा दो', 'ask'], ['हटा दो', 'ask'],
+    ['something nice and spicy', 'act'], ['order something spicy', 'act'], ['something nice under 300', 'act'],
+    ['a dessert under 150', 'act'], ['something good in 20 minutes', 'act'], ['food please from Dosa Junction', 'act'],
+    ['make it two dosas', 'act'], ['one more dosa', 'act'], ['remove the paneer', 'act'], ['Chinese', 'act'],
+    ['I am tired', 'act'], ['comfort food', 'act'], ['a quick bite', 'act'], ['get me a light jain lunch', 'act'],
+    ['surprise me', 'act'], ['you choose', 'act'], ['anything', 'act'], ['kuch bhi chalega', 'act'], ['tum choose karo', 'act'],
+    ['kuch halka sa', 'act'], ['kuch accha teekha', 'act'], ['kuch bhi accha sa 200 ke andar', 'act'],
+    ['bhook lagi hai jaldi chahiye', 'act'], ['khana mangwana hai jain', 'act'], ['2 dosa kar do', 'act'], ['isko kam teekha kar do', 'act'],
+    ['कुछ हल्का', 'act'], ['कुछ अच्छा तीखा', 'act'], ['जल्दी खाना चाहिए', 'act'], ['दो डोसा कर दो', 'act'],
+    ['इसे कम तीखा कर दो', 'act'], ['तुम चुनो', 'act'], ['कुछ भी चलेगा', 'act'], ['कुछ अच्छा २०० तक', 'act'],
+  ] as const;
+  it.each(askOrAct)('decides before the model for %s: %s', async (text, decision) => {
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }, { text: 'Here are some dishes.' }]);
+    const events = await collect({ text, via: 'typed' }, fake.model);
+    expect(events.filter(event => event.type === 'question')).toHaveLength(decision === 'ask' ? 1 : 0);
+    expect(fake.inputs.length > 0).toBe(decision === 'act');
+    if (decision === 'ask') expect(calls).not.toContain('search_restaurants');
+  });
+  it.each([
+    ['something nice', ['Something spicy', 'Something light', 'Quick bite']],
+    ['kuch accha', ['Kuch teekha', 'Kuch halka', 'Jaldi milne wala']],
+    ['कुछ अच्छा', ['कुछ तीखा', 'कुछ हल्का', 'जल्दी मिलने वाला']],
+  ] as const)('asks one mood question with tappable choices for %s', async (text, choices) => {
+    const fake = scriptedModel([]); const events = await collect({ text, via: 'typed' }, fake.model);
+    const question = events.find(event => event.type === 'question');
+    expect(question?.type === 'question' && question.choices).toEqual(choices); expect(fake.inputs).toHaveLength(0);
+  });
+  it.each(['something nice', 'make it two', 'kuch accha', 'दो कर दो'])('acts after a previous question instead of asking again: %s', async text => {
+    state.clarifyStreak = 1; state.rules = { diets: ['veg'], allergens: ['peanut'], maxTotal: 500 };
+    const fake = scriptedModel([]); const events = await collect({ text, via: 'typed' }, fake.model);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(events.some(event => event.type === 'options')).toBe(true); expect(fake.inputs).toHaveLength(0);
+    expect(state.options.every(row => row.dish.veg_type === 'veg' && !row.dish.allergens.includes('peanut') && row.dish.price <= 500)).toBe(true);
+  });
+  it.each(['surprise me', 'you choose', 'tum choose karo', 'kuch bhi chalega', 'anything', 'कुछ भी चलेगा'])('also acts on a clear handover in Basic mode: %s', async text => {
+    mocks.reserve.mockResolvedValue({ keys: ['key'], windowStart: new Date(), over: true });
+    const fake = scriptedModel([]); const events = await collect({ text, via: 'typed' }, fake.model);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(events.some(event => event.type === 'options' || event.type === 'preview')).toBe(true);
+    expect(fake.inputs).toHaveLength(0);
+  });
+  it.each(['cart', 'options', 'question'])('keeps an existing %s as the referent for an edit', async context => {
+    if (context === 'cart') realCart = cart;
+    if (context === 'options') state.options = [{ dish, restaurant, eta_minutes: 25, reason: 'A choice.' }];
+    if (context === 'question') state.pendingQuestion = { kind: 'cancel-order', orderId: order.id, question: 'Cancel this order?', choices: ['Yes', 'No'] };
+    const fake = scriptedModel([{ text: 'Let me check that.' }]);
+    const events = await collect({ text: 'make it two', via: 'typed' }, fake.model);
+    expect(fake.inputs).toHaveLength(1); expect(events.some(event => event.type === 'question')).toBe(false);
+  });
+  it.each(['Shall I show some alternatives?', 'Ready to confirm?', 'Your cart is empty. Choose a dish first.', 'fail'])('shows empty-search alternatives despite a model ending of: %s', async ending => {
+    const connection = await mocks.open(); const actual = connection.call;
+    let broadSearches = 0;
+    connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants'
+      ? { restaurants: !args.query && !args.cuisine && broadSearches++ === 0 ? [{ restaurant, dishes: [{ ...dish, price: 120, eta_minutes: 25 }] }] : [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: 'No matching dishes are available in Hyderabad.', relax_filter: 'max_price' }
+      : actual(name, args);
+    const fake = scriptedModel([
+      { calls: [{ name: 'search_restaurants', input: { query: 'dessert', max_price: 150 } }] },
+      { text: 'No dessert under ₹150 is available right now.', calls: [{ name: 'search_restaurants', input: { query: 'sweet', max_price: 150 } }] },
+      ending === 'fail' ? { fail: new Error('Provider failed') } : { text: ending },
+    ]);
+    const events = await collect({ text: 'a dessert under 150', via: 'typed' }, fake.model);
+    expect(events.some(event => event.type === 'options')).toBe(true);
+    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).not.toMatch(/cart is empty|Choose a dish first/i);
+    expect(events.filter(event => event.type === 'text' && /No dessert|No matching/i.test(event.text))).toHaveLength(1);
+  });
+  it('can show and select an alternative even after a large menu evicts it from the cache', async () => {
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants'
+      ? { restaurants: args.query ? [] : [{ restaurant, dishes: [{ ...dish, eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: 'No dessert is sold in Bengaluru.', relax_filter: 'query' }
+      : name === 'get_menu' ? { restaurant, dishes: Array.from({ length: 75 }, (_, i) => ({ ...dish, id: `menu-${i}`, eta_minutes: 25 })), hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } } : actual(name, args);
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: { query: 'dessert' } }] }, { calls: [{ name: 'get_menu', input: { restaurant_id: restaurant.id } }] }, { text: 'Here are other dishes.' }]);
+    const shown = await collect({ text: 'a dessert', via: 'typed' }, fake.model);
+    expect(shown.some(event => event.type === 'options' && event.options[0].dish.id === dish.id)).toBe(true);
+    const picked = await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(picked.some(event => event.type === 'preview')).toBe(true);
+    expect(shown.some(event => event.type === 'error')).toBe(false);
+  });
+  describe('tool-shaped model text', () => {
+    const input = { message: 'Yeh teekhe veg options try karo:', options: [{ dish_id: 'D2114', reason: 'A spicy choice.' }] };
+    const json = JSON.stringify(input);
+    it.each([
+      json, '{ "message": "Yeh teekhe veg options try karo:", "options": [ { "dish_id": "D2114", "reason": "A spicy choice." } ] }',
+      `\`\`\`json\n${json}\n\`\`\``, JSON.stringify({ name: 'show_options', arguments: input }),
+      `show_options(${json})`, `<tool_call>${JSON.stringify({ name: 'show_options', arguments: input })}</tool_call>`,
+      `<|tool_call|>${JSON.stringify({ name: 'show_options', arguments: input })}<|end|>`,
+      `Try something spicy. ${json} Enjoy your meal.`,
+    ])('recovers validated display tools from awkwardly split text: %s', async text => {
+      const connection = await mocks.open(); const actual = connection.call;
+      connection.call = async (name: string, args: Record<string, unknown>) => name === 'get_menu'
+        ? { restaurant, dishes: [{ ...dish, id: 'D2114', eta_minutes: 27 }], hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } } : actual(name, args);
+      const fake = scriptedModel([{ calls: [{ name: 'get_menu', input: { restaurant_id: restaurant.id } }] }, { text }]);
+      const events = await collect({ text: 'something spicy', via: 'typed' }, fake.model);
+      const options = events.filter(event => event.type === 'options');
+      expect(options).toHaveLength(1); expect(options[0].options[0].dish.id).toBe('D2114');
+      expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).not.toMatch(/D2114|show_options|dish_id|[{}]|```|<\|/);
+      expect(calls).not.toContain('add_to_cart'); expect(calls).not.toContain('place_order');
+      expect(events.some(event => event.type === 'error')).toBe(false);
+    });
+    it.each([
+      '{ "message": "Try these", "options": [ { "dish_id": ',
+      JSON.stringify({ ...input, options: [{ dish_id: 'D9999', reason: 'A choice.' }] }),
+      JSON.stringify({ name: 'place_order', arguments: { confirmation_id: 'stolen' } }),
+      'add_to_cart({"dish_id":"D0001","quantity":1})',
+      '```js\npreview_order({}); cancel_order({});\n```',
+      '[{"name":"place_order","arguments":{}}]',
+    ])('drops unusable or mutating text and shows only this turn’s results: %s', async text => {
+      state.dishes = [{ dish: { ...dish, id: 'D9998' }, restaurant, eta_minutes: 25 }];
+      const fake = scriptedModel([{ calls: [{ name: 'get_menu', input: { restaurant_id: restaurant.id } }] }, { text }]);
+      const events = await collect({ text: 'show dinner', via: 'typed' }, fake.model);
+      const options = events.find(event => event.type === 'options');
+      expect(options?.type === 'options' && options.options.map(row => row.dish.id)).toEqual([dish.id]);
+      expect(calls).not.toContain('add_to_cart'); expect(calls).not.toContain('preview_order'); expect(calls).not.toContain('cancel_order'); expect(calls).not.toContain('place_order');
+      expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).not.toMatch(/[{}]|D\d+|place_order|add_to_cart|preview_order|cancel_order|dish_id/);
+      expect(events.some(event => event.type === 'error')).toBe(false);
+    });
+    it('falls back to a question without results, rather than executing a text write', async () => {
+      const events = await collect({ text: 'food', via: 'typed' }, scriptedModel([{ text: '{"name":"place_order","arguments":{}}' }]).model);
+      expect(events.filter(event => event.type === 'question')).toHaveLength(1);
+      expect(calls).not.toContain('place_order'); expect(calls).not.toContain('search_restaurants');
+      expect(events.filter(event => event.type === 'text')).toHaveLength(0);
+    });
+    it('ignores a second display call after the first has ended the turn', async () => {
+      const text = '{"question":"Mild or spicy?","choices":["Mild","Spicy"]} {"question":"Which cuisine?","choices":[]}';
+      const events = await collect({ text: 'food', via: 'typed' }, scriptedModel([{ text }]).model);
+      expect(events.filter(event => event.type === 'question')).toHaveLength(1);
+      expect(events.some(event => event.type === 'mode' && event.mode === 'ai')).toBe(true);
+    });
+    it('keeps recovered fallback cards within this turn’s retained safe dishes', async () => {
+      const connection = await mocks.open(); const actual = connection.call;
+      connection.call = async (name: string, args: Record<string, unknown>) => name === 'get_menu'
+        ? { restaurant, dishes: Array.from({ length: 75 }, (_, i) => ({ ...dish, id: `D${i + 1}`, rating: i === 12 ? 5 : 4, eta_minutes: 25 })), hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } } : actual(name, args);
+      const fake = scriptedModel([{ calls: [{ name: 'get_menu', input: { restaurant_id: restaurant.id } }] }, { text: '{"options":' }]);
+      const events = await collect({ text: 'show dinner', via: 'typed' }, fake.model);
+      const options = events.find(event => event.type === 'options');
+      expect(options?.type === 'options' && options.options).toHaveLength(3);
+      if (options?.type === 'options') expect(options.options.every(row => state.dishes.some(saved => saved.dish.id === row.dish.id))).toBe(true);
+      expect(events.some(event => event.type === 'error')).toBe(false);
+    });
+    it.each([0, 1])('recovers ask_user while respecting the one-question rule (%s)', async streak => {
+      state.clarifyStreak = streak;
+      const text = '```json\n{"name":"ask_user","arguments":{"question":"Mild or spicy?","choices":["Mild","Spicy"]}}\n```';
+      const events = await collect({ text: 'food', via: 'typed' }, scriptedModel([{ text }]).model);
+      expect(events.filter(event => event.type === 'question')).toHaveLength(streak ? 0 : 1);
+      if (!streak) expect(events).toContainEqual({ type: 'question', question: 'Mild or spicy?', choices: ['Mild', 'Spicy'] });
+      else expect(events.some(event => event.type === 'options')).toBe(true);
+      expect(events.some(event => event.type === 'error')).toBe(false);
+    });
+  });
+  it.each([
+    { text: 'show my bill', expected: 'Ready to confirm?' },
+    { text: 'mera bill dikhao', expected: 'Confirm karein?' },
+    { text: 'मेरा बिल दिखाओ', expected: 'पुष्टि करें?' },
+  ])('owns the single confirmation question in the reply language: $text', async ({ text, expected }) => {
+    realCart = cart;
+    const fake = scriptedModel([{ calls: [{ name: 'preview_order', input: {} }] }, { text: 'Your bill is ready. Confirm karein?' }]);
+    const events = await collect({ text, via: 'typed' }, fake.model);
+    const spoken = events.filter(event => event.type === 'text').map(event => event.text);
+    expect(spoken.at(-1)).toBe(expected);
+    expect(spoken.filter(line => /confirm|पुष्टि/i.test(line))).toEqual([expected]);
+  });
+  it.each(['show_options', 'ask_user'])('also owns confirmation questions written inside %s', async name => {
+    realCart = cart; state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
+    const input = name === 'ask_user' ? { question: 'Confirm karein?', choices: ['Confirm'] }
+      : { message: 'Good pick. Confirm karein?', options: [{ dish_id: dish.id, reason: 'Confirm karein?' }] };
+    const fake = scriptedModel([{ calls: [{ name: 'preview_order', input: {} }] }, { calls: [{ name, input }] }]);
+    const events = await collect({ text: 'show my bill', via: 'typed' }, fake.model);
+    const displayed = events.flatMap(event => event.type === 'text' ? [event.text] : event.type === 'question' ? [event.question, ...event.choices] : event.type === 'options' ? event.options.map(row => row.reason) : []);
+    expect(displayed.filter(line => /confirm|पुष्टि/i.test(line))).toEqual(['Ready to confirm?']);
+  });
   it.each([
     { text: 'Show me dinner', price: 400, cap: null },
     { text: 'teen sau, matlab 300 tak', price: 200, cap: 300 },
@@ -203,11 +382,46 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     await collect({ text: 'no', via: 'typed' }, unused.model);
     expect(realCart).toEqual(cart); expect(state.pendingQuestion).toBeNull(); expect(unused.inputs).toHaveLength(0);
   });
+  it('accepts the live Rasmalai replacement reply without another question or a model call', async () => {
+    const option = differentRestaurant(); const unused = scriptedModel([]);
+    option.dish.name = 'Rasmalai'; option.restaurant.name = 'Dosa Junction 7';
+    realCart = { ...cart, restaurant: { ...restaurant, name: 'Chaat Hub 1' } };
+    await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
+    const events = await collect({ text: 'Replace the existing cart. Order Rasmalai from Dosa Junction 7', via: 'typed' }, unused.model);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(events.some(event => event.type === 'preview')).toBe(true);
+    expect(realCart.restaurant?.name).toBe('Dosa Junction 7'); expect(realCart.items[0].dish.name).toBe('Rasmalai');
+    expect(calls.filter(name => name === 'add_to_cart')).toHaveLength(1);
+    expect(calls).not.toContain('place_order'); expect(unused.inputs).toHaveLength(0);
+  });
+  it('allows one rephrased question, then keeps the cart when the model tries the same decision again', async () => {
+    const option = differentRestaurant();
+    const first = await collect({ choose_dish_id: option.dish.id, via: 'typed' }, scriptedModel([]).model);
+    const repeat = () => scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: option.dish.id, quantity: 1 } }] }]);
+    const second = await collect({ text: 'maybe', via: 'typed' }, repeat().model);
+    const firstQuestion = first.find(event => event.type === 'question');
+    const secondQuestion = second.find(event => event.type === 'question');
+    expect(secondQuestion?.type).toBe('question');
+    expect(secondQuestion?.type === 'question' && secondQuestion.question).not.toBe(firstQuestion?.type === 'question' && firstQuestion.question);
+    const third = await collect({ text: 'still not sure', via: 'typed' }, repeat().model);
+    expect(third.some(event => event.type === 'question')).toBe(false);
+    expect(third.filter(event => event.type === 'text' && /Kept your cart/.test(event.text))).toHaveLength(1);
+    expect(realCart).toEqual(cart); expect(state.pendingQuestion).toBeNull(); expect(calls).not.toContain('add_to_cart');
+  });
+  it('treats a different named dish as a new request while replacement is waiting', async () => {
+    const option = differentRestaurant();
+    await collect({ choose_dish_id: option.dish.id, via: 'typed' }, scriptedModel([]).model);
+    const fake = scriptedModel([{ text: 'I’ll look for that.' }]);
+    await collect({ text: 'Replace it with a samosa from another restaurant', via: 'typed' }, fake.model);
+    expect(fake.inputs).toHaveLength(1); expect(realCart).toEqual(cart);
+    expect(state.pendingQuestion).toBeNull(); expect(calls).not.toContain('add_to_cart');
+  });
   it('accepts the saved replacement choice as text, while a stale checkout button cannot approve it', async () => {
     const option = differentRestaurant(); const unused = scriptedModel([]);
     await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
     const choice = state.pendingQuestion!.choices[0];
-    await collect({ action: 'confirm', via: 'typed' }, unused.model);
+    const stale = await collect({ action: 'confirm', via: 'typed' }, unused.model);
+    expect(stale.some(event => event.type === 'question')).toBe(false);
     expect(realCart).toEqual(cart); expect(state.pendingQuestion).not.toBeNull();
     await collect({ text: choice, via: 'typed' }, unused.model);
     expect(realCart.restaurant?.id).toBe('R2'); expect(state.pending).not.toBeNull();
@@ -215,9 +429,11 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
   it('asks again if another client changes the cart while a replacement decision is waiting', async () => {
     const option = differentRestaurant(); const unused = scriptedModel([]);
     await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
+    const originalQuestion = state.pendingQuestion!.question;
     realCart = { ...cart, items: [{ ...cart.items[0], quantity: 3, line_total: dish.price * 3 }], total: dish.price * 3 };
     const events = await collect({ text: 'yes', via: 'typed' }, unused.model);
     expect(events.some(event => event.type === 'question')).toBe(true);
+    expect(state.pendingQuestion?.question).not.toBe(originalQuestion);
     expect(calls.filter(name => name === 'add_to_cart')).toHaveLength(0); expect(realCart.items[0].quantity).toBe(3);
   });
   it('a model add cannot approve replacement, even with replace_cart true', async () => {
@@ -246,6 +462,16 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     expect(fake.inputs).toHaveLength(1);
     expect(events.some(event => event.type === 'text' && event.text.includes('already have this order'))).toBe(false);
   });
+  it('accepts a clear cancellation paraphrase only from the user, without a model call', async () => {
+    state.latestOrder = order;
+    const fake = scriptedModel([{ calls: [{ name: 'cancel_order', input: { order_id: order.id } }] }]);
+    await collect({ text: 'what should I do next', via: 'typed' }, fake.model);
+    const unused = scriptedModel([]);
+    const events = await collect({ text: 'Cancel the existing order.', via: 'typed' }, unused.model);
+    expect(calls.filter(name => name === 'cancel_order')).toHaveLength(1);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(state.latestOrder?.status).toBe('CANCELLED'); expect(unused.inputs).toHaveLength(0);
+  });
   it('holds text chunks for checking and replaces false claims in the requested language', async () => {
     vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('GENIE_DEBUG', undefined);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -264,6 +490,7 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
   });
   it('adds a spoken confirmation line when the model only changes the cart and previews', async () => {
     state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
+    state.options = [{ dish, restaurant, eta_minutes: 25, reason: 'A choice.' }];
     const fake = scriptedModel([
       { calls: [{ name: 'add_to_cart', input: { dish_id: dish.id, quantity: 2 } }] },
       { calls: [{ name: 'preview_order', input: {} }] },
@@ -350,16 +577,16 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     await collect({ text: 'something else', via: 'typed' }, next.model);
     expect(JSON.stringify(next.inputs[0].prompt.filter(message => message.role === 'system'))).toContain('# Nothing found');
   });
-  it('gives the model named alternatives and shows them when it ends without offering any', async () => {
+  it.each(['Try a different dish.', "Chicken biryani isn't available in Delhi."])('explains unavailable food once and shows alternatives after: %s', async text => {
     const connection = await mocks.open(); const actual = connection.call;
     connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants' && args.query !== 'biryani'
       ? { restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: 'No chicken biryani is sold in Delhi.', relax_filter: 'query' }
       : actual(name, args);
-    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: { query: 'chicken biryani' } }] }, { text: 'Try a different dish.' }]);
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: { query: 'chicken biryani' } }] }, { text }]);
     const events = await collect({ text: 'chicken biryani in Delhi', via: 'typed' }, fake.model);
     expect(JSON.stringify(fake.inputs[1].prompt)).toContain('alternatives');
     expect(events.some(event => event.type === 'options')).toBe(true);
-    expect(events.some(event => event.type === 'text' && event.text.includes('No chicken biryani'))).toBe(true);
+    expect(events.filter(event => event.type === 'text' && /chicken biryani/i.test(event.text))).toHaveLength(1);
   });
   it.each(['hi', 'hello', 'thanks', 'aur bhai', 'kaise ho'])('greets %s warmly with one light question and no food search', async text => {
     const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }]);

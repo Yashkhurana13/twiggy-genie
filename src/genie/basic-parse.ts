@@ -23,7 +23,7 @@ const commandAliases: Record<string, string[]> = {
   'track order': ['mera order kahan hai', 'order kahan hai', 'kahan hai', 'kab aayega', 'mera order kab aayega', 'order kab aayega', 'मेरा ऑर्डर कहाँ है', 'ऑर्डर कहाँ है', 'कहाँ है', 'कब आएगा', 'मेरा ऑर्डर कब आएगा', 'ऑर्डर कब आएगा'],
   'cancel order': ['order rok do', 'mera order rok do', 'yeh order rok do', 'ऑर्डर रोक दो', 'मेरा ऑर्डर रद्द करो', 'ऑर्डर रद्द करो', 'ऑर्डर रद्द करें'],
   'view cart': ['cart dikhao', 'mera cart dikhao', 'कार्ट दिखाओ', 'मेरा कार्ट दिखाओ'],
-  'you choose': ['tum choose karo', 'kuch bhi', 'तुम चुनो', 'कुछ भी', 'आप चुन लें'],
+  'you choose': ['surprise me', 'anything', 'tum choose karo', 'kuch bhi', 'kuch bhi chalega', 'तुम चुनो', 'कुछ भी', 'कुछ भी चलेगा', 'आप चुन लें'],
 };
 
 function readQuantity(text: string): number | undefined {

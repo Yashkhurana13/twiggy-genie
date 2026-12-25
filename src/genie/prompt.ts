@@ -7,7 +7,8 @@ export type SkillName = 'find-food' | 'change-cart' | 'after-order';
 export type ReplyLanguage = 'english' | 'hinglish' | 'hindi';
 
 // Function words signal language; food names alone do not (nor does the English "do").
-const romanHindi = new Set('kuch hai hain ho hun chahiye chahie chaiye karo kar karna wala wali wale mujhe mujhko nahi nahin bhai yaar aur ke ka ki ko andar teekha tikha bata batao haan han bas halka thoda thodi sa si yeh ye woh vo wo sahi koi doosra dusra doosri dusri accha achha acha jaldi sasta zara kya kaise kitna kitne kahan mera meri mere aap tum hume hum mein mat theek thik'.split(' '));
+const romanHindi = new Set(`kuch hai hain ho hun chahiye chahie chaiye karo kar karna wala wali wale mujhe mujhko nahi nahin bhai yaar aur ke ka ki ko andar teekha tikha bata batao haan han bas halka thoda thodi sa si yeh ye woh vo wo sahi koi doosra dusra doosri dusri accha achha acha jaldi sasta zara kya kaise kitna kitne kahan mera meri mere aap tum hume hum mein mat theek thik
+  gaya gayi gaye neeche karein karen dekhkar dekh dekho lein dikhao dikhaun kaunsa kaunsi kaunse chuno chunein mangwa mangwao mangwaun bhej bhejo bhejna badal dijiye hata`.split(/\s+/));
 
 /** Detect the latest request's language; acknowledgements and bare numbers keep the previous one. */
 export function detectLanguage(text: string, previous: ReplyLanguage = 'english'): ReplyLanguage {

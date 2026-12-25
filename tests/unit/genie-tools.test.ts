@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TurnTools, compactCart, compactOrder } from '@/genie/local-tools';
-import { freshConversation } from '@/genie/conversation';
+import { freshConversation, type RecentMessage } from '@/genie/conversation';
 import type { GenieEvent } from '@/genie/events';
 import { AppError } from '@/core/errors';
 import { cart, dish, restaurant, profile, order } from '../components/fixtures';
 
-function setup() {
+function setup(messages: RecentMessage[] = []) {
   const state = freshConversation();
+  state.messages = messages;
   const events: GenieEvent[] = [];
   const preview = { ...cart, confirmation_id: 'secret-id', expires_at: new Date(Date.now() + 600_000).toISOString(), address: 'MG Road', needs_acknowledgement: false, reasons: [] };
   const call = vi.fn(async (name: string): Promise<unknown> => name === 'preview_order' ? preview : cart);
@@ -16,6 +17,38 @@ function setup() {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it.each([
+    ['min_spice', 3, 'spicy food', 'nice cake'], ['max_spice', 1, 'something mild', 'mildly hungry'],
+    ['min_spice', 3, 'kuch teekha', 'teekhapanless'], ['max_spice', 1, 'kuch halka', 'halkafoo'],
+    ['min_spice', 3, 'chatpata chahiye', 'a chat'], ['min_spice', 3, 'tikha', 'tikhabad'],
+    ['min_spice', 3, 'मसालेदार खाना', 'मसालेदारपन'], ['min_spice', 3, 'तीखा', 'अतीखापन'], ['max_spice', 1, 'हल्का', 'हल्कापन'],
+    ['max_spice', 1, 'light lunch', 'delightful lunch'],
+    ['max_eta_minutes', 25, 'in a hurry', 'hurryless'], ['max_eta_minutes', 25, 'quick bite', 'quickish'],
+    ['max_eta_minutes', 25, 'within 30 minutes', '30 rupees'], ['max_eta_minutes', 25, 'jaldi chahiye', 'jaldibaaz'],
+    ['max_eta_minutes', 25, 'जल्दी चाहिए', 'जल्दीपन'], ['max_eta_minutes', 25, '२० मिनट में', 'मिनटोंबाद'],
+    ['min_rating', 4, 'best dishes', 'besties'], ['min_rating', 4, 'top rated', 'topology'],
+    ['min_rating', 4, 'kuch accha', 'acchapan'], ['min_rating', 4, 'कुछ अच्छा', 'अच्छापन'],
+  ])('only forwards user-supported %s for %s (%s versus %s)', async (field, value, supported, unsupported) => {
+    for (const [text, allowed] of [[supported, true], [unsupported, false]] as const) {
+      const s = setup([{ role: 'user', text: String(text) }]);
+      s.call.mockResolvedValue({ restaurants: [{ restaurant, dishes: [{ ...dish, eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+      await s.tools.call('search_restaurants', { [String(field)]: value });
+      expect(s.call).toHaveBeenNthCalledWith(1, 'search_restaurants', allowed ? { [String(field)]: value } : {});
+    }
+  });
+  it('uses older user words, never model or tool words, as filter evidence', async () => {
+    const s = setup([{ role: 'user', text: 'light food please' }, { role: 'assistant', text: 'Quick, best rated.' }, { role: 'tool', name: 'search_restaurants', text: 'spicy, 20 minutes' }, { role: 'user', text: 'show me something' }]);
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { min_spice: 1, max_spice: 2, max_eta_minutes: 20, min_rating: 4 });
+    expect(s.call).toHaveBeenNthCalledWith(1, 'search_restaurants', { min_spice: 1, max_spice: 2 });
+  });
+  it('retains this turn’s user evidence when tool messages trim the saved history', async () => {
+    const s = setup([{ role: 'user', text: 'spicy, quick and best rated' }]);
+    s.state.messages = Array.from({ length: 12 }, () => ({ role: 'tool', name: 'view_cart', text: 'Checked the cart.' }));
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { min_spice: 3, max_eta_minutes: 25, min_rating: 4 });
+    expect(s.call).toHaveBeenNthCalledWith(1, 'search_restaurants', { min_spice: 3, max_eta_minutes: 25, min_rating: 4 });
+  });
   it('drops invented price caps and keeps a model diet out of later cart calls and checks', async () => {
     const s = setup(); s.state.messages = [{ role: 'user', text: 'Something tasty.' }];
     const expensive = { ...dish, price: 400 };

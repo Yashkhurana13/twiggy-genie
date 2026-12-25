@@ -1,14 +1,14 @@
 import { readAnswer } from './confirm';
-import { emptySearchReply } from './search-reply';
+import { emptySearchReply, alreadySaidUnavailable } from './search-reply';
 import { basicParse } from './basic-parse';
 import type { SavedDish } from './conversation';
 import type { TurnTools } from './local-tools';
 import { smallTalk } from './small-talk';
 
 const words = {
-  english: { best: 'Best rated', cheap: 'Cheapest', fast: 'Fastest', other: 'Another safe match', none: 'No safe match with these filters. Try a different dish, budget or delivery time.', choose: 'Choose one of these options.', changed: 'Cart updated.', missing: 'Choose a dish first, then tell me the quantity.', tracked: 'Here is your order status.', cancelled: 'Your order is cancelled.' },
-  hinglish: { best: 'Sabse achhi rating', cheap: 'Sabse sasta', fast: 'Sabse jaldi', other: 'Ek aur safe option', none: 'In filters mein safe match nahi mila. Dish, budget ya delivery time badal kar dekhein.', choose: 'Inmein se ek chunein.', changed: 'Cart update ho gaya.', missing: 'Pehle dish chunein, phir quantity batayein.', tracked: 'Yeh aapke order ka status hai.', cancelled: 'Aapka order cancel ho gaya.' },
-  hindi: { best: 'सबसे अच्छी रेटिंग', cheap: 'सबसे सस्ता', fast: 'सबसे जल्दी', other: 'एक और सुरक्षित विकल्प', none: 'इन शर्तों पर सुरक्षित विकल्प नहीं मिला। डिश, बजट या समय बदलकर देखें।', choose: 'इनमें से एक चुनें।', changed: 'कार्ट बदल दिया।', missing: 'पहले डिश चुनें, फिर मात्रा बताएँ।', tracked: 'यह आपके ऑर्डर की स्थिति है।', cancelled: 'आपका ऑर्डर रद्द हो गया।' },
+  english: { best: 'Best rated', cheap: 'Cheapest', fast: 'Fastest', none: 'I couldn’t find a dish that fits. Try a different dish, budget or delivery time.', choose: 'Choose one of these options.', changed: 'Cart updated.', missing: 'Choose a dish first, then tell me the quantity.', tracked: 'Here is your order status.', cancelled: 'Your order is cancelled.' },
+  hinglish: { best: 'Sabse achhi rating', cheap: 'Sabse sasta', fast: 'Sabse jaldi', none: 'Aapke hisaab ki dish nahi mili. Koi aur dish, budget ya delivery time batayein.', choose: 'Inmein se ek chunein.', changed: 'Cart update ho gaya.', missing: 'Pehle dish chunein, phir quantity batayein.', tracked: 'Yeh aapke order ka status hai.', cancelled: 'Aapka order cancel ho gaya.' },
+  hindi: { best: 'सबसे अच्छी रेटिंग', cheap: 'सबसे सस्ता', fast: 'सबसे जल्दी', none: 'आपके हिसाब की डिश नहीं मिली। कोई और डिश, बजट या समय बताइए।', choose: 'इनमें से एक चुनें।', changed: 'कार्ट बदल दिया।', missing: 'पहले डिश चुनें, फिर मात्रा बताएँ।', tracked: 'यह आपके ऑर्डर की स्थिति है।', cancelled: 'आपका ऑर्डर रद्द हो गया।' },
 };
 
 async function search(tools: TurnTools, filters: Record<string, unknown>): Promise<SavedDish[]> {
@@ -23,7 +23,7 @@ async function choose(tools: TurnTools, row: SavedDish, quantity: number): Promi
 export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Promise<void> {
   const text = words[tools.state.language];
   if (!rows.length) {
-    tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);
+    if (!alreadySaidUnavailable(tools.state.searchFeedback, tools.replies)) tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);
     rows = tools.lastAlternatives;
     if (!rows.length) return;
   }
@@ -34,12 +34,18 @@ export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Pr
     { dish_id: rated[0].dish.id, reason: text.best },
     { dish_id: cheap[0].dish.id, reason: text.cheap },
     { dish_id: fast[0].dish.id, reason: text.fast },
-    ...rated.map(row => ({ dish_id: row.dish.id, reason: text.other })),
   ];
   const options: typeof candidates = [];
   for (const candidate of candidates) {
     if (!options.some(row => row.dish_id === candidate.dish_id)) options.push(candidate);
     if (options.length === 3) break;
+  }
+  for (const row of rated) {
+    if (options.length === 3) break;
+    if (options.some(option => option.dish_id === row.dish.id)) continue;
+    const price = { english: `₹${row.dish.price} per plate`, hinglish: `₹${row.dish.price} ki plate`, hindi: `₹${row.dish.price} की प्लेट` };
+    const eta = { english: `About ${row.eta_minutes} minutes`, hinglish: `Kareeb ${row.eta_minutes} minute mein`, hindi: `करीब ${row.eta_minutes} मिनट में` };
+    options.push({ dish_id: row.dish.id, reason: (options.length === 1 ? price : eta)[tools.state.language] });
   }
   await tools.showOptions({ message: text.choose, options });
 }
