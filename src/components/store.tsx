@@ -12,6 +12,7 @@ export type Store = {
   ready: boolean;
   cart: CartOut | null;
   setCart(cart: CartOut | null): void;
+  readCart(): Promise<CartOut>;
   refreshCart(options?: { clearOnError?: boolean }): Promise<void>;
   refreshUser(): Promise<void>;
   setQuantity(dishId: string, quantity: number, options?: { replaceCart?: boolean }): Promise<CartOut>;
@@ -140,32 +141,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       cartChannel.current = null; cartUpdates?.close();
     };
   }, [clearIdentity, refreshUser, refreshCart]);
+  const readCartNow = useCallback(async (session: number): Promise<CartOut> => {
+    if (session !== identity.current || !userRef.current) throw new ApiError('Sign in to change your cart.', 401, 'UNAUTHENTICATED');
+    const revision = cartRevision.current;
+    const read = ++cartReadRevision.current;
+    const value = await api<CartOut>('/api/cart');
+    if (session !== identity.current) throw new ApiError('Sign in to change your cart.', 401, 'UNAUTHENTICATED');
+    if (revision === cartRevision.current && read === cartReadRevision.current && JSON.stringify(value) !== JSON.stringify(cartRef.current)) setCart(value, false);
+    return value;
+  }, [setCart]);
+  const readCart = useCallback((): Promise<CartOut> => {
+    const session = identity.current;
+    const read = queue.current.catch(() => {}).then(() => readCartNow(session));
+    queue.current = read;
+    return read;
+  }, [readCartNow]);
   const setQuantity = useCallback((dishId: string, quantity: number, options?: { replaceCart?: boolean }): Promise<CartOut> => {
     window.dispatchEvent(new Event('twiggy:cart-changed'));
     cartChannel.current?.postMessage(null);
     const session = identity.current;
     const change = queue.current.catch(() => {}).then(async () => {
       if (session !== identity.current || !userRef.current) throw new ApiError('Sign in to change your cart.', 401, 'UNAUTHENTICATED');
-      if (!cartRef.current) {
-        const before = cartRevision.current;
-        const current = await api<CartOut>('/api/cart');
-        if (session !== identity.current) throw new ApiError('Sign in to change your cart.', 401, 'UNAUTHENTICATED');
-        if (before === cartRevision.current) setCart(current);
+      const shouldAdd = (current: CartOut | null) => quantity !== 0 && !current?.items.some(item => item.dish.id === dishId);
+      const current = !cartRef.current || shouldAdd(cartRef.current) ? await readCartNow(session) : cartRef.current;
+      const add = shouldAdd(current);
+      const write = async (add: boolean) => {
+        const revision = ++cartRevision.current;
+        const value = await api<CartOut>(add ? '/api/cart/items' : `/api/cart/items/${encodeURIComponent(dishId)}`, {
+          method: add ? 'POST' : 'PATCH',
+          body: JSON.stringify(add ? { dish_id: dishId, quantity, ...(options?.replaceCart !== undefined ? { replace_cart: options.replaceCart } : {}) } : { quantity }),
+        });
+        if (session === identity.current && revision === cartRevision.current) setCart(value);
+        return value;
+      };
+      try { return await write(add); }
+      catch (error) {
+        if (add || !(error instanceof ApiError) || error.code !== 'NOT_FOUND') throw error;
+        return write(shouldAdd(await readCartNow(session)));
       }
-      const revision = ++cartRevision.current;
-      const add = quantity !== 0 && !cartRef.current?.items.some(item => item.dish.id === dishId);
-      const value = await api<CartOut>(add ? '/api/cart/items' : `/api/cart/items/${encodeURIComponent(dishId)}`, {
-        method: add ? 'POST' : 'PATCH',
-        body: JSON.stringify(add ? { dish_id: dishId, quantity, ...(options?.replaceCart !== undefined ? { replace_cart: options.replaceCart } : {}) } : { quantity }),
-      });
-      if (session === identity.current && revision === cartRevision.current) {
-        setCart(value);
-      }
-      return value;
     });
     queue.current = change;
     return change;
-  }, [setCart]);
+  }, [readCartNow, setCart]);
   const openGenie = useCallback((text?: string) => {
     if (text !== undefined) setPrompt({ text, id: ++promptId.current });
     setGenieOpen(true);
@@ -176,7 +193,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return `/signin?next=${encodeURIComponent(path)}`;
   }, [pathname]);
   const cartVersion = useCallback(() => cartRevision.current, []);
-  return <StoreContext.Provider value={{ user, ready, cart, setCart, refreshCart, refreshUser, setQuantity, genieOpen, openGenie, closeGenie, signInPath }}>
+  return <StoreContext.Provider value={{ user, ready, cart, setCart, readCart, refreshCart, refreshUser, setQuantity, genieOpen, openGenie, closeGenie, signInPath }}>
     <SessionContext.Provider value={{ epoch, prompt, mock, setMock, cartVersion }}>{children}</SessionContext.Provider>
   </StoreContext.Provider>;
 }

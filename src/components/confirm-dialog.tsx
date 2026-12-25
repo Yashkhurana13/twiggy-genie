@@ -25,6 +25,7 @@ export function ConfirmDialog({ request }: { request: Request }) {
     setTimeout(() => { if (request.opener?.isConnected) request.opener.focus(); }, 0);
   }
   return <dialog ref={dialog} className={styles.dialog} aria-labelledby={title} aria-describedby={description}
+    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); answer(false); } }}
     onCancel={event => { event.preventDefault(); answer(false); }}>
     <h2 id={title}>{request.heading}</h2><p id={description}>{request.message}</p>
     <div className={styles.actions}>

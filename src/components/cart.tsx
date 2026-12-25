@@ -94,12 +94,12 @@ export default function Cart() {
     if (locked.current || unknown) return;
     locked.current = true; setBusy(true); setError('');
     const request = ++previewRequest.current;
-    const version = request;
     try {
       const preview = await api<PreviewOut>('/api/orders/preview', { method: 'POST', body: '{}' });
       if (request !== previewRequest.current) { setError(reviewAgain); return; }
       if (Date.parse(preview.expires_at) <= Date.now()) { setError(expired); return; }
-      setBill({ preview, version, second: false });
+      setCart({ restaurant: preview.restaurant, items: preview.items, total: preview.total, eta_minutes: preview.eta_minutes, rules: preview.rules, warnings: preview.warnings });
+      setBill({ preview, version: previewRequest.current, second: false });
     } catch (e) {
       if (requiresSignIn(e)) router.replace(signInPath('/cart'));
       else setError(e instanceof Error ? customerWarning(e.message) : 'Couldn’t review your order. Try again.');
