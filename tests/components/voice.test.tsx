@@ -22,6 +22,7 @@ const resume = vi.fn(async () => {});
 let emit: (event: GenieEvent) => void, record: (value: Recording) => void;
 let transcribeStatus: number;
 let transcript: string;
+let confident: boolean;
 let transcription: Promise<Response> | undefined;
 let transcriptionSignal: AbortSignal | null | undefined;
 let chatSignal: AbortSignal | null | undefined;
@@ -33,7 +34,7 @@ async function heard() { await act(async () => record({ kind: 'audio', audio: ne
 async function reply(...events: GenieEvent[]) { await act(async () => events.forEach(emit)); }
 beforeEach(() => {
   installDialogSupport(); localStorage.clear(); vi.clearAllMocks(); transcribeStatus = 200; chatSignal = undefined; emit = undefined!;
-  transcript = 'dosa please'; transcription = undefined; transcriptionSignal = undefined;
+  transcript = 'dosa please'; confident = true; transcription = undefined; transcriptionSignal = undefined;
   recorder.record.mockImplementation(() => new Promise<Recording>(resolve => { record = resolve; }));
   vi.stubGlobal('AudioContext', class { state = 'suspended'; resume = () => { this.state = 'running'; return resume(); }; });
   vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true; } });
@@ -43,7 +44,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/me') return Response.json(profile);
     if (url === '/api/cart') return Response.json(cart);
-    if (url.startsWith('/api/voice/transcribe')) { transcriptionSignal = init?.signal; return transcription ?? Response.json(transcribeStatus === 200 ? { text: transcript, confident: true } : { error: { code: 'VOICE_UNAVAILABLE' } }, { status: transcribeStatus }); }
+    if (url.startsWith('/api/voice/transcribe')) { transcriptionSignal = init?.signal; return transcription ?? Response.json(transcribeStatus === 200 ? { text: transcript, confident } : { error: { code: 'VOICE_UNAVAILABLE' } }, { status: transcribeStatus }); }
     if (url === '/api/voice/speak') return Response.json({ text: 'Here are your picks.', language: 'en-IN' });
     if (url === '/api/chat' && init?.method === 'POST') { chatSignal = init.signal; return new Response(new ReadableStream({ start(c) { emit = event => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)); } })); }
     if (url === '/api/chat' && init?.method === 'DELETE') return new Response(null, { status: 204 });
@@ -80,6 +81,61 @@ it('End and hidden tabs cancel recording; a late result cannot send or reopen th
   vi.mocked(Object.getOwnPropertyDescriptor(document, 'visibilityState')!.get!).mockReturnValue('hidden'); fireEvent(document, new Event('visibilitychange'));
   await act(async () => late({ kind: 'audio', audio: new Blob(['late']) }));
   expect(screen.getByLabelText('Message Genie')).toBeTruthy(); expect(recorder.stop).toHaveBeenCalled(); expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).startsWith('/api/voice'))).toBe(false);
+});
+it.each(['first', 'second'] as const)('stops an unsure yes for a waiting %s-stage bill without sending it', async stage => {
+  await mount();
+  fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'check my order' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await waitFor(() => expect(emit).toBeTypeOf('function'));
+  await reply({ type: 'preview', stage, bill: `${stage}-bill`, preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: stage === 'second', reasons: [] } }, { type: 'done' });
+  transcript = 'yes'; confident = false; await start(); await heard();
+  expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
+  expect(screen.getByLabelText('Message Genie')).toBeTruthy();
+  const sent = vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0][1]!.body as string)).toEqual({ text: 'check my order', via: 'typed' });
+});
+it.each([false, true])('uses a bill received during voice when the next yes has confidence %s', async sure => {
+  await mount(); await start(); await heard();
+  await reply({ type: 'preview', stage: 'first', bill: 'new-voice-bill', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }, { type: 'done' });
+  await waitFor(() => expect(synthesis.speak).toHaveBeenCalledOnce());
+  await act(async () => synthesis.speak.mock.calls[0][0].onend());
+  expect(screen.getByText('Listening…')).toBeTruthy();
+  transcript = 'yes'; confident = sure; await heard();
+  const sent = vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  if (sure) {
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[1][1]!.body as string)).toEqual({ text: 'yes', via: 'voice', bill: 'new-voice-bill' });
+    expect(screen.getByText('Thinking…')).toBeTruthy();
+  } else {
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0][1]!.body as string)).toEqual({ text: 'dosa please', via: 'voice' });
+    expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
+    expect(screen.getByLabelText('Message Genie')).toBeTruthy();
+  }
+});
+it('sends an unsure yes as a normal voice message with no bill waiting', async () => {
+  transcript = 'yes'; confident = false; await mount(); await start(); await heard();
+  const sent = vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0][1]!.body as string)).toEqual({ text: 'yes', via: 'voice' });
+  expect(screen.getByText('Thinking…')).toBeTruthy();
+});
+it('sends an unsure doosra wala normally with a bill waiting and no longer treats the old bill as waiting', async () => {
+  await mount();
+  fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'check my order' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await waitFor(() => expect(emit).toBeTypeOf('function'));
+  await reply({ type: 'preview', stage: 'first', bill: 'choice-bill', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }, { type: 'done' });
+  transcript = 'doosra wala'; confident = false; await start(); await heard();
+  const sent = vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(sent).toHaveLength(2);
+  expect(JSON.parse(sent[1][1]!.body as string)).toEqual({ text: 'doosra wala', via: 'voice', bill: 'choice-bill' });
+  await reply({ type: 'text', text: 'Which dish would you like instead?' }, { type: 'done' });
+  await waitFor(() => expect(synthesis.speak).toHaveBeenCalledOnce());
+  await act(async () => synthesis.speak.mock.calls[0][0].onend());
+  transcript = 'yes'; await heard();
+  const after = vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(after).toHaveLength(3);
+  expect(JSON.parse(after[2][1]!.body as string)).toEqual({ text: 'yes', via: 'voice' });
 });
 it('first Escape ends voice and second Escape closes Genie', async () => {
   await mount(); await start(); fireEvent.keyDown(screen.getByRole('button', { name: 'End' }), { key: 'Escape' }); expect(screen.getByLabelText('Message Genie')).toBeTruthy();

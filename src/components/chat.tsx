@@ -73,7 +73,10 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const loaded = useRef(false);
   const restoreController = useRef<AbortController | null>(null);
   const showSignIn = useCallback(() => setSignInNeeded(true), []);
+  const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
+  const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
   const voice = useVoice({ enabled: genieOpen && ready && (!!user || mock), identity: user?.userId,
+    billWaiting: !!confirmation,
     send: runTurn, onSignIn: showSignIn, onDraft: value => { setText(value); setDictatedDraft(true); via.current = 'voice'; },
   });
   useLayoutEffect(() => {
@@ -315,8 +318,6 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       }
     }
   }
-  const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
-  const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
   const latestOptions = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'options' ? message : latest, undefined);
   const offeredDishIds = latestOptions?.event?.type === 'options'
     ? latestOptions.event.options.map(option => option.dish.id).filter(id => !unavailableDishes.includes(id)) : [];
