@@ -46,11 +46,14 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const running = useRef(false);
   const controller = useRef<AbortController | null>(null);
   const recognition = useRef<Recognition | null>(null);
+  const voiceOpen = useRef(false);
   const app = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const loaded = useRef(false);
   const restoreController = useRef<AbortController | null>(null);
+  const stopListening = useCallback(() => { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }, []);
+  const stopVoice = useCallback(() => { stopListening(); stopSpeech(); setSpeaking(false); }, [stopListening]);
   const showSignIn = useCallback(() => setSignInNeeded(true), []);
   const updateOrder = useCallback((value: OrderOut) => {
     setOrder(value);
@@ -91,7 +94,20 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         });
     }
   }, [mock, genieOpen, ready, user, setCart, cartVersion]);
-  useEffect(() => () => { loaded.current = false; restoreController.current?.abort(); controller.current?.abort(); recognition.current?.abort(); stopSpeech(); }, []);
+  useLayoutEffect(() => {
+    // Stream and browser callbacks must see the current visibility, not the turn's snapshot.
+    voiceOpen.current = genieOpen;
+    if (!genieOpen) return;
+    return () => { voiceOpen.current = false; stopVoice(); };
+  }, [genieOpen, stopVoice]);
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === 'hidden') stopVoice(); };
+    document.addEventListener('visibilitychange', hidden);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      loaded.current = false; restoreController.current?.abort(); controller.current?.abort();
+    };
+  }, [stopVoice]);
   useEffect(() => { via.current = 'typed'; }, [prompt]);
   useEffect(() => {
     if (!genieOpen) return;
@@ -136,7 +152,6 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     };
   }, []);
 
-  function stopListening() { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }
   async function send(input: Turn) {
     if (running.current) return;
     if (confirmation?.stage === 'second' && !input.action && readAnswer(input.text ?? '') === 'yes') {
@@ -188,8 +203,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         else if (event.type === 'options') setUnavailableDishes([]);
         else if (event.type === 'error') showError(event.message);
         const spokenText = event.type === 'text' ? event.text : event.type === 'question' ? event.question : null;
-        if (spokenText && readAloud) {
-          speak(spokenText, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
+        if (spokenText && readAloud && voiceOpen.current && document.visibilityState !== 'hidden') {
+          speak(spokenText, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(voiceOpen.current && document.visibilityState !== 'hidden' && Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
         }
         if (['cart', 'order', 'mode', 'error', 'done'].includes(event.type)) continue;
         arrival();
@@ -213,13 +228,14 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     }
   }
   function startListening() {
+    if (!voiceOpen.current || document.visibilityState === 'hidden') return;
     if (running.current || speaking || window.speechSynthesis?.speaking || window.speechSynthesis?.pending) return;
     if (listening) { stopListening(); return; }
     const mic = createRecognition(language);
     if (!mic) return;
     recognition.current = mic;
     mic.onresult = event => {
-      if (recognition.current !== mic) return;
+      if (recognition.current !== mic || !voiceOpen.current || document.visibilityState === 'hidden') return;
       const transcript = Array.from(event.results).map(result => result[0]?.transcript ?? '').join(' ').trim();
       setHeard(transcript); setText(transcript); via.current = 'voice';
       stopListening();
