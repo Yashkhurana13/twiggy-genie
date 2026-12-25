@@ -14,22 +14,40 @@ import { resetDb } from '../helpers/db';
 import { scriptedModel, type ScriptStep } from '../helpers/genie-model';
 import { CartOut, PreviewOut } from '@/core/schemas';
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import type { Turn } from '@/lib/chat-client';
 
 let url: string;
 let token: string;
 let profile: Profile;
+let seenBill: string | undefined;
 beforeAll(async () => { ({ url } = await contractApp()); });
 beforeEach(async () => {
+  seenBill = undefined;
   await resetDb(); token = await evalToken(url);
   profile = (await authenticate(token))!.profile;
 });
 afterAll(async () => { await pool.end(); });
 afterEach(() => { vi.unstubAllEnvs(); });
 async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> { const result: T[] = []; for await (const value of stream) result.push(value); return result; }
+function rememberBill(events: GenieEvent[]) {
+  const shown = events.filter(event => event.type === 'preview').at(-1);
+  if (shown) seenBill = shown.bill;
+  else if (events.some(event => event.type === 'order')) seenBill = undefined;
+}
 async function turn(text: string, steps: ScriptStep[] = []) {
   const fake = scriptedModel(steps);
-  const events = await collect(runTurn(profile, { text, via: 'typed' }, { origin: url, ip: profile.userId, model: fake.model }));
+  const events = await collect(runTurn(profile, { text, via: 'typed', bill: seenBill }, { origin: url, ip: profile.userId, model: fake.model }));
+  rememberBill(events);
   return { events, fake };
+}
+async function httpTurn(input: Turn) {
+  const response = await api(url, token, '/api/chat', 'POST', input);
+  expect(response.status).toBe(200);
+  const body = await response.text();
+  const events: GenieEvent[] = body.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  expect(events.at(-1)).toEqual({ type: 'done' });
+  return events;
 }
 async function waiting(quantity = 1) {
   const client = await mcpClient(url, token);
@@ -37,9 +55,11 @@ async function waiting(quantity = 1) {
     await tool(client, 'add_to_cart', { dish_id: 'D0002', quantity }, CartOut);
     const preview = await tool(client, 'preview_order', {}, PreviewOut);
     const { owner, state } = await takeConversation(profile.userId);
-    state.pending = { preview, stage: 'first' };
+    const bill = randomUUID();
+    state.pending = { preview, stage: 'first', bill };
     await saveConversation(profile.userId, owner, state); await releaseConversation(profile.userId, owner);
-    return preview;
+    seenBill = bill;
+    return { ...preview, bill };
   } finally { await client.close(); }
 }
 function event<T extends GenieEvent['type']>(events: GenieEvent[], type: T) {
@@ -155,9 +175,10 @@ describe('Genie through the real HTTP MCP app', () => {
   it('above ₹2,000 needs two yeses and a spoken second yes needs a button tap', async () => {
     const p = await waiting(20); expect(p.total).toBeGreaterThan(2000);
     const first = await turn('yes'); expect(event(first.events, 'preview')?.stage).toBe('second'); expect(await orderCount()).toBe(0);
-    const voice = await collect(runTurn(profile, { text: 'haan', via: 'voice' }, { origin: url }));
+    const voice = await collect(runTurn(profile, { text: 'haan', via: 'voice', bill: seenBill }, { origin: url }));
+    rememberBill(voice);
     expect(event(voice, 'text')?.text).toMatch(/tap/i); expect(await orderCount()).toBe(0);
-    const tapped = await collect(runTurn(profile, { action: 'confirm', via: 'voice' }, { origin: url }));
+    const tapped = await collect(runTurn(profile, { action: 'confirm', via: 'voice', bill: seenBill }, { origin: url }));
     expect(event(tapped, 'order')).toBeDefined(); expect(await orderCount()).toBe(1);
   });
   it('never offers place_order and ignores a model attempt to call it', async () => {
@@ -255,24 +276,90 @@ describe('Genie through the real HTTP MCP app', () => {
     expect(event(result.events, 'mode')?.mode).toBe('basic');
     const choice = event(result.events, 'options')?.options[0]; expect(choice).toBeDefined();
     const selected = await collect(runTurn(profile, { choose_dish_id: choice!.dish.id, via: 'typed' }, { origin: url }));
-    expect(event(selected, 'preview')).toBeDefined(); await turn('yes'); expect(await orderCount()).toBe(1);
+    expect(event(selected, 'preview')).toBeDefined(); rememberBill(selected); await turn('yes'); expect(await orderCount()).toBe(1);
   });
-  it('never sends the confirmation id to the model or tool_end detail', async () => {
+  it('never sends the confirmation id or bill code to the model or tool_end detail', async () => {
     const p = await waiting(); const result = await turn('show my cart', [{ calls: [{ name: 'preview_order', input: {} }] }, { text: 'Ready to confirm?' }]);
     const current = event(result.events, 'preview')!.preview.confirmation_id;
     const inputs = JSON.stringify(result.fake.inputs); expect(inputs).not.toContain(p.confirmation_id); expect(inputs).not.toContain(current);
     expect(JSON.stringify(result.events.filter(e => e.type === 'tool_end'))).not.toContain(current);
     const row = (await db.select().from(conversations).where(eq(conversations.user_id, profile.userId)))[0];
     expect(JSON.stringify({ ...row, pending_confirmation: null })).not.toContain(current);
+    const bill = event(result.events, 'preview')!.bill;
+    for (const code of [p.bill, bill]) {
+      expect(inputs).not.toContain(code);
+      expect(JSON.stringify(result.events.filter(e => e.type === 'tool_end'))).not.toContain(code);
+      expect(JSON.stringify({ ...row, pending_confirmation: null })).not.toContain(code);
+    }
   });
   it('two simultaneous confirmations create exactly one order', async () => {
-    await waiting(); const turns = await Promise.all([turn('yes'), turn('yes')]);
-    expect(await orderCount()).toBe(1); expect(turns.flatMap(t => t.events).some(e => e.type === 'order')).toBe(true);
+    const p = await waiting();
+    const input: Turn = { action: 'confirm', bill: p.bill, via: 'typed' };
+    const turns = await Promise.all([httpTurn(input), httpTurn(input)]);
+    expect(await orderCount()).toBe(1); expect(turns.flat().some(e => e.type === 'order')).toBe(true);
+    const replay = await httpTurn(input);
+    expect(event(replay, 'order')).toBeDefined(); expect(event(replay, 'text')?.text).toMatch(/already have/i);
+    expect(await orderCount()).toBe(1);
+  });
+  it('an old tab can neither accept nor reject a newer bill', async () => {
+    const tabA = await waiting();
+    const edited = await turn('make it two', [{ calls: [{ name: 'update_cart_item', input: { dish_id: 'D0002', quantity: 2 } }] }, { text: 'Ready to confirm?' }]);
+    const tabB = event(edited.events, 'preview')!;
+    expect(tabB.bill).not.toBe(tabA.bill);
+    const staleYes = await httpTurn({ action: 'confirm', bill: tabA.bill, via: 'typed' });
+    const refreshed = event(staleYes, 'preview')!;
+    expect(refreshed.preview.items[0].quantity).toBe(2); expect(refreshed.stage).toBe('first');
+    expect(refreshed.bill).not.toBe(tabB.bill); expect(event(staleYes, 'error')).toBeUndefined();
+    expect(await orderCount()).toBe(0);
+    const staleNo = await httpTurn({ action: 'reject', bill: tabB.bill, via: 'typed' });
+    const kept = event(staleNo, 'preview')!;
+    expect(kept.bill).not.toBe(refreshed.bill); expect(kept.preview.items[0].quantity).toBe(2);
+    expect((await readConversation(profile.userId)).pending!.bill).toBe(kept.bill);
+    expect(await orderCount()).toBe(0);
+    expect(event(await httpTurn({ action: 'confirm', bill: kept.bill, via: 'typed' }), 'order')).toBeDefined();
+    expect(await orderCount()).toBe(1);
+  });
+  it.each([undefined, 'old-tab'])('typed yes needs the current code (submitted=%s)', async bill => {
+    const p = await waiting();
+    const refused = await httpTurn({ text: 'yes', bill, via: 'typed' });
+    const shown = event(refused, 'preview')!;
+    expect(shown.bill).not.toBe(p.bill); expect(shown.stage).toBe('first');
+    expect(event(refused, 'error')).toBeUndefined(); expect(await orderCount()).toBe(0);
+    expect(event(await httpTurn({ text: 'yes', bill: shown.bill, via: 'typed' }), 'order')).toBeDefined();
+    expect(await orderCount()).toBe(1);
+  });
+  it('stage replays cannot supply the second confirmation, including after a voice refusal', async () => {
+    const p = await waiting(20);
+    const first = event(await httpTurn({ action: 'confirm', bill: p.bill, via: 'typed' }), 'preview')!;
+    expect(first.stage).toBe('second'); expect(first.bill).not.toBe(p.bill);
+    const replay = event(await httpTurn({ action: 'confirm', bill: p.bill, via: 'typed' }), 'preview')!;
+    expect(replay.stage).toBe('second'); expect(replay.bill).not.toBe(first.bill); expect(await orderCount()).toBe(0);
+    const voice = await httpTurn({ text: 'yes', bill: replay.bill, via: 'voice' });
+    const tap = event(voice, 'preview')!;
+    expect(tap.stage).toBe('second'); expect(tap.bill).not.toBe(replay.bill);
+    expect(event(voice, 'text')?.text).toMatch(/tap/i); expect(await orderCount()).toBe(0);
+    const staleTap = event(await httpTurn({ action: 'confirm', bill: replay.bill, via: 'voice' }), 'preview')!;
+    expect(staleTap.stage).toBe('second'); expect(staleTap.bill).not.toBe(tap.bill); expect(await orderCount()).toBe(0);
+    const input: Turn = { action: 'confirm', bill: staleTap.bill, via: 'voice' };
+    expect(event(await httpTurn(input), 'order')).toBeDefined();
+    expect(event(await httpTurn(input), 'order')).toBeDefined(); expect(await orderCount()).toBe(1);
+  });
+  it('a legacy saved preview without a bill is neither restored nor confirmed', async () => {
+    const p = await waiting();
+    const preview = PreviewOut.parse(p);
+    await db.update(conversations).set({ pending_confirmation: { preview, stage: 'first' } }).where(eq(conversations.user_id, profile.userId));
+    expect((await readConversation(profile.userId)).pending).toBeNull();
+    const restored = await (await api(url, token, '/api/chat')).json();
+    expect(restored.preview).toBeNull();
+    const refused = await httpTurn({ action: 'confirm', bill: p.bill, via: 'typed' });
+    expect(event(refused, 'preview')).toBeUndefined(); expect(event(refused, 'order')).toBeUndefined();
+    expect(await orderCount()).toBe(0);
   });
   it('reload restores a waiting preview and POST can confirm it', async () => {
     const p = await waiting(); const restored = await (await api(url, token, '/api/chat')).json();
     expect(restored.preview.preview.confirmation_id).toBe(p.confirmation_id);
-    const response = await api(url, token, '/api/chat', 'POST', { action: 'confirm', via: 'typed' });
+    expect(restored.preview.bill).toBe(p.bill);
+    const response = await api(url, token, '/api/chat', 'POST', { action: 'confirm', via: 'typed', bill: restored.preview.bill });
     expect(response.headers.get('content-type')).toContain('text/event-stream'); const body = await response.text(); expect(body).toContain('"type":"order"'); expect(body.trim()).toMatch(/"type":"done"\}$/); expect(await orderCount()).toBe(1);
   });
   it('new chat clears conversation rules and preview but preserves the cart', async () => {

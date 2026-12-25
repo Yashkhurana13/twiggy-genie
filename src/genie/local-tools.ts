@@ -282,8 +282,8 @@ export class TurnTools {
         if (name === 'preview_order') {
           const preview = PreviewOut.parse(raw);
           this.checkCart();
-          this.state.pending = { preview, stage: 'first' }; this.previewFresh = true; this.output = true;
-          this.settings.emit({ type: 'preview', preview, stage: 'first' });
+          this.state.pending = { preview, stage: 'first', bill: randomUUID() }; this.previewFresh = true; this.output = true;
+          this.settings.emit({ type: 'preview', ...this.state.pending });
         }
         result = compactCart(cart); detail = { items: cart.items.length, total: cart.total };
         label = name === 'preview_order' ? 'Your bill is ready' : name === 'view_cart' ? 'Checked your cart' : 'Updated your cart';

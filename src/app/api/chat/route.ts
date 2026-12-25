@@ -10,6 +10,7 @@ export const maxDuration = 60;
 const allowedKinds = ['session', 'eval'] as const;
 const inputSchema = z.strictObject({
   text: z.string().optional(), action: z.enum(['confirm', 'reject']).optional(),
+  bill: z.string().min(1).max(100).optional(),
   choose_dish_id: z.string().min(1).max(100).optional(), via: z.enum(['typed', 'voice']),
 }).refine(value => [Boolean(value.text?.trim()), Boolean(value.action), Boolean(value.choose_dish_id)].filter(Boolean).length === 1, 'Send one message, action or dish choice.');
 

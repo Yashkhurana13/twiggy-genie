@@ -93,6 +93,7 @@ async function reserveAi(userId: string, ip: string) {
 async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
+  const confirmationInput = { ...input };
   env.signal.throwIfAborted();
   const { state, owner } = await takeConversation(profile.userId);
   let tools: TurnTools | undefined;
@@ -100,6 +101,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
   try {
     const secret = state.pending?.preview.confirmation_id;
     if (secret) input.text = input.text.replaceAll(secret, '[confirmation]');
+    for (const bill of [state.pending?.bill, input.bill]) {
+      if (bill) input.text = input.text.replaceAll(bill, '[bill]');
+    }
     const vegan = readTurnRules(state, input.text);
     state.language = detectLanguage(input.text, state.language);
     addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
@@ -119,7 +123,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein check karne ki jaankari nahi hai.' : 'I’ll use veg dishes without dairy or egg. I don’t have the ingredient details to check honey and similar things.');
     const hadQuestion = !!state.pendingQuestion;
     if (await answerQuestion(tools, input)) return;
-    if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
+    if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, confirmationInput)) {
       if (tools.previewFresh && state.pending) tools.confirmationSpoken = true;
       if (!state.pending && state.latestOrder) await tools.call('view_cart', {});
       state.clarifyStreak = 0; return;

@@ -108,7 +108,16 @@ describe('Genie local tools and checked replies', () => {
     expect(JSON.stringify(result)).not.toContain('secret-id');
     expect(JSON.stringify(s.events.filter(e => e.type === 'tool_end'))).not.toContain('secret-id');
     expect(s.state.pending?.preview.confirmation_id).toBe('secret-id');
-    expect(s.events).toContainEqual({ type: 'preview', preview: s.preview, stage: 'first' });
+    expect(s.events).toContainEqual({ type: 'preview', preview: s.preview, stage: 'first', bill: expect.any(String) });
+    const bill = s.state.pending!.bill;
+    expect(bill).not.toBe(s.preview.confirmation_id);
+    expect(JSON.stringify(result)).not.toContain(bill);
+    expect(JSON.stringify(s.events.filter(e => e.type === 'tool_end'))).not.toContain(bill);
+  });
+  it('creates a different opaque bill for every new preview', async () => {
+    const s = setup(); await s.tools.preview(); const first = s.state.pending!.bill;
+    await s.tools.preview();
+    expect(first).toEqual(expect.any(String)); expect(s.state.pending!.bill).not.toBe(first);
   });
   it('never cuts items out of the cart or order sent to the model', () => {
     const items = Array.from({ length: 20 }, (_, i) => ({ ...cart.items[0], dish: { ...dish, id: `item-${i}` } }));

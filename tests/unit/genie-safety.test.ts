@@ -58,7 +58,7 @@ describe('Genie safety boundaries', () => {
   });
   it('caps history and exposes confirmation only through the waiting preview', () => {
     const state = freshConversation();
-    state.pending = { preview, stage: 'first' };
+    state.pending = { preview, stage: 'first', bill: 'seen-bill' };
     for (let i = 0; i < 20; i++) addMessage(state, { role: 'user', text: `Message ${i}` });
     const visible = visibleConversation(state, cart);
     expect(visible.messages).toHaveLength(12);
@@ -70,21 +70,21 @@ describe('Genie safety boundaries', () => {
 describe('code-only confirmation gate', () => {
   function setup(needs = false) {
     const state = freshConversation();
-    state.pending = { preview: { ...preview, expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: needs, reasons: needs ? ['ABOVE_BUDGET'] : [] }, stage: 'first' };
+    state.pending = { preview: { ...preview, expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: needs, reasons: needs ? ['ABOVE_BUDGET'] : [] }, stage: 'first', bill: 'seen-bill' };
     const call = vi.fn(async () => order);
-    const renew = vi.fn(async () => { state.pending = { preview, stage: 'first' }; });
+    const renew = vi.fn(async () => { state.pending = { preview, stage: 'first', bill: 'renewed-bill' }; });
     const events: unknown[] = [];
     return { state, call, renew, events, ctx: { state, call, renew, emit: (event: unknown) => events.push(event), language: 'english' as const } };
   }
   it('requires two yeses and refuses a spoken second yes, while a button is a tap', async () => {
     const s = setup(true);
-    await confirmationGate(s.ctx, { text: 'yes', via: 'typed' });
+    await confirmationGate(s.ctx, { text: 'yes', via: 'typed', bill: s.state.pending!.bill });
     expect(s.call).not.toHaveBeenCalled();
     expect(s.state.pending?.stage).toBe('second');
     expect(s.events).toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining(`₹${preview.total}`) }));
-    await confirmationGate(s.ctx, { text: 'yes', via: 'voice' });
+    await confirmationGate(s.ctx, { text: 'yes', via: 'voice', bill: s.state.pending!.bill });
     expect(s.call).not.toHaveBeenCalled();
-    await confirmationGate(s.ctx, { action: 'confirm', via: 'voice' });
+    await confirmationGate(s.ctx, { action: 'confirm', via: 'voice', bill: s.state.pending!.bill });
     expect(s.call).toHaveBeenCalledWith('place_order', { confirmation_id: preview.confirmation_id, acknowledge_total: preview.total });
     expect(s.state.rules).toEqual({ diets: [], allergens: [], maxTotal: null });
   });
@@ -101,7 +101,7 @@ describe('code-only confirmation gate', () => {
   it('renews an expired preview once and asks again without placing', async () => {
     const s = setup();
     s.state.pending!.preview.expires_at = '2000-01-01T00:00:00.000Z';
-    await confirmationGate(s.ctx, { text: 'yes', via: 'typed' });
+    await confirmationGate(s.ctx, { text: 'yes', via: 'typed', bill: s.state.pending!.bill });
     expect(s.renew).toHaveBeenCalledTimes(1); expect(s.call).not.toHaveBeenCalled();
   });
   it('drops a preview for an edit, and handles a clear rejection itself', async () => {

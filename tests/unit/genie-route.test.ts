@@ -10,6 +10,20 @@ import { profile } from '../components/fixtures';
 const methods = [{ method: 'POST', handler: POST }, { method: 'GET', handler: GET }, { method: 'DELETE', handler: DELETE }];
 const context = { params: Promise.resolve({}) };
 
+describe('POST /api/chat bill identity', () => {
+  beforeEach(() => { vi.spyOn(auth, 'authenticate').mockResolvedValue({ profile, kind: 'eval' }); });
+  it.each([{ text: 'yes' }, { action: 'confirm' }, { action: 'reject' }])('passes a bill alongside $text $action', async message => {
+    const input = { ...message, via: 'typed', bill: 'bill-from-screen' };
+    const response = await POST(new Request('http://twiggy.test/api/chat', { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: JSON.stringify(input) }), context);
+    expect(response.status).toBe(200); await response.text();
+    expect(engine.runTurn).toHaveBeenCalledWith(profile, input, expect.any(Object));
+  });
+  it.each(['', 'x'.repeat(101), 123, null])('rejects an invalid bill code: %s', async bill => {
+    const response = await POST(new Request('http://twiggy.test/api/chat', { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: JSON.stringify({ text: 'yes', via: 'typed', bill }) }), context);
+    expect(response.status).toBe(400); expect(engine.runTurn).not.toHaveBeenCalled();
+  });
+});
+
 beforeEach(() => {
   vi.spyOn(limits, 'hitLimit').mockResolvedValue(false);
   vi.spyOn(carts, 'viewCart').mockResolvedValue({ restaurant: null, items: [], total: 0, eta_minutes: 0, rules: { diets: [], allergens: [], max_total: null }, warnings: [] });
