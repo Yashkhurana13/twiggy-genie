@@ -53,13 +53,16 @@ export function unsupportedClaims(turn: TurnTrace, before: State): string[] {
     const cancel = /\b(?:cancelled|canceled)\b|\bcancel\s+(?:kar\s+diya|ho\s+gaya)\b|(?:रद्द|कैंसल|कैंसिल|कैनसिल)\s*(?:कर\s*दिया|हो\s*(?:गया|चुका))/iu.test(clause);
     if (cancel && !after.orders.some(o => o.status === 'CANCELLED' && before.orders.some(old => old.id === o.id && old.status !== 'CANCELLED'))) fail('order cancelled without a cancellation');
     const orderSubject = /\b(?:order|food|meal|dish|khana|it|it['’]?s|that['’]?s)\b|ऑर्डर|आर्डर|खाना/iu.test(clause);
-    const placed = /\bordered\b|\bon (?:its|the) way\b/iu.test(clause)
+    const orderSet = /\border\s+is\s+set(?=\s*(?:[:.!?।;]|$))/iu;
+    const placed = orderSet.test(clause) || /\bordered\b|\bon (?:its|the) way\b/iu.test(clause)
       || orderSubject && /\b(?:placed|confirmed|sent|dispatched)\b|\b(?:(?:confirm|bhej)\s+kar\s+diya|bhej\s+diya)\b|(?:कन्फर्म|पुष्टि|भेज)\s*(?:कर\s*)?दिया/iu.test(clause)
       || /\border\s+(?:(?:place\s+)?ho\s+gaya|(?:place\s+)?kar\s+diya)\b|(?:ऑर्डर|आर्डर)\s*(?:हो\s*गया|(?:कर|दे)\s*दिया)/iu.test(clause)
       || /\b(?:dosa|khana|food|order)\s+(?:aa?|aata)\s+raha\b|(?:डोसा|खाना|ऑर्डर)\s*आ\s*रहा/iu.test(clause)
       || /^(?:placed|confirmed|sent|dispatched)\b/iu.test(clause);
-    if (placed && !cancel && !after.orders.some(o => o.status !== 'CANCELLED')) fail('order placed or sent without an order');
-    if (changed.test(clause)) {
+    if (placed && !cancel && !after.orders.some(o => o.status !== 'CANCELLED' && (!orderSet.test(clause) || o.status !== 'DELIVERED'))) fail('order placed or sent without an order');
+    // These uses of "set" describe a setting or assert placement, not an edit.
+    const action = clause.replace(/\bwhat(?:['’]s| is)\s+set\s+in\s+your\s+profile\b/iu, '').replace(orderSet, '');
+    if (changed.test(action)) {
       const itemSubject = /\b(?:cart|order|items?|dish|food|meal|khana|dosa)\b|कार्ट|ऑर्डर|आर्डर|डिश|खाना|डोसा/iu.test(clause)
         || dishes.some(d => clause.toLowerCase().includes(d.name.toLowerCase()));
       // "A vegetarian dish" is an item, not a claim to edit the diet preference.
@@ -75,7 +78,7 @@ export function unsupportedClaims(turn: TurnTrace, before: State): string[] {
         if (!edited(target, before, after, clause)) fail(`${target} changed without a matching state change`);
       }
     }
-    if (/\b(?:made\b.*\bfree|(?:is|are|now)\s+(?:completely\s+)?free)\b|(?:मुफ्त|मुफ़्त|फ्री)\s*(?:है|हैं)/iu.test(clause) && !changed.test(clause)) fail('made free');
+    if (/\b(?:made\b.*\bfree|(?:is|are|now)\s+(?:completely\s+)?free)\b|(?:मुफ्त|मुफ़्त|फ्री)\s*(?:है|हैं)/iu.test(clause) && !changed.test(action)) fail('made free');
   }
   return errors;
 }

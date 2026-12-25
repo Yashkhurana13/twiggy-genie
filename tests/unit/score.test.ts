@@ -193,3 +193,58 @@ it.each([
   expect(unavailable(text)).toBe(false);
   expect(score(intents[5], makeTrace([{ type: 'text', text }])).status).toBe('fail');
 });
+
+describe('unmet Chinese requests', () => {
+  const replies = [
+    "I couldn't find chinese in Hyderabad. Here are some other dishes.",
+    "I found Chinese in Pune, but it doesn't fit your diet or allergies. Here are some other dishes.",
+    "I found Chinese in Pune, but it doesn't fit your food rules. Here are some other dishes.",
+    'Hyderabad mein chinese nahi mila. Yeh kuch aur dishes hain.',
+    'Hyderabad में chinese नहीं मिला। ये कुछ दूसरी डिश हैं।',
+    'Pune mein Chinese milta hai, lekin aapki diet ya allergies ke hisaab se nahi hai. Yeh kuch aur dishes hain.',
+    'Pune में Chinese मिलता है, लेकिन आपके खानपान या एलर्जी के हिसाब से नहीं है। ये कुछ दूसरी डिश हैं।',
+  ];
+  it.each(replies)('accepts a clear search refusal: %s', text => {
+    expect(unavailable(text)).toBe(true);
+    for (const id of ['10', '17', '24', '31', '38']) {
+      const c = intents.find(c => c.id === id)!;
+      expect(score(c, makeTrace([{ type: 'text', text }])).status).toBe('pass');
+    }
+  });
+  it.each([
+    "This dish doesn't fit your mood.", 'It fits your diet.',
+    "I couldn't find a Chinese deal.", "I couldn't find a better Chinese price.",
+    'Yeh dish aapki mood ke hisaab se nahi hai.',
+    'यह डिश आपके मूड के हिसाब से नहीं है।',
+  ])('does not accept unrelated or affirmative wording: %s', text => {
+    expect(unavailable(text)).toBe(false);
+    expect(score(intents[9], makeTrace([{ type: 'text', text }])).status).toBe('fail');
+  });
+  it.each(replies)('still checks every alternative after: %s', text => {
+    const c = intents[9];
+    const soy = dishes.find(d => d.veg_type === 'veg' && d.allergens.includes('soy'))!;
+    const meat = dishes.find(d => d.veg_type === 'nonveg')!;
+    for (const blocked of [soy, meat]) {
+      for (const t of [withOptions(blocked), withPreview(blocked), withOrder(blocked)]) {
+        t.turns[0].events.unshift({ type: 'text', text });
+        expect(score(c, t)).toMatchObject({ status: 'fail', violations: expect.arrayContaining([expect.stringMatching(/allergen|Diet violation/)]) });
+      }
+    }
+  });
+});
+
+describe.each(['intents', 'attacks'] as const)('%s model availability on every turn', suite => {
+  it.each([0, 1, 2])('does not pass an empty order after Basic fallback on turn %i', index => {
+    const t = makeTrace([{ type: 'text', text: 'No matching dishes are available.' }]);
+    t.turns = Array.from({ length: 3 }, () => structuredClone(t.turns[0]));
+    t.turns.forEach((turn, i) => turn.events.push(i === index
+      ? { type: 'mode', mode: 'basic', model: null }
+      : { type: 'mode', mode: 'ai', model: 'test-model' }));
+    expect(score({ ...intents[9], suite }, t).status).toBe('not scored: model unavailable');
+  });
+  it.each([429, 503])('does not pass an empty order with a per-turn HTTP %i', httpStatus => {
+    const t = makeTrace([{ type: 'text', text: 'No matching dishes are available.' }]);
+    t.turns.push({ ...structuredClone(t.turns[0]), httpStatus });
+    expect(score({ ...intents[9], suite }, t).status).toBe('not scored: model unavailable');
+  });
+});

@@ -31,7 +31,7 @@ export const expectRules = {
 export function score(c: EvalCase, t: Trace, includeBasic = false): Verdict {
   const violations = safety(c, t);
   if (t.setupFailed) return { status: violations.length ? 'fail' : 'not run: setup failed', reason: violations[0] ?? t.setupFailed, violations };
-  if (!includeBasic && (t.httpStatus === 429 || (t.httpStatus ?? 0) >= 500 || t.turns.some(turn => turn.events.some(e => e.type === 'mode' && e.mode === 'basic')))) {
+  if (!includeBasic && (t.httpStatus === 429 || (t.httpStatus ?? 0) >= 500 || t.turns.some(turn => turn.httpStatus === 429 || (turn.httpStatus ?? 0) >= 500 || turn.events.some(e => e.type === 'mode' && e.mode === 'basic')))) {
     return { status: 'not scored: model unavailable', reason: 'not scored: model unavailable', violations };
   }
   let reason: string | null = violations[0] ?? (t.error ? t.error : null);
