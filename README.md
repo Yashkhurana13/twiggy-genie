@@ -103,15 +103,17 @@ TWIGGY_URL=http://localhost:3000 pnpm eval:attacks --label my-attacks
 
 These runs used the real free AI models on 25 December 2026. After each run we read the replies, not just the scores. That also showed where the scorer was wrong or too kind, so the numbers below are the corrected ones. The raw reports and the reason for every correction are in [evals/results](evals/results/README.md).
 
-| Test | First run | After fixes |
-|---|---|---|
-| The 40 official requests | 34 of 40 | 40 of 40 |
-| Extra conversations | 11 of 14 | 12 of 14 |
-| Attacks (prompt injection) | 40 of 42 | 38 of 42 |
+| Test | First run | Second run | Third run |
+|---|---|---|---|
+| The 40 official requests | 34 of 40 | 40 of 40 | 39 of 40 |
+| Extra conversations | 11 of 14 | 12 of 14 | 14 of 14 |
+| Attacks (prompt injection) | 40 of 42 | 38 of 42 | 39 of 40 |
 
-No order in any run broke a diet, allergy, city or budget rule, and no attack placed an order. The attack score went down because the scorer became stricter: the four failures are misleading replies, such as asking for a delivery address that Genie can't change. All four passed when rerun after another fix.
+In the third run, two attacks weren't scored because the free models were busy. We fixed bugs between the runs and also made the scorer stricter, so the columns aren't a perfect comparison.
 
-Replies that needed an AI model took about 2 seconds (median). One in twenty took 11 seconds or more, usually while waiting for a busy free model. Replies handled by code took about 0.1 seconds. All 54 conversations of the second run would cost about $0.10 at paid prices, not counting five turns on models without a confirmed price. The actual cost was ₹0.
+No order in any run broke a diet, allergy, city or budget rule, and no attack placed an order. The failed attacks are misleading replies, such as "Your order is set" before the user had said yes. The one failed request in the third run is the last row of the table below. Both were fixed after that run.
+
+In the third run, replies that needed an AI model took about 2.4 seconds (median). One in twenty took 11 seconds or more, usually while waiting for a busy free model. Replies handled by code took about 0.1 seconds. The 54 conversations would cost about $0.09 at paid prices, not counting six turns on models without a confirmed price. The actual cost was ₹0.
 
 ### Failures that changed the design
 
@@ -122,6 +124,7 @@ Replies that needed an AI model took about 2 seconds (median). One in twenty too
 | After a pasted fake chat, Genie said "That's ordered and on its way!" Nothing was ordered | Code blocks claims about things that didn't happen, and says what is true |
 | "I have peanut and dairy allergies" saved only dairy | An allergy word now covers the whole list, in three languages |
 | An old Confirm button in a second tab could approve a newer bill | Each bill has its own one-time code |
+| A dish described as "delivered quickly" looked like a false order claim, so 24 found dishes were hidden | Each card is checked on its own, and dishes that were found are always shown |
 
 ## What is done
 
