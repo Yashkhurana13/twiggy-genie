@@ -130,7 +130,7 @@ Tokens are random, stored only as SHA-256 hashes, and expire. Passwords use scry
 | `eval` | Tests, from `POST /api/eval/token` | Yes | Yes | No |
 | `internal` | Genie calling `/mcp`. Lasts 5 minutes and is revoked after each message | Yes | No | No |
 
-Login attempts, ready-made profile sign-ins, requests and daily AI messages all have limits. They are counted in Postgres, because server memory isn't shared on Vercel.
+Login attempts, demo sign-ins, requests and daily AI messages all have limits. They are counted in Postgres, because server memory isn't shared on Vercel.
 
 ## Data
 

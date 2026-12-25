@@ -19,29 +19,28 @@ This project was built for India AI Open Round 2. Payments and deliveries are si
 - MCP address: `https://twiggy-genie-five-theta.vercel.app/mcp`
 - How it works: [ARCHITECTURE.md](ARCHITECTURE.md)
 - How it was tested: [evals/README.md](evals/README.md)
+- Design system: [docs/design-system.md](docs/design-system.md)
+- Food photos: Wikimedia Commons, credited on the site's `/credits` page
 
 ## Try it
 
-You can browse restaurants and menus without signing in. To order, open **Sign in**. It has three ready-made profiles that need no password, and each tap creates a new user in Bengaluru.
+You can browse restaurants and menus without signing in. To order, open **Sign in** and choose one:
 
-| Profile | Diet | Allergy |
-|---|---|---|
-| Vegetarian | Vegetarian | Peanut |
-| Jain | Jain | None |
-| Non-vegetarian | Eats everything | Shellfish |
+- **Demo account:** the email and password are shown on the sign-in page. Press **Fill in for me**, then **Sign in**. Everyone can use it at the same time, because each sign-in gets its own private cart, orders and chat. It starts in Bengaluru, eats everything and is allergic to peanuts.
+- **Your own account:** press **Create account**.
 
-You can also sign up with your own email and password.
+To see the food checks work, open **Account**, change the diet to Jain or add an allergy, then open any menu. Dishes that don't fit disappear.
 
 Two ways to order the same meal:
 
-- **On the website:** search for "masala dosa", press **Add**, open the cart, press **Review order**, then **Confirm order**.
+- **On the website:** search for "masala dosa", press **Add**, open the cart, press **Review order**, then **Place order**.
 - **With Genie:** press **Ask Genie**, type "kuch teekha, 300 ke andar", pick a dish, then say "haan" when you see the bill.
 
 ### Connect your own AI assistant
 
 1. Sign in and open **Account**.
-2. Create an access token. It is shown once.
-3. Add `<app address>/mcp` to your MCP client, with the header `Authorization: Bearer <token>`.
+2. Under **Connected apps**, create an access key. It is shown once.
+3. Add `<app address>/mcp` to your MCP client, with the header `Authorization: Bearer <access key>`.
 
 For automated tests, this creates a new user and returns a token:
 
