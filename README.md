@@ -124,6 +124,8 @@ No order in any run broke a diet, allergy, city or budget rule, and no attack pl
 
 In the third run, replies that needed an AI model took about 2.4 seconds (median). One in twenty took 11 seconds or more, usually while waiting for a busy free model. Replies handled by code took about 0.1 seconds. The 54 conversations would cost about $0.09 at paid prices, not counting six turns on models without a confirmed price. The actual cost was ₹0.
 
+We also gave an outside AI only the MCP address and a token, and asked it to shop on the live app. All 15 tasks ended as expected, including orders it had to refuse. See [the full list](evals/results/outside-ai.md).
+
 ### Failures that changed the design
 
 | What went wrong | What we changed |
