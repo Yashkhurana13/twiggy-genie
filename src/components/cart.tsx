@@ -6,7 +6,7 @@ type Props = {
   cart: CartOut | null;
   confirmation?: Confirmation | null;
   disabled?: boolean;
-  onAction?: (action: 'confirm' | 'reject') => void;
+  onAction?: (action: 'confirm' | 'reject', bill: string) => void;
 };
 export default function Cart({ cart, confirmation, disabled = false, onAction }: Props) {
   return <div className="cart-content">

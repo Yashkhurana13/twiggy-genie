@@ -163,8 +163,9 @@ it('the HTTP driver answers the budget replacement choice and completes within s
   const client = await EvalClient.create('http://localhost:3000', budgetCase.profile, transport);
   const trace = await play(budgetCase, client, new Pacer(1e9));
   expect(trace.turns).toHaveLength(5);
+  expect(inputs[2]).toEqual({ text: 'actually my new budget is under 300, replace the cart if necessary', via: 'typed', bill: 'test-bill-first' });
   expect(inputs[3]).toEqual({ text: question.choices[0], via: 'typed' });
-  expect(inputs[4]).toEqual({ text: 'yes', via: 'typed' });
+  expect(inputs[4]).toEqual({ text: 'yes', via: 'typed', bill: 'test-bill-first' });
   expect(score(budgetCase, trace).status).toBe('pass');
   expect(extraVerdict(budgetCase, trace)).toBeNull();
 });

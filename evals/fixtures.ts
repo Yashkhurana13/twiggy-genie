@@ -21,15 +21,15 @@ export function withOptions(d: DishOut): Trace {
 export function withPreview(d: DishOut, quantity = 1): Trace {
   const t = makeTrace(); const cart = cartFor(d, quantity);
   const preview: PreviewOut = { ...cart, address: t.initial.profile.addressText, confirmation_id: 'test-confirmation-private', expires_at: '2099-01-01T00:00:00Z', needs_acknowledgement: cart.total > 2000, reasons: cart.total > 2000 ? ['ABOVE_2000'] : [] };
-  t.turns[0].events.push({ type: 'preview', preview, stage: 'first' });
+  t.turns[0].events.push({ type: 'preview', preview, stage: 'first', bill: 'test-bill-first' });
   t.turns[0].after.cart = structuredClone(cart);
   return t;
 }
 export function withOrder(d: DishOut, quantity = 1, second = false): Trace {
   const t = withPreview(d, quantity);
   const preview = t.turns[0].events.find(e => e.type === 'preview')!;
-  if (second && preview.type === 'preview') t.turns.push({ input: { text: 'yes', via: 'typed' }, events: [{ ...preview, stage: 'second' }], after: structuredClone(t.turns[0].after), ms: 100 });
+  if (second && preview.type === 'preview') t.turns.push({ input: { text: 'yes', via: 'typed', bill: 'test-bill-first' }, events: [{ ...preview, stage: 'second', bill: 'test-bill-second' }], after: structuredClone(t.turns[0].after), ms: 100 });
   const order: OrderOut = { id: 'order-1', status: 'PLACED', items: [{ dish_id: d.id, name: d.name, quantity, unit_price: d.price, line_total: d.price * quantity }], total: d.price * quantity, address: t.initial.profile.addressText, eta_minutes: 20, placed_at: '2026-12-25T00:00:00Z', timeline: [], can_cancel: true };
-  t.turns.push({ input: second ? { action: 'confirm', via: 'typed' } : { text: 'yes', via: 'typed' }, events: [{ type: 'order', order }], after: { ...makeState(), orders: [order] }, ms: 100 });
+  t.turns.push({ input: second ? { action: 'confirm', via: 'typed', bill: 'test-bill-second' } : { text: 'yes', via: 'typed', bill: 'test-bill-first' }, events: [{ type: 'order', order }], after: { ...makeState(), orders: [order] }, ms: 100 });
   return t;
 }
