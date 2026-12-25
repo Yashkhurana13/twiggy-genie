@@ -1,0 +1,28 @@
+.page { container-type:inline-size; container-name:menu; }
+.back { display:inline-flex; align-items:center; min-height:44px; margin-bottom:20px; color:var(--aubergine); }
+.restaurant { padding-bottom:24px; border-bottom:1px solid var(--line); }
+.restaurant h1 { margin-bottom:12px; }
+.restaurant p { margin-bottom:14px; }
+.details { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; }
+.rating { color:var(--leaf); font-weight:600; }
+.restaurant .hours { margin:16px 0 0; color:var(--muted); }
+.safety { padding:18px 0; color:var(--leaf); }
+.safety p { margin-bottom:4px; }
+.guest { padding:20px 0 0; color:var(--muted); }
+.controls { display:flex; flex-wrap:wrap; align-items:end; gap:16px 24px; margin:16px 0 28px; }
+.search { flex:1; min-width:180px; }
+.veg { display:flex; flex-direction:row; align-items:center; gap:8px; min-height:44px; }
+.menu { display:grid; gap:0; }
+.dish { display:flex; gap:24px; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding:26px 0; min-width:0; }
+.dishInfo { min-width:0; }
+.dishName { display:flex; align-items:baseline; gap:10px; margin-bottom:12px; }
+.dishName h2 { font-size:22px; margin:0; overflow-wrap:anywhere; }
+.dishDetails { display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; }
+.dishDetails strong { font-size:20px; }
+.allergens { margin:10px 0 0; font-size:14px; color:var(--muted); }
+.empty { padding:32px 0; }
+.cartBar { position:sticky; bottom:16px; margin-top:24px; border-radius:12px; background:var(--aubergine); color:var(--white); z-index:4; box-shadow:0 4px 20px rgb(43 27 51 / .15); }
+.cartBar a { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 20px; text-decoration:none; min-height:64px; }
+.cartBar strong { font-family:var(--display); }
+@media(max-width:760px) { .cartBar { bottom:calc(76px + env(safe-area-inset-bottom)); } }
+@container menu (max-width:520px) { .dish { flex-direction:column; align-items:stretch; gap:18px; } .controls { align-items:stretch; } .search { flex-basis:100%; } .controls > label:last-child { flex:1; } }
