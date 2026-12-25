@@ -40,12 +40,16 @@ it('satisfies intent 1 and exposes reusable schemas without saving search rules'
   expect(await db.select().from(carts)).toEqual([]);
 });
 
-it('explains unavailable chicken biryani in Delhi without matching mutton', async () => {
+it('offers honest partial chicken matches when chicken biryani is unavailable in Delhi', async () => {
   const p = { ...await profile('Delhi'), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query: 'chicken biryani' });
-  expect(result.restaurants).toEqual([]);
-  expect(result.reason).toContain('No chicken biryani is sold in Delhi.');
-  expect(result.relax_filter).toBe('query');
+  expect(result.restaurants.length).toBeGreaterThan(0);
+  for (const entry of result.restaurants) for (const dish of entry.dishes) {
+    expect(dish.name).toContain('Chicken');
+    expect(dish.name).not.toContain('Biryani');
+  }
+  expect(result.reason).toContain("No exact match for 'chicken biryani'");
+  expect(result.relax_filter).toBeNull();
   expect(result.profile_rules.diet).toBe('nonveg');
 });
 
@@ -195,19 +199,24 @@ it('explains when the matching restaurants are closed', async () => {
   } finally { await db.update(restaurants).set(saved).where(eq(restaurants.id, 'R001')); }
 });
 
-it('reports an unavailable dish before suggesting a price change', async () => {
+it('explains a price limit that also prevents partial matches', async () => {
   const p = { ...await profile('Delhi'), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query: 'chicken biryani', max_price: 0 });
   expect(result.restaurants).toEqual([]);
-  expect(result.reason).toContain('No chicken biryani is sold in Delhi.');
-  expect(result.relax_filter).toBe('query');
+  expect(result.reason).toContain('change max_price');
+  expect(result.relax_filter).toBe('max_price');
 });
 
-it('does not call a dish unavailable when it exists but breaks the profile diet', async () => {
+it('keeps the profile diet and allergens when offering partial matches', async () => {
   const p = await profile('Hyderabad');
   const result = await searchRestaurants(p, { query: 'chicken biryani' });
-  expect(result.restaurants).toEqual([]);
-  expect(result.reason).not.toMatch(/No chicken biryani is sold/i);
+  expect(result.restaurants.length).toBeGreaterThan(0);
+  expect(result.reason).toContain("No exact match for 'chicken biryani'");
+  expect(result.relax_filter).toBeNull();
+  for (const entry of result.restaurants) for (const dish of entry.dishes) {
+    expect(dish.veg_type).toBe('veg');
+    expect(dish.allergens).not.toContain('peanut');
+  }
 });
 
 it('matches every query word regardless of order, case and singular or plural', async () => {
