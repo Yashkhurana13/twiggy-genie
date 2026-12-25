@@ -40,7 +40,7 @@ export function QuantityStepper({ quantity, onChange, disabled = false, busy = f
   </div>;
 }
 
-export type SkeletonProps = { label?: string; variant?: 'restaurant-card' | 'dish-card' | 'text' };
+export type SkeletonProps = { label?: string; variant?: 'restaurant-card' | 'restaurant-header' | 'dish-card' | 'text' };
 export function Skeleton({ label = 'Loading', variant = 'text' }: SkeletonProps) {
   return <div className={`skeleton skeleton--${variant}`} role="status"><span className="sr-only">{label}</span>{variant !== 'text' && <><span className="skeleton-photo" /><span className="skeleton-lines"><i /><i /><i /></span></>}</div>;
 }

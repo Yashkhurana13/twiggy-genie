@@ -6,5 +6,5 @@ export const metadata = { title: 'Order food online · Twiggy' };
 export default async function Home({ searchParams }: { searchParams: Promise<{ signin?: string }> }) {
   const params = await searchParams;
   if (params.signin === '1') redirect('/signin');
-  return <Suspense fallback={<main id="main" className="page-content"><Skeleton label="Loading restaurants" /></main>}><BrowseHome /></Suspense>;
+  return <Suspense fallback={<main id="main" className="page-content"><div className="browse-restaurant-grid">{Array.from({ length: 8 }, (_, i) => <Skeleton key={i} label="Loading restaurants" variant="restaurant-card" />)}</div></main>}><BrowseHome /></Suspense>;
 }

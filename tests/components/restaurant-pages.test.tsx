@@ -51,7 +51,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('shows profile safety, all duplicate dishes, and server menu details', async () => {
   const view = await mount();
-  expect(screen.getByText('Showing dishes that fit: vegetarian, no peanuts')).toBeTruthy();
+  expect(screen.getByText('Checked for: vegetarian, no peanuts')).toBeTruthy();
   expect(screen.getByText('Some dishes are hidden because of your diet or allergies')).toBeTruthy();
   expect(screen.getAllByRole('heading', { name: dish.name })).toHaveLength(2);
   expect(within(row()).getByText('Spicy')).toBeTruthy();
@@ -60,11 +60,39 @@ it('shows profile safety, all duplicate dishes, and server menu details', async 
   expect(view.container.textContent).not.toMatch(/demo|spice level|DIET_BLOCKED/);
 });
 
+it('groups sizes under one food photo and recommends only the highest rated size', async () => {
+  menu.dishes = [
+    { ...dish, id: 'regular', name: 'Masala Dosa', rating: 4.1, eta_minutes: 25 },
+    { ...dish, id: 'large', name: 'Masala Dosa (Large)', rating: 4.8, eta_minutes: 30 },
+    { ...dish, id: 'idli', name: 'Idli Sambar', rating: 4.5, eta_minutes: 20 },
+  ];
+  await mount();
+  const recommended = screen.getByRole('region', { name: 'Recommended' });
+  expect(within(recommended).getAllByRole('article')).toHaveLength(2);
+  expect(within(recommended).getByRole('heading', { name: 'Masala Dosa (Large)' })).toBeTruthy();
+  expect(within(recommended).queryByRole('heading', { name: 'Masala Dosa' })).toBeNull();
+  const full = screen.getByRole('region', { name: 'Full menu' });
+  const food = within(full).getByRole('region', { name: 'Masala Dosa' });
+  expect(within(food).getByText('2 options')).toBeTruthy();
+  expect(within(food).getByText('Regular')).toBeTruthy();
+  expect(within(food).getByText('Large')).toBeTruthy();
+  expect(within(food).getAllByText('Contains gluten')).toHaveLength(1);
+  expect(food.querySelectorAll('.food-photo')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Search within the menu'), { target: { value: 'Large' } });
+  expect(screen.queryByRole('region', { name: 'Recommended' })).toBeNull();
+  expect(screen.getAllByRole('article')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Search within the menu'), { target: { value: '' } });
+  fireEvent.change(screen.getByLabelText('Sort dishes'), { target: { value: 'price' } });
+  expect(screen.queryByRole('region', { name: 'Recommended' })).toBeNull();
+});
+
 it('sends a guest Add to the sign-in return path', async () => {
   signedIn = false; menu.signed_in = false; menu.profile_rules = null;
   menu.restaurant = { ...restaurant, city: 'Mumbai', deliverable: false };
   await mount();
-  expect(screen.getByText("Sign in to hide dishes that don't fit your diet or allergies.")).toBeTruthy();
+  const prompt = screen.getByRole('link', { name: 'Sign in' });
+  expect(prompt.parentElement?.textContent).toBe("Sign in to hide dishes that don't fit your diet or allergies.");
+  expect(prompt.getAttribute('href')).toBe('/signin?next=%2Frestaurants%2FR1');
   expect(screen.queryByText(/doesn't deliver/)).toBeNull();
   fireEvent.click(add());
   expect(navigation.push).toHaveBeenCalledWith('/signin?next=%2Frestaurants%2FR1');
@@ -96,7 +124,7 @@ it('hides quantity controls too when the signed-in restaurant is undeliverable',
 it('keeps the current cart without sending a replacement', async () => {
   mutationError = 'CART_HAS_OTHER_RESTAURANT';
   currentCart = { ...cart, restaurant: { ...restaurant, id: 'other', name: 'Rice kitchen' } };
-  await mount(); fireEvent.click(within(screen.getAllByRole('article')[1]).getByRole('button', { name: `Add ${dish.name}` }));
+  await mount(); fireEvent.click(within(screen.getByRole('region', { name: 'Full menu' })).getAllByRole('button', { name: `Add ${dish.name}` })[0]);
   const dialog = await screen.findByRole('dialog', { name: 'Start a new cart?' });
   expect(dialog.textContent).toContain('Your cart has food from Rice kitchen. Adding this will remove it.');
   const keep = within(dialog).getByRole('button', { name: 'Keep current cart' });
@@ -147,7 +175,8 @@ it('uses the returned quantity for Add, increase, decrease and removal', async (
 it('shows Closed now instead of Add for a closed restaurant', async () => {
   menu.restaurant = { ...restaurant, is_open: false };
   await mount();
-  expect(screen.getAllByText(/Closed now/)).toHaveLength(3);
+  expect(screen.getByText(`Closed now · ${restaurant.open_hours}`)).toBeTruthy();
+  for (const card of screen.getAllByRole('article')) expect(within(card).getByText('Closed now')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
 });
 
@@ -190,12 +219,13 @@ it('searches within the menu, filters vegetarian dishes and sorts by server valu
   expect(screen.getAllByRole('article')[0].textContent).toContain('Egg rice');
   fireEvent.change(screen.getByLabelText('Sort dishes'), { target: { value: 'recommended' } });
   expect(screen.getAllByRole('article')[0].textContent).toContain('₹343');
-  fireEvent.click(screen.getByLabelText('Veg only'));
+  fireEvent.click(screen.getByRole('button', { name: 'Veg only' }));
   expect(screen.queryByRole('heading', { name: 'Egg rice' })).toBeNull();
   fireEvent.change(screen.getByLabelText('Search within the menu'), { target: { value: 'missing dish' } });
   expect(screen.getByText(/No dishes match/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Clear menu filters' }));
-  expect(screen.getAllByRole('article')).toHaveLength(3);
+  expect(within(screen.getByRole('region', { name: 'Full menu' })).getAllByRole('article')).toHaveLength(3);
+  expect(screen.getByRole('region', { name: 'Recommended' })).toBeTruthy();
 });
 
 it('loads the menu again when the profile changes', async () => {
@@ -204,7 +234,7 @@ it('loads the menu again when the profile changes', async () => {
   menu = { ...menu, profile_rules: { diet: 'jain', allergens: [] }, dishes: [] };
   vi.mocked(fetch).mockImplementation((url, init) => url === '/api/me' ? Promise.resolve(Response.json({ ...profile, diet: 'jain' })) : original(url, init));
   await act(async () => store.refreshUser());
-  expect(await screen.findByText('Showing dishes that fit: Jain')).toBeTruthy();
+  expect(await screen.findByText('Checked for: Jain')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: dish.name })).toBeNull();
   expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/browse/R1')).toHaveLength(2);
 });
@@ -213,6 +243,44 @@ it('gives an unknown restaurant a helpful route home', async () => {
   missing = true; await mount();
   expect(screen.getByRole('link', { name: 'Browse restaurants' }).getAttribute('href')).toBe('/');
   expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
+});
+
+it('keeps an empty menu helpful without recommendations or Add controls', async () => {
+  menu.dishes = [];
+  await mount();
+  expect(screen.getByText('No dishes are available for your current preferences. Browse another restaurant or check back later.')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Recommended' })).toBeNull();
+  expect(screen.queryByRole('navigation', { name: 'Foods in this menu' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Browse restaurants' }).getAttribute('href')).toBe('/');
+});
+
+it('keeps differing allergens beside their own variants', async () => {
+  menu.dishes = [{ ...dish, name: 'Dosa (Regular)', eta_minutes: 25 }, { ...dish, id: 'large', name: 'Dosa (Large)', allergens: ['dairy'], eta_minutes: 30 }];
+  await mount();
+  const rows = within(screen.getByRole('region', { name: 'Full menu' })).getAllByRole('article');
+  expect(within(rows[0]).getByText('Contains gluten')).toBeTruthy();
+  expect(within(rows[0]).queryByText('Contains dairy')).toBeNull();
+  expect(within(rows[1]).getByText('Contains dairy')).toBeTruthy();
+  expect(within(rows[1]).queryByText('Contains gluten')).toBeNull();
+});
+
+it('traps focus in the mobile food list and returns to Menu on Escape', async () => {
+  await mount();
+  const trigger = screen.getByRole('button', { name: 'Menu' });
+  trigger.focus(); fireEvent.click(trigger);
+  const dialog = screen.getByRole('dialog', { name: 'Menu' });
+  const close = within(dialog).getByRole('button', { name: 'Close menu' });
+  expect(document.activeElement).toBe(close);
+  fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(within(dialog).getAllByRole('link').at(-1));
+  fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+  expect(document.activeElement).toBe(close);
+  expect(document.body.style.overflow).toBe('hidden');
+  fireEvent.keyDown(close, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(document.body.style.overflow).toBe('');
 });
 
 it('offers a working retry after a menu connection error', async () => {
@@ -246,7 +314,10 @@ it.each([
   menu.restaurant = { ...restaurant, open_hours: hours, is_open: open };
   const view = await mount();
   const header = view.container.querySelector('header')!;
-  expect(header.querySelector('p')?.textContent?.replace('20 minutes', '')).toContain(`South Indian · ★ 4.5 · 20 min · ${expected}`);
+  expect(within(header).getByText('South Indian')).toBeTruthy();
+  expect(within(header).getByLabelText('4.5 out of 5')).toBeTruthy();
+  expect(within(header).getByText('20 min')).toBeTruthy();
+  expect(within(header).getByText(expected)).toBeTruthy();
   expect(header.querySelectorAll('p')).toHaveLength(1);
   expect(within(header).getByText('20 minutes', { selector: '.sr-only' })).toBeTruthy();
   expect(document.title).toBe('Dosa stall · Twiggy');
@@ -260,7 +331,7 @@ it.each([
 ])('explains hidden dishes without counting overlaps: %s, %s', async (diet, allergy, expected) => {
   menu.hidden_by_reason = { DIET_BLOCKED: diet, ALLERGEN_BLOCKED: allergy };
   await mount();
-  const note = screen.getByText('Showing dishes that fit: vegetarian, no peanuts').parentElement!;
+  const note = screen.getByText('Checked for: vegetarian, no peanuts').parentElement!;
   if (expected) expect(within(note).getByText(expected)).toBeTruthy();
   else expect(note.textContent).not.toContain('hidden');
   expect(note.textContent).not.toMatch(/\d+–\d+/);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Home from '@/app/page';
 import Shell from '@/components/shell';
 import { StoreProvider, useGenieSession, useStore } from '@/components/store';
@@ -22,12 +22,38 @@ it('lets a guest browse Bengaluru and choose among six cities', async () => {
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Order food in Bengaluru' })).toBeTruthy();
   expect(screen.getByRole('combobox', { name: 'City' }).querySelectorAll('option')).toHaveLength(6);
-  expect(await screen.findByRole('link', { name: /Dosa stall/ })).toBeTruthy();
+  const menu = await within(screen.getByRole('region', { name: 'Restaurants open now' })).findByRole('link', { name: /Dosa stall/ });
+  expect(new URL(menu.getAttribute('href')!, 'https://twiggy.test').searchParams.get('city')).toBe('Bengaluru');
+});
+
+it.each([
+  ['jain', ['Idli', 'Rasmalai']],
+  ['eggetarian', ['Brownie']],
+] as const)('keeps craving choices appropriate for %s diets', async (diet, expected) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json({ ...profile, diet }) : url === '/api/cart' ? Response.json({ items: [] }) : Response.json({ restaurants: [], reason: null })));
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  await screen.findByText('Delivering to Bengaluru ·');
+  const tiles = within(screen.getByRole('region', { name: "What's on your mind?" }));
+  for (const name of expected) expect(tiles.getByRole('link', { name })).toBeTruthy();
+  expect(tiles.queryByRole('link', { name: 'Butter Chicken' })).toBeNull();
+  expect(tiles.queryByRole('link', { name: 'Fish' })).toBeNull();
+  if (diet === 'jain') expect(tiles.getAllByRole('link')).toHaveLength(2);
+});
+
+it.each([['rating', 'A'], ['fastest', 'B'], ['price', 'C']] as const)('sorts restaurants by %s server values', async (sort, first) => {
+  navigation.query = new URLSearchParams({ q: 'food', sort });
+  const values = [{ name: 'A', rating: 4.9, eta_minutes: 40, from_price: 300 }, { name: 'B', rating: 4.5, eta_minutes: 10, from_price: 200 }, { name: 'C', rating: 4, eta_minutes: 30, from_price: 100 }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 401 }) : Response.json({ restaurants: values.map(value => ({ ...value, restaurant: { ...restaurant, id: value.name, name: value.name }, matches: [] })), reason: null })));
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  const links = await screen.findAllByRole('link', { name: /View menu/ });
+  expect(within(links[0]).getByRole('heading', { name: first })).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.find(([url]) => String(url).startsWith('/api/browse'))?.[0]).not.toContain('sort=');
 });
 
 it('makes both chip rows focusable for native keyboard scrolling', async () => {
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
-  await screen.findByRole('link', { name: /Dosa stall/ });
+  await within(screen.getByRole('region', { name: 'Restaurants open now' })).findByRole('link', { name: /Dosa stall/ });
+  fireEvent.click(screen.getByText('Cuisines', { selector: 'summary' }));
   for (const name of ['Cuisines', 'Restaurant filters']) {
     const row = screen.getByRole('group', { name });
     expect(row.tabIndex).toBe(0);
@@ -54,9 +80,10 @@ it('keeps city, cuisine and filters in the URL and restores them after navigatio
   const page = await Home({ searchParams: Promise.resolve({}) });
   const view = render(<StoreProvider>{page}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Results for “rice”' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Pure veg dishes' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Pure veg' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(screen.getByText('Cuisines', { selector: 'summary' }));
   expect(screen.getByRole('button', { name: 'Biryani' }).getAttribute('aria-pressed')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: 'Under 30 minutes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Under 30 min' }));
   const next = new URL(navigation.push.mock.lastCall![0], 'https://twiggy.test');
   expect(next.searchParams.get('city')).toBe('Delhi');
   expect(next.searchParams.get('q')).toBe('rice');
@@ -65,7 +92,7 @@ it('keeps city, cuisine and filters in the URL and restores them after navigatio
   navigation.query = new URLSearchParams('city=Pune');
   view.rerender(<StoreProvider>{page}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Order food in Pune' })).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Pure veg dishes' }).getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByRole('button', { name: 'Pure veg' }).getAttribute('aria-pressed')).toBe('false');
 });
 
 it('ignores an older search reply after the new search finishes', async () => {
@@ -112,7 +139,7 @@ it('shows matching dishes outside the restaurant link and orders closed cards la
   const add = await screen.findByRole('button', { name: `Add ${dish.name}` });
   expect(add.closest('a')).toBeNull();
   expect(screen.getByRole('img', { name: 'Vegetarian' })).toBeTruthy();
-  const cards = screen.getAllByRole('link', { name: /from ₹/ });
+  const cards = screen.getAllByRole('link', { name: /View menu/ });
   expect(cards[0].textContent).toContain('Dosa stall');
   expect(cards[1].textContent).toContain('Closed');
   fireEvent.click(add);
@@ -122,9 +149,44 @@ it('shows matching dishes outside the restaurant link and orders closed cards la
 it('fills Genie with the banner example without sending', async () => {
   function Draft() { const { prompt } = useGenieSession(); const { genieOpen } = useStore(); return <output>{genieOpen ? prompt?.text : ''}</output>; }
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}<Draft /></StoreProvider>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Ask Genie' }));
-  expect(screen.getByText('something spicy under ₹300', { selector: 'output' })).toBeTruthy();
+  const field = await screen.findByPlaceholderText('Something spicy under ₹300');
+  fireEvent.change(field, { target: { value: 'Dosa for two under ₹500' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
+  expect(screen.getByText('Dosa for two under ₹500', { selector: 'output' })).toBeTruthy();
+  expect(screen.getByText('Genie only suggests food that fits your diet, allergies and budget.')).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it('shows real craving links in order, keeping the city and hiding diet-blocked tiles', async () => {
+  navigation.query = new URLSearchParams('city=Pune');
+  const view = render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  const cravings = await screen.findByRole('region', { name: "What's on your mind?" });
+  expect(within(cravings).getAllByRole('link').map(link => link.textContent)).toEqual(['Dosa', 'Biryani', 'Pav Bhaji', 'Noodles', 'Paneer', 'Pani Puri', 'Idli', 'Butter Chicken', 'Thali', 'Chole Bhature', 'Fried Rice', 'Fish', 'Salad', 'Gulab Jamun', 'Brownie', 'Rasmalai']);
+  for (const link of within(cravings).getAllByRole('link')) expect(new URL(link.getAttribute('href')!, 'https://twiggy.test').searchParams.get('city')).toBe('Pune');
+  view.unmount();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((url, init) => url === '/api/me' ? Promise.resolve(Response.json(profile)) : url === '/api/cart' ? Promise.resolve(Response.json({ items: [] })) : original(url, init));
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  await screen.findByText('Delivering to Bengaluru ·');
+  const safe = screen.getByRole('region', { name: "What's on your mind?" });
+  for (const name of ['Butter Chicken', 'Fish', 'Brownie']) expect(within(safe).queryByRole('link', { name })).toBeNull();
+});
+
+it('sorts loaded results without another request and caps top rated at eight open restaurants', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 401 }) : Response.json({ restaurants: Array.from({ length: 10 }, (_, i) => ({ restaurant: { ...restaurant, id: String(i), name: `Kitchen ${i}`, rating: 5 - i / 10, is_open: i !== 0 }, eta_minutes: 40 - i, from_price: 300 - i, matches: [] })), reason: null })));
+  const page = await Home({ searchParams: Promise.resolve({}) });
+  const view = render(<StoreProvider>{page}</StoreProvider>);
+  const top = await screen.findByRole('region', { name: 'Top rated in Bengaluru' });
+  await waitFor(() => expect(within(top).getAllByRole('link')).toHaveLength(8));
+  expect(within(top).getAllByRole('link')[0].textContent).toContain('Kitchen 1');
+  const requests = vi.mocked(fetch).mock.calls.length;
+  fireEvent.change(screen.getByLabelText('Sort restaurants'), { target: { value: 'price' } });
+  navigation.query = new URLSearchParams(new URL(navigation.push.mock.lastCall![0], 'https://twiggy.test').search);
+  view.rerender(<StoreProvider>{page}</StoreProvider>);
+  const open = screen.getByRole('region', { name: 'Restaurants open now' });
+  expect(within(open).getAllByRole('link')[0].textContent).toContain('Kitchen 9');
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
+  expect(screen.getByRole('region', { name: 'Closed now' }).textContent).toContain('Kitchen 0');
 });
 
 it.each([true, false])('keeps undeliverable search dishes readable and only lets guests Add (signed in: %s)', async signedIn => {
@@ -188,7 +250,7 @@ it('offers a working retry when the restaurant list cannot load', async () => {
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
   expect((await screen.findByRole('alert')).textContent).toMatch(/connection.*try again/i);
   failing = false; fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-  expect(await screen.findByRole('link', { name: /Dosa stall/ })).toBeTruthy();
+  expect((await within(screen.getByRole('region', { name: 'Restaurants open now' })).findByRole('link', { name: /Dosa stall/ }))).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
