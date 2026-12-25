@@ -89,13 +89,13 @@ it('does not loop if the retried PATCH also reports a missing dish', async () =>
 
 it('synchronizes the shared cart with an open bill and raises an externally added dish from one to two', async () => {
   render(<StoreProvider><Cart /><SharedCart /></StoreProvider>);
-  const review = await screen.findByRole('button', { name: 'Review order' });
+  const review = await screen.findByRole('button', { name: /^Review order · ₹/ });
   serverCart = { ...cart, items: [...cart.items, secondItem], total: 686 };
   fireEvent.click(review);
   await screen.findByRole('region', { name: 'Review your order' });
   expect.soft(sharedCart()).toEqual(serverCart);
   fireEvent.click(within(screen.getByRole('group', { name: 'Idli quantity' })).getByRole('button', { name: /Increase/ }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Review order' }).hasAttribute('disabled')).toBe(false));
+  await waitFor(() => expect(screen.getByRole('button', { name: /^Review order · ₹/ }).hasAttribute('disabled')).toBe(false));
   expect(serverCart.items.find(item => item.dish.id === 'D0002')?.quantity).toBe(2);
   expect(sharedCart()).toEqual(serverCart);
 });

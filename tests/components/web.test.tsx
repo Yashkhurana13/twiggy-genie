@@ -212,13 +212,13 @@ describe('account pages', async () => {
   });
   it('switches to account creation and hides the shared credentials until returning to sign in', async () => {
     await render(<Landing demoAccount={demoAccount} next="/cart" />);
-    fireEvent.click(screen.getByRole('button', { name: 'New to Twiggy? Create an account' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Create account' }));
     expect(screen.getByRole('heading', { name: 'Create account' })).toBeTruthy();
     expect(screen.getByLabelText('Name')).toBeTruthy();
     expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('new-password');
     expect(screen.queryByRole('button', { name: 'Fill in for me' })).toBeNull();
     expect(screen.queryByText(demoAccount.email)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Already have an account? Sign in' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sign in' }));
     expect(screen.getByRole('button', { name: 'Fill in for me' })).toBeTruthy();
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('current-password');
@@ -237,14 +237,14 @@ describe('account pages', async () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ash' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"name":"Ash"') })));
-    fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    fireEvent.change(screen.getByLabelText('App name'), { target: { value: 'Desktop' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create access key' }));
     await screen.findByText('twg_one_time_secret');
     expect(screen.getByLabelText('Claude Desktop setup').textContent).toContain('mcp-remote');
     expect(screen.getByLabelText('MCP Inspector setup').textContent).toContain('@modelcontextprotocol/inspector');
-    fireEvent.click(screen.getByRole('button', { name: 'I saved my token' }));
+    fireEvent.click(screen.getByRole('button', { name: 'I saved my access key' }));
     expect(screen.queryByText('twg_one_time_secret')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke Laptop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Laptop' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/tokens/${token.id}`, expect.objectContaining({ method: 'DELETE' })));
   });
   it('shows order history and cancels only through the order endpoint', async () => {
@@ -362,21 +362,21 @@ describe('resilience and keyboard use', async () => {
     await act(async () => events.onerror?.());
     expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
     await act(async () => events.dispatchEvent(new MessageEvent('status', { data: JSON.stringify({ ...order, status: 'ACCEPTED' }) })));
-    expect(screen.getByText('Accepted')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Order progress' })).getByText('Accepted')).toBeTruthy();
     expect(screen.getAllByRole('article', { name: 'Order O1' })).toHaveLength(1);
   });
   it('shows a settings load error without enabling an empty profile save', async () => {
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
     await render(<Settings />); await within(screen.getByRole('region', { name: 'Your details' })).findByRole('alert');
     expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
-    expect(screen.queryByLabelText('Diet')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Diet' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
   });
   it('copies setup text through the clipboard and never saves a token in browser storage', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     await render(<Settings />); await screen.findByDisplayValue('Asha');
-    fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } }); fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+    fireEvent.change(screen.getByLabelText('App name'), { target: { value: 'Desktop' } }); fireEvent.click(screen.getByRole('button', { name: 'Create access key' }));
     await screen.findByText('twg_one_time_secret'); fireEvent.click(screen.getByRole('button', { name: 'Copy Claude Desktop setup' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Authorization: Bearer twg_one_time_secret')));
     expect(localStorage.length).toBe(0); expect(sessionStorage.length).toBe(0);
@@ -528,27 +528,27 @@ describe('real account contracts', async () => {
     let finishTokens: (response: Response) => void = () => {};
     vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => { if (url === '/api/me') finishProfiles.push(resolve); else if (url === '/api/tokens') finishTokens = resolve; })));
     await render(<Settings />);
-    expect(screen.queryByLabelText('Diet')).toBeNull(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Diet' })).toBeNull(); expect(screen.queryByLabelText('App name')).toBeNull();
     await act(async () => finishProfiles.forEach(resolve => resolve(Response.json(profile))));
-    expect(screen.getByDisplayValue('Asha')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    expect(screen.getByDisplayValue('Asha')).toBeTruthy(); expect(screen.queryByLabelText('App name')).toBeNull();
     await act(async () => finishTokens(Response.json([token])));
-    expect(screen.getByLabelText('Token label')).toBeTruthy();
+    expect(screen.getByLabelText('App name')).toBeTruthy();
   });
   it('retries a failed profile load without offering editable defaults', async () => {
     const fetcher = vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 503 }) : Response.json([token]));
     vi.stubGlobal('fetch', fetcher); await render(<Settings />);
     const panel = screen.getByRole('region', { name: 'Your details' });
     await within(panel).findByRole('alert');
-    expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect(within(panel).queryByRole('group', { name: 'Diet' })).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save changes' })).toBeNull();
     fetcher.mockImplementation(async (url: string) => Response.json(url === '/api/me' ? profile : [token]));
     fireEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
-    await screen.findByDisplayValue('Asha'); expect(screen.getByLabelText('Diet')).toBeTruthy();
+    await screen.findByDisplayValue('Asha'); expect(screen.getByRole('group', { name: 'Diet' })).toBeTruthy();
   });
   it('hides the token form on failure while leaving a successfully loaded profile usable', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json(profile) : new Response('', { status: 503 })));
     await render(<Settings />); await screen.findByDisplayValue('Asha');
-    const panel = screen.getByRole('region', { name: 'Connect other AI apps' });
-    expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
+    const panel = screen.getByRole('region', { name: 'Connected apps' });
+    expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('App name')).toBeNull();
     expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
   it('maps camelCase profile reads to the real PATCH fields without a user id', async () => {
@@ -558,11 +558,12 @@ describe('real account contracts', async () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
   });
   it('sends signup with the real strict field names', async () => {
-    await render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New to Twiggy? Create an account' }));
+    await render(<Landing />); fireEvent.click(screen.getByRole('tab', { name: 'Create account' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
-    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'asha@example.com' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secretpassword' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
     const expected: SignUpInput = { email: 'asha@example.com', password: 'secretpassword', name: 'Asha', diet: 'veg', allergens: [], budget: null, city: 'Bengaluru', address_text: 'MG Road' };
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/signup', expect.objectContaining({ method: 'POST', body: JSON.stringify(expected) })));
@@ -682,8 +683,8 @@ it('handles nullable token labels and leaves revoked tokens out of active connec
     { ...token, id: 'adfc4082-a714-4f63-adf1-0265d466bd9d', label: 'Old connection', revoked_at: '2026-12-24T00:00:00Z' },
   ]) : original(url, init)));
   await render(<Settings />);
-  expect(await screen.findByRole('button', { name: 'Revoke MCP token' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Revoke Old connection' })).toBeNull();
+  expect(await screen.findByRole('button', { name: 'Disconnect app' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Disconnect Old connection' })).toBeNull();
 });
 
 
@@ -732,12 +733,12 @@ it('shows the MCP address and copies it before a token is created', async () => 
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   await render(<Settings />);
-  const copy = await screen.findByRole('button', { name: 'Copy MCP address' });
+  const copy = await screen.findByRole('button', { name: 'Copy connection address' });
   expect(screen.getByText(`${window.location.origin}/mcp`)).toBeTruthy();
-  expect(screen.getByText('Your app will ask for this as a bearer token.')).toBeTruthy();
+  expect(screen.getByText('Paste the access key when your app asks for a bearer token.')).toBeTruthy();
   fireEvent.click(copy);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/mcp`));
-  expect(screen.queryByRole('button', { name: 'Copy token' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Copy access key' })).toBeNull();
 });
 
 it('subdues earlier options while leaving still-offered dishes usable', async () => {

@@ -42,13 +42,13 @@ it('saves account changes and refreshes the store user', async () => {
 it('redirects the old settings path to account', async () => {
   const { default: Page } = await import('@/app/settings/page'); expect(() => Page()).toThrow('Redirect: /account');
 });
-it('puts current orders before simple past rows and tracks only current orders', async () => {
+it('puts current orders before past cards and tracks only current orders', async () => {
   const { container, unmount } = render(<StoreProvider><Orders /></StoreProvider>);
   await screen.findByRole('heading', { name: 'Your food is being prepared' });
   const current = screen.getByRole('region', { name: 'Current orders' }); const past = screen.getByRole('region', { name: 'Past orders' });
   expect(current.compareDocumentPosition(past) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(current).getByRole('list', { name: 'Order progress' }).children).toHaveLength(5);
-  expect(within(current).getByText('On the way')).toBeTruthy(); expect(within(past).queryByRole('article')).toBeNull();
+  expect(within(current).getByText('On the way')).toBeTruthy(); expect(within(past).getByRole('article', { name: 'Order old' })).toBeTruthy();
   expect(past.querySelector('a')?.getAttribute('href')).toBe('/orders/old');
   await waitFor(() => expect(Events.instances).toHaveLength(1)); expect(container.textContent).not.toMatch(/demo/i);
   unmount(); expect(Events.instances[0].close).toHaveBeenCalled();
@@ -160,9 +160,9 @@ it('keeps profile success and token failure beside their own actions', async () 
   const save = await screen.findByRole('button', { name: 'Save changes' });
   fireEvent.click(save);
   expect(await within(save.parentElement!).findByText('Changes saved')).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Laptop' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
-  const tokens = screen.getByRole('region', { name: 'Connect other AI apps' });
+  fireEvent.change(screen.getByLabelText('App name'), { target: { value: 'Laptop' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create access key' }));
+  const tokens = screen.getByRole('region', { name: 'Connected apps' });
   expect(await within(tokens).findByRole('alert')).toBeTruthy();
   expect(within(screen.getByRole('region', { name: 'Your details' })).queryByRole('alert')).toBeNull();
 });

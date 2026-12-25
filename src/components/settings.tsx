@@ -1,13 +1,14 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ALLERGENS, CITIES, DIETS, type Profile } from '@/core/types';
+import { CITIES, type Profile } from '@/core/types';
 import { useRouter } from 'next/navigation';
 import { api, requiresSignIn, type McpToken } from '@/lib/chat-client';
-import { ErrorNotice } from './ui';
+import { Button, ErrorNotice, Skeleton } from './ui';
+import { Icon, type IconName } from './icons';
 import styles from './settings.module.css';
 import { useStore } from './store';
 import { orderDate } from './order-card';
-import { profileInput, type ProfileFields } from './profile-form';
+import { FoodPreferences, profileInput, type ProfileFields } from './profile-form';
 
 function editableProfile(p: Profile): ProfileFields {
   return { name: p.name.replace(/^(Vegetarian|Jain|Non-vegetarian) demo$/, '$1'), diet: p.diet, allergens: p.allergens, city: p.city, defaultBudget: p.defaultBudget, addressText: p.addressText };
@@ -15,6 +16,7 @@ function editableProfile(p: Profile): ProfileFields {
 export default function Settings() {
   const router = useRouter();
   const { refreshUser, signInPath } = useStore();
+  const [section, setSection] = useState('profile');
   const [profile, setProfile] = useState<ProfileFields | null>(null);
   const [tokens, setTokens] = useState<McpToken[] | null>(null);
   const [profileError, setProfileError] = useState('');
@@ -89,63 +91,69 @@ export default function Settings() {
   const inspector = `npx @modelcontextprotocol/inspector\nTransport: Streamable HTTP\nURL: ${endpoint}\nHeader: Authorization: Bearer ${secret}`;
   return <main id="main" className={`page-content ${styles.page}`}>
     <div className="page-title"><h1>Account</h1><p className="muted">Manage your details, food preferences and connected apps.</p></div>
-    <div className="settings-grid">
-      <section className="settings-panel" aria-labelledby="profile-title">
-        <h2 id="profile-title">Your details</h2>
+    <div className={styles.layout}>
+      <nav className={styles.menu} aria-label="Account sections">
+        {([['profile', 'Profile', 'user'], ['preferences', 'Food preferences', 'leaf'], ['address', 'Address', 'pin'], ['connections', 'Connected apps', 'package']] as const).map(([id, name, icon]) => <a key={id} href={`#${id}`} aria-current={section === id ? 'location' : undefined} onClick={() => setSection(id)}><Icon name={icon as IconName} />{name}</a>)}
+        <Button variant="text" className={styles.signout} disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); }, 'signout')}>Sign out</Button>{note('signout')}
+      </nav>
+      <div className={styles.content}>
+      <section className={styles.profile} aria-label="Your details">
         <ErrorNotice message={profileError} />
-        {profileError ? <button className="button secondary" onClick={() => { setProfileError(''); setProfileRetry(n => n + 1); }}>Try again</button>
-          : profile === null ? <p role="status">Getting your profile…</p>
+        {profileError ? <Button variant="secondary" onClick={() => { setProfileError(''); setProfileRetry(n => n + 1); }}>Try again</Button>
+          : profile === null ? <Skeleton variant="dish-card" label="Getting your profile…" />
           : <form onSubmit={e => { e.preventDefault(); void run(saveProfile, 'profile'); }}>
-            <fieldset className={styles.fields} disabled={busy}>
-              <label>Name<input autoComplete="name" required maxLength={100} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} /></label>
-              <label>City<select value={profile.city} onChange={e => setProfile({ ...profile, city: e.target.value as Profile['city'], lat: undefined, lng: undefined })}>{CITIES.map(city => <option key={city}>{city}</option>)}</select></label>
-              <label>Delivery address<textarea required autoComplete="street-address" maxLength={500} rows={2} value={profile.addressText} onChange={e => setProfile({ ...profile, addressText: e.target.value })} /></label>
-            </fieldset>
-            <section aria-labelledby="preferences-title" className={styles.preferences}>
-              <h2 id="preferences-title">Food preferences</h2><p className="muted">These are your usual preferences. You can add limits for an order in Genie.</p>
+            <section id="profile" aria-labelledby="profile-title" className={styles.panel}>
+              <h2 id="profile-title">Profile</h2><p className="muted">The name we’ll use for your orders.</p>
+              <fieldset className={styles.fields} disabled={busy}><label>Name<input autoComplete="name" required maxLength={100} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} /></label></fieldset>
+            </section>
+            <section id="preferences" aria-labelledby="preferences-title" className={styles.panel}>
+              <h2 id="preferences-title">Food preferences</h2><p className="muted">We check your food against these preferences. You can add limits for an order in Genie.</p>
+              <FoodPreferences value={profile} onChange={setProfile} disabled={busy} />
+            </section>
+            <section id="address" aria-labelledby="address-title" className={styles.panel}>
+              <h2 id="address-title">Address</h2><p className="muted">Where your food should arrive.</p>
               <fieldset className={styles.fields} disabled={busy}>
-                <label>Diet<select value={profile.diet} onChange={e => setProfile({ ...profile, diet: e.target.value as Profile['diet'] })}>{DIETS.map(diet => <option value={diet} key={diet}>{({ veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'Non-vegetarian' })[diet]}</option>)}</select></label>
-                <fieldset className={styles.allergies}><legend>Allergies (leave empty if none)</legend>{ALLERGENS.map(allergen => <label key={allergen}><input type="checkbox" checked={profile.allergens.includes(allergen)} onChange={e => setProfile({ ...profile, allergens: e.target.checked ? [...profile.allergens, allergen] : profile.allergens.filter(a => a !== allergen) })} />{allergen.replace('_', ' ')}</label>)}</fieldset>
-                <label>Usual budget (₹, optional)<input type="number" min="0" max="2147483647" step="1" value={profile.defaultBudget ?? ''} onChange={e => setProfile({ ...profile, defaultBudget: e.target.value === '' ? null : Number(e.target.value) })} /></label>
+                <label>City<select value={profile.city} onChange={e => setProfile({ ...profile, city: e.target.value as Profile['city'], lat: undefined, lng: undefined })}>{CITIES.map(city => <option key={city}>{city}</option>)}</select></label>
+                <label>Delivery address<textarea required autoComplete="street-address" maxLength={500} rows={2} value={profile.addressText} onChange={e => setProfile({ ...profile, addressText: e.target.value })} /></label>
               </fieldset>
             </section>
-            <div className={styles.saveActions}><button className="button primary" disabled={busy}>Save changes</button>{note('profile')}</div>
+            <div className={styles.saveActions}><Button type="submit" busy={busy && noteTarget === 'profile'} disabled={busy}>Save changes</Button>{note('profile')}</div>
           </form>}
       </section>
-      <section className="settings-panel token-panel" aria-labelledby="token-title">
-        <h2 id="token-title">Connect other AI apps</h2>
-        <p className="muted">Use the MCP address and a token to let an AI app find food and manage orders with your Twiggy account. New tokens are shown once. Keep them private, and revoke a token to disconnect an app.</p>
+      <section id="connections" className={`settings-panel token-panel ${styles.panel}`} aria-labelledby="token-title">
+        <h2 id="token-title">Connected apps</h2>
+        <p className="muted">Connect an AI app to find food and manage orders with your Twiggy account. Create a private access key for each app. We show a new key once; save it somewhere safe. Disconnect an app by revoking its key.</p>
         <ErrorNotice message={tokenError} />
         {tokenError ? <button className="button secondary" onClick={() => { setTokenError(''); setTokenRetry(n => n + 1); }}>Try again</button>
-          : tokens === null ? <p role="status">Getting your connections…</p>
+          : tokens === null ? <Skeleton label="Getting your connections…" />
           : <>
-            <div className="mcp-address"><strong>MCP address</strong><code>{endpoint}</code><button className="button secondary" disabled={busy} onClick={() => copy(endpoint, 'address', 'MCP address copied.')}>Copy MCP address</button>{note('address')}</div>
+            <div className="mcp-address"><strong>Connection address (MCP)</strong><code>{endpoint}</code><button className="button secondary" disabled={busy} onClick={() => copy(endpoint, 'address', 'MCP address copied.')}>Copy connection address</button>{note('address')}</div>
             <form className="token-form" onSubmit={e => { e.preventDefault(); void run(createToken, 'create-token'); }}>
-              <label>Token label<input required maxLength={80} placeholder="e.g. My laptop" disabled={busy || Boolean(secret)} value={label} onChange={e => setLabel(e.target.value)} /></label>
-              <button className="button primary" disabled={busy || Boolean(secret) || !label.trim()}>Create token</button>
+              <label>App name<input required maxLength={80} placeholder="e.g. My laptop" disabled={busy || Boolean(secret)} value={label} onChange={e => setLabel(e.target.value)} /></label>
+              <button className="button primary" disabled={busy || Boolean(secret) || !label.trim()}>Create access key</button>
             </form>{note('create-token')}
-            <p className="fine-print">Your app will ask for this as a bearer token.</p>
+            <p className="fine-print">Paste the access key when your app asks for a bearer token.</p>
             {secret && <section className="token-secret" aria-label="New token">
               <h3>Save this now. It won’t be shown again.</h3><code className="secret-value">{secret}</code>
-              <button className="button secondary" disabled={busy} onClick={() => copy(secret, 'copy-token')}>Copy token</button>{note('copy-token')}
+              <button className="button secondary" disabled={busy} onClick={() => copy(secret, 'copy-token')}>Copy access key</button>{note('copy-token')}
               <h3>Claude Desktop</h3><p>Add this to your Claude Desktop MCP configuration, then restart Claude Desktop.</p>
               <pre aria-label="Claude Desktop setup">{desktop}</pre><button className="button secondary" disabled={busy} onClick={() => copy(desktop, 'desktop')}>Copy Claude Desktop setup</button>{note('desktop')}
               <h3>MCP Inspector</h3><pre aria-label="MCP Inspector setup">{inspector}</pre>
               <button className="button secondary" disabled={busy} onClick={() => copy(inspector, 'inspector')}>Copy Inspector setup</button>{note('inspector')}
-              <button className="button primary full" disabled={busy} onClick={() => setSecret('')}>I saved my token</button>
+              <button className="button primary full" disabled={busy} onClick={() => setSecret('')}>I saved my access key</button>
             </section>}
             <ul className="token-list">{tokens.map(token => <li key={token.id}>
               <div><strong>{token.label || 'MCP token'}</strong><small>Expires {orderDate(token.expires_at)}</small></div>
-              <div><button className="text-button danger" aria-label={`Revoke ${token.label || 'MCP token'}`} disabled={busy} onClick={() => run(async () => {
+              <div><button className="text-button danger" aria-label={`Disconnect ${token.label || 'app'}`} disabled={busy} onClick={() => run(async () => {
                 await api(`/api/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' });
                 setTokens(items => items?.filter(item => item.id !== token.id) ?? null); setSecret(''); setStatus('Token revoked.');
-              }, `revoke:${token.id}`)}>Revoke</button>{note(`revoke:${token.id}`)}</div>
+              }, `revoke:${token.id}`)}>Disconnect</button>{note(`revoke:${token.id}`)}</div>
             </li>)}</ul>
             {noteTarget.startsWith('revoke:') && !tokens.some(token => `revoke:${token.id}` === noteTarget) && note(noteTarget)}
-            {!tokens.length && <p className="fine-print">No connections yet. Create a token to get started.</p>}
+            {!tokens.length && <p className="fine-print">No connections yet. Add an app name and create an access key to get started.</p>}
           </>}
       </section>
     </div>
-    <button className="button secondary signout" disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); }, 'signout')}>Sign out</button>{note('signout')}
+    </div>
   </main>;
 }
