@@ -19,6 +19,8 @@ const demoAccount = DEMO_ACCOUNT;
 let push: (event: GenieEvent) => void;
 let turnBody: unknown;
 let serverCart: CartOut;
+let savedReply: string;
+let spokenLanguage: string;
 const navigate = vi.fn();
 const replace = vi.fn();
 const router = { push: navigate, replace };
@@ -42,12 +44,15 @@ class FakeEvents extends EventTarget {
 }
 beforeEach(() => {
   installDialogSupport();
+  localStorage.clear();
+  savedReply = ''; spokenLanguage = 'en-IN';
   vi.clearAllMocks();
   serverCart = { ...cart, items: [], total: 0 };
   push = undefined as unknown as typeof push;
   FakeEvents.instances = [];
   vi.stubGlobal('EventSource', FakeEvents);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/voice/speak') return Response.json({ text: savedReply, language: spokenLanguage });
     if (url === '/api/chat' && init?.method === 'POST') {
       turnBody = JSON.parse(init.body as string);
       return new Response(new ReadableStream({ start(c) { push = e => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); } }));
@@ -69,6 +74,8 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 async function send() { fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'spicy dosa' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' })); await waitFor(() => expect(push).toBeTypeOf('function')); }
 async function emit(...events: GenieEvent[]) { await act(async () => { events.forEach(e => {
+  if (e.type === 'text') savedReply += e.text;
+  if (e.type === 'question') savedReply += e.question;
   if (e.type === 'cart') serverCart = e.cart;
   if (e.type === 'preview') serverCart = e.preview;
   if (e.type === 'order' && e.order.status === 'PLACED' && turnBody && typeof turnBody === 'object' && (('action' in turnBody && turnBody.action === 'confirm') || ('text' in turnBody && turnBody.text === 'yes'))) serverCart = { ...cart, items: [], total: 0 };
@@ -257,6 +264,7 @@ describe('account pages', async () => {
 });
 
 describe('voice', async () => {
+  beforeEach(() => localStorage.setItem('twiggy:voice-consent', 'accepted'));
   class Microphone {
     static latest: Microphone;
     lang = ''; interimResults = false; continuous = false;
@@ -270,7 +278,8 @@ describe('voice', async () => {
     lang = ''; onend: (() => void) | null = null; onerror: (() => void) | null = null;
     constructor(public text: string) {}
   }
-  it('shows what was heard, supports Hindi, and keeps the microphone off throughout speech output', async () => {
+  it('keeps browser dictation for review, supports Hindi, and reads the saved reply after done', async () => {
+    spokenLanguage = 'hi-IN';
     vi.stubGlobal('SpeechRecognition', Microphone);
     vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
     let spoken: Utterance | undefined;
@@ -289,9 +298,10 @@ describe('voice', async () => {
     await waitFor(() => expect(turnBody).toEqual({ text: 'dosa please', via: 'voice' }));
     await emit({ type: 'text', text: 'Here are a few picks.' });
     expect(mic.abort).toHaveBeenCalled();
-    expect(spoken?.lang).toBe('hi-IN');
+    expect(spoken).toBeUndefined();
     await done();
-    expect((screen.getByRole('button', { name: 'Start microphone' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(spoken?.lang).toBe('hi-IN');
+    expect((screen.getByRole('button', { name: 'Start microphone' }) as HTMLButtonElement).disabled).toBe(false);
     await act(async () => { synthesis.speaking = false; spoken?.onend?.(); });
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     expect(Microphone.latest.lang).toBe('hi-IN');
@@ -310,8 +320,9 @@ describe('voice', async () => {
     vi.stubGlobal('speechSynthesis', synthesis);
     await render(<Chat />); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
     await send(); await emit({ type: 'question', question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] });
-    expect(synthesis.speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Cancel this order?' }));
+    expect(synthesis.speak).not.toHaveBeenCalled();
     await done();
+    expect(synthesis.speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Cancel this order?' }));
   });
   it('keeps a spoken yes out of the second confirmation and leaves its tap button ready', async () => {
     vi.stubGlobal('SpeechRecognition', Microphone); await render(<Chat />); await send();

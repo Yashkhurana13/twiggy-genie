@@ -58,6 +58,7 @@ function close(route: typeof routes[number]) {
 }
 beforeEach(() => {
   installDialogSupport();
+  localStorage.setItem('twiggy:voice-consent', 'accepted');
   vi.clearAllMocks(); synthesis.speaking = false; synthesis.pending = false;
   emit = undefined!; streamSignal = undefined;
   vi.stubGlobal('SpeechRecognition', Microphone);
@@ -66,6 +67,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/voice/speak') return Response.json({ text: 'First sentence.', language: 'en-IN' });
     if (url === '/api/me') return Response.json(profile);
     if (url === '/api/cart') return Response.json(cart);
     if (url === '/api/chat' && init?.method === 'POST') {
@@ -149,12 +151,14 @@ it('stops the microphone when the page becomes hidden and ignores a late result'
   expect(screen.queryByText(/Listening…/)).toBeNull();
 });
 
-it.each(routes)('stops speech via %s and keeps the streaming conversation without reading hidden replies aloud', async route => {
+it.each(routes)('stops completed reply speech via %s and ignores late playback completion', async route => {
   await mount();
   fireEvent.click(screen.getByText('Voice settings'));
   fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
   await send();
   await reply({ type: 'text', text: 'First sentence.' });
+  expect(synthesis.speak).not.toHaveBeenCalled();
+  await reply({ type: 'done' });
   expect(synthesis.speak).toHaveBeenCalledOnce();
   const spoken = synthesis.speak.mock.calls[0][0];
   synthesis.cancel.mockClear();
@@ -162,15 +166,29 @@ it.each(routes)('stops speech via %s and keeps the streaming conversation withou
   expect(synthesis.cancel).toHaveBeenCalledOnce();
   expect(screen.queryByText(/Genie is speaking/)).toBeNull();
   expect(streamSignal?.aborted).toBe(false);
-  await reply({ type: 'text', text: 'Finished while closed.' }, { type: 'question', question: 'Anything else?', choices: ['Yes', 'No'] }, { type: 'done' });
   // Browsers may dispatch the cancelled utterance's completion callback late.
   await act(async () => spoken.onend?.());
   expect(synthesis.speak).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
   expect(screen.getByText('Dosa please')).toBeTruthy();
   expect(screen.getByText('First sentence.')).toBeTruthy();
-  expect(screen.getByText('Finished while closed.')).toBeTruthy();
-  expect(screen.getByText('Anything else?')).toBeTruthy();
   expect(screen.queryByText(/Genie is speaking/)).toBeNull();
   expect((screen.getByRole('button', { name: 'Start microphone' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it.each(routes)('keeps a typed turn streaming after %s without reading its hidden reply', async route => {
+  await mount();
+  fireEvent.click(screen.getByText('Voice settings'));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+  await send();
+  await reply({ type: 'text', text: 'First sentence.' });
+  close(route);
+  expect(streamSignal?.aborted).toBe(false);
+  await reply({ type: 'text', text: 'Finished while closed.' }, { type: 'question', question: 'Anything else?', choices: ['Yes', 'No'] }, { type: 'done' });
+  expect(synthesis.speak).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  expect(screen.getByText('Dosa please')).toBeTruthy();
+  expect(screen.getByText('First sentence.')).toBeTruthy();
+  expect(screen.getByText('Finished while closed.')).toBeTruthy();
+  expect(screen.getByText('Anything else?')).toBeTruthy();
 });

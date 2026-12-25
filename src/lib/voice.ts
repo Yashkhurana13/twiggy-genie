@@ -1,3 +1,4 @@
+import { ApiError } from './chat-client';
 export type Recognition = {
   lang: string; interimResults: boolean; continuous: boolean;
   onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
@@ -21,16 +22,11 @@ export function createRecognition(lang: string): Recognition | null {
 export function speechAvailable(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 }
-export function stopSpeech() {
-  if (speechAvailable()) window.speechSynthesis.cancel();
-}
-export function speak(text: string, lang: string, before: () => void, after: () => void) {
-  if (!speechAvailable()) return;
-  // Stop listening before speech is queued, not after the audio starts.
-  before();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = lang;
-  utterance.onend = after;
-  utterance.onerror = after;
-  window.speechSynthesis.speak(utterance);
+export async function transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<string> {
+  const response = await fetch(`/api/voice/transcribe?language=${encodeURIComponent(language)}`, {
+    method: 'POST', body: audio, signal, headers: { 'Content-Type': audio.type.split(';')[0] },
+  });
+  if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
+  const result: { text: string } = await response.json();
+  return result.text;
 }

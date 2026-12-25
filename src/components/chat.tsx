@@ -1,10 +1,12 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
+import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react';
 import Link from 'next/link';
 import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
 import { api, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
-import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
+import type { VoiceTurnResult } from '@/lib/voice-loop';
+import useVoice from './use-voice';
+import VoiceBar, { VoiceNote } from './voice-bar';
 import { Button, ErrorNotice, Price, Skeleton } from './ui';
 import { Icon } from './icons';
 import { FoodPhoto } from './food-photo';
@@ -14,8 +16,6 @@ import OrderCard from './order-card';
 
 import ChatMessage, { type Message } from './chat-message';
 import useChatScroll from './use-chat-scroll';
-const subscribeCapabilities = () => () => {};
-const unavailableOnServer = () => false;
 const starters = [
   { text: 'Something spicy under ₹300', food: 'Mysore Masala Dosa' },
   { text: 'Quick South Indian breakfast', food: 'Idli Sambar' },
@@ -38,30 +38,28 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const [unavailableDishes, setUnavailableDishes] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<'ai' | 'basic'>('ai');
-  const micAvailable = useSyncExternalStore(subscribeCapabilities, recognitionAvailable, unavailableOnServer);
-  const outputAvailable = useSyncExternalStore(subscribeCapabilities, speechAvailable, unavailableOnServer);
   const [activeTurn, setActiveTurn] = useState(0);
-  const [listening, setListening] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
-  const [readAloud, setReadAloud] = useState(false);
-  const [language, setLanguage] = useState('en-IN');
-  const [heard, setHeard] = useState('');
   const via = useRef<'typed' | 'voice'>('typed');
-  if (appliedPrompt !== prompt) { setAppliedPrompt(prompt); if (prompt) { setText(prompt.text); setHeard(''); } }
+  const [dictatedDraft, setDictatedDraft] = useState(false);
+  if (appliedPrompt !== prompt) { setAppliedPrompt(prompt); if (prompt) setText(prompt.text); }
   const currentTurn = useRef(0);
   const nextId = useRef(0);
   const running = useRef(false);
   const controller = useRef<AbortController | null>(null);
-  const recognition = useRef<Recognition | null>(null);
-  const voiceOpen = useRef(false);
   const app = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
+  const wasVoiceActive = useRef(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const loaded = useRef(false);
   const restoreController = useRef<AbortController | null>(null);
-  const stopListening = useCallback(() => { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }, []);
-  const stopVoice = useCallback(() => { stopListening(); stopSpeech(); setSpeaking(false); }, [stopListening]);
   const showSignIn = useCallback(() => setSignInNeeded(true), []);
+  const voice = useVoice({ enabled: genieOpen && ready && (!!user || mock), identity: user?.userId,
+    send: runTurn, onSignIn: showSignIn, onDraft: value => { setText(value); setDictatedDraft(true); via.current = 'voice'; },
+  });
+  useLayoutEffect(() => {
+    if (wasVoiceActive.current && !voice.active && genieOpen) composerInput.current?.focus({ preventScroll: true });
+    wasVoiceActive.current = voice.active;
+  }, [voice.active, genieOpen]);
   const updateOrder = useCallback((value: OrderOut, placed = false) => {
     setOrder(value);
     arrival();
@@ -101,21 +99,19 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         });
     }
   }, [mock, genieOpen, ready, user, setCart, cartVersion]);
-  useLayoutEffect(() => {
-    // Stream and browser callbacks must see the current visibility, not the turn's snapshot.
-    voiceOpen.current = genieOpen;
-    if (!genieOpen) return;
-    return () => { voiceOpen.current = false; stopVoice(); };
-  }, [genieOpen, stopVoice]);
+  useEffect(() => () => {
+    loaded.current = false; restoreController.current?.abort(); controller.current?.abort();
+  }, []);
   useEffect(() => {
-    const hidden = () => { if (document.visibilityState === 'hidden') stopVoice(); };
-    document.addEventListener('visibilitychange', hidden);
-    return () => {
-      document.removeEventListener('visibilitychange', hidden);
-      loaded.current = false; restoreController.current?.abort(); controller.current?.abort();
+    const cancel = () => {
+      controller.current?.abort(); controller.current = null;
+      running.current = false; setBusy(false);
     };
-  }, [stopVoice]);
-  useEffect(() => { via.current = 'typed'; }, [prompt]);
+    window.addEventListener('twiggy:identity', cancel);
+    return () => { window.removeEventListener('twiggy:identity', cancel); cancel(); };
+  }, [user?.userId]);
+  const stopVoice = voice.stop;
+  useEffect(() => { via.current = 'typed'; stopVoice(); }, [prompt, stopVoice]);
   useLayoutEffect(() => {
     if (genieOpen && app.current) app.current.dataset.keyboardOpen = String(document.activeElement?.matches(':focus-visible') ?? false);
   }, [genieOpen]);
@@ -162,27 +158,35 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     };
   }, []);
 
-  async function send(input: Turn) {
-    if (running.current) return;
+  function send(input: Turn) {
+    if (voice.active) { voice.turn(input); return; }
+    const ticket = voice.prepareTyped();
+    void runTurn(input, undefined, ticket).catch(() => {});
+  }
+  async function runTurn(input: Turn, signal?: AbortSignal, readTicket?: number): Promise<VoiceTurnResult> {
+    if (running.current || signal?.aborted) return { done: false };
     if (confirmation?.stage === 'second' && !input.action && readAnswer(input.text ?? '') === 'yes') {
-      stopListening(); stopSpeech(); setSpeaking(false);
+      voice.stop();
       setError('Tap the button to confirm this total. A typed or spoken yes won’t place this order.');
-      return;
+      return { done: false, secondConfirmation: true };
     }
     if (input.text && confirmation) input = { ...input, bill: confirmation.bill };
     let confirmedPreview = confirmation && input.bill === confirmation.bill && (input.action === 'confirm' || (!input.action && readAnswer(input.text ?? '') === 'yes')) ? confirmation.preview : null;
     running.current = true; setBusy(true); setError(''); setNotice(''); setSignInNeeded(false);
     followReply();
-    stopListening(); stopSpeech(); setSpeaking(false);
     const draft = input.text ?? text;
     const draftVia = input.text ? input.via : via.current;
-    setText(''); setHeard(''); via.current = 'typed';
+    setText(''); via.current = 'typed';
     const turn = ++currentTurn.current;
     setActiveTurn(turn);
     const label = input.text ?? (input.choose_dish_id ? 'Let’s try this one.' : input.action === 'confirm' ? 'Confirm' : 'Cancel');
     const userMessage = { id: nextId.current++, turn, user: label };
     setMessages(previous => [...previous, userMessage]);
     const abort = new AbortController(); controller.current = abort;
+    // Once sent, the turn belongs to Chat. Ending voice only drops its audio
+    // continuation; an order result must still reach the conversation.
+    const result: VoiceTurnResult = { done: false };
+    let failed = false;
     function restoreDraft() {
       if (draft) { setText(draft); via.current = draftVia; }
     }
@@ -198,9 +202,11 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     try {
       for await (const event of streamTurn(input, { signal: abort.signal, mock })) {
         if (abort.signal.aborted) break;
-        if (event.type === 'cart') { setCart(event.cart); confirmedPreview = null; }
-        else if (event.type === 'preview') { setCart(event.preview); confirmedPreview = null; }
+        if (event.type === 'done') result.done = !failed;
+        if (event.type === 'cart') { setCart(event.cart); confirmedPreview = null; result.secondConfirmation = false; }
+        else if (event.type === 'preview') { setCart(event.preview); confirmedPreview = null; result.secondConfirmation = event.stage === 'second'; }
         else if (event.type === 'order') {
+          result.orderPlaced = event.order.status === 'PLACED';
           const placed = confirmedPreview && event.order.id !== order?.id && event.order.status === 'PLACED'
             && event.order.total === confirmedPreview.total && event.order.address === confirmedPreview.address
             && event.order.items.length === confirmedPreview.items.length
@@ -211,11 +217,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         }
         else if (event.type === 'mode') setMode(event.mode);
         else if (event.type === 'options') setUnavailableDishes([]);
-        else if (event.type === 'error') showError(event.message);
-        const spokenText = event.type === 'text' ? event.text : event.type === 'question' ? event.question : null;
-        if (spokenText && readAloud && voiceOpen.current && document.visibilityState !== 'hidden') {
-          speak(spokenText, language, () => { stopListening(); setSpeaking(true); }, () => setSpeaking(voiceOpen.current && document.visibilityState !== 'hidden' && Boolean(window.speechSynthesis?.speaking || window.speechSynthesis?.pending)));
-        }
+        else if (event.type === 'error') { failed = true; showError(event.message); }
         if (['cart', 'order', 'mode', 'error', 'done'].includes(event.type)) continue;
         arrival();
         const message = { id: nextId.current++, turn, event };
@@ -229,39 +231,27 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       }
     } catch (e) {
       if (!abort.signal.aborted) {
-        if (requiresSignIn(e)) { restoreDraft(); setActiveTurn(activeTurn); setSignInNeeded(true); return; }
+        if (requiresSignIn(e)) { restoreDraft(); setActiveTurn(activeTurn); setSignInNeeded(true); throw e; }
         const disconnected = e instanceof TypeError || (e instanceof Error && e.name === 'NetworkError');
         showError(e instanceof Error && !disconnected ? e.message : 'Genie lost the connection. Check your cart before trying again.');
+        throw e;
       }
     } finally {
-      if (!abort.signal.aborted) { running.current = false; setBusy(false); }
+      if (controller.current === abort) { controller.current = null; running.current = false; setBusy(false); }
     }
-  }
-  function startListening() {
-    if (!voiceOpen.current || document.visibilityState === 'hidden') return;
-    if (running.current || speaking || window.speechSynthesis?.speaking || window.speechSynthesis?.pending) return;
-    if (listening) { stopListening(); return; }
-    const mic = createRecognition(language);
-    if (!mic) return;
-    recognition.current = mic;
-    mic.onresult = event => {
-      if (recognition.current !== mic || !voiceOpen.current || document.visibilityState === 'hidden') return;
-      const transcript = Array.from(event.results).map(result => result[0]?.transcript ?? '').join(' ').trim();
-      setHeard(transcript); setText(transcript); via.current = 'voice';
-      stopListening();
-    };
-    mic.onerror = () => { if (recognition.current !== mic) return; setError('Couldn’t hear you. Allow microphone access or type your message.'); stopListening(); };
-    mic.onend = () => { if (recognition.current === mic) { recognition.current = null; setListening(false); } };
-    try { mic.start(); setListening(true); setError(''); } catch { setError('Microphone unavailable. Type your message instead.'); }
+    if (result.done && !abort.signal.aborted && readTicket !== undefined) voice.readReply(readTicket);
+    return result;
   }
   async function newChat() {
-    if (running.current) return;
-    running.current = true; setBusy(true); stopListening(); stopSpeech(); setSpeaking(false);
+    voice.stop();
+    if (running.current && !controller.current) return;
+    controller.current?.abort(); controller.current = null;
+    running.current = true; setBusy(true);
     setActiveTurn(++currentTurn.current);
     followReply();
     try {
       if (!mock) await api('/api/chat', { method: 'DELETE' });
-      setMessages([]); setOrder(null); setHeard(''); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
+      setMessages([]); setOrder(null); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
     } catch (e) {
       if (requiresSignIn(e)) { setActiveTurn(activeTurn); showSignIn(); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t start a new chat. Try again.');
@@ -280,7 +270,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }
   const cartCount = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
   return <aside ref={app} className={styles.panel} hidden={!genieOpen} aria-label="Genie" onKeyDown={event => {
-    if (event.key === 'Escape') { event.preventDefault(); closeGenie(); }
+    if (event.key === 'Escape') { event.preventDefault(); if (voice.active || voice.dictating || voice.typedSpeaking || voice.consent) voice.stop(); else closeGenie(); }
     if (event.key === 'Tab' && window.matchMedia?.('(max-width: 760px)').matches) {
       const controls = Array.from(app.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), textarea:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? []).filter(element => !element.closest('[hidden]'));
       const first = controls[0], last = controls.at(-1);
@@ -296,12 +286,12 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             <p>Helps you choose and order</p>
             {(mode === 'basic' || mock) && <p className="mode-note">{mode === 'basic' ? 'Simple matching. Same safety checks.' : 'Development fixture'}</p>}
           </div>
-          <Button variant="text" className="icon-button new-chat" aria-label="New chat" title="New chat" disabled={busy || (!user && !mock)} onClick={newChat}><Icon name="plus" /></Button>
+          <Button variant="text" className="icon-button new-chat" aria-label="New chat" title="New chat" disabled={!user && !mock} onClick={newChat}><Icon name="plus" /></Button>
         </header>
         {!ready && !mock ? <div className="account-loading"><Skeleton label="Getting your account…" /></div> : !user && !mock ? <div className="notice"><p>Sign in to ask Genie for food that fits your preferences and manage your cart.</p><Link className="button primary" href={signInPath()} onClick={closeGenie}>Sign in</Link></div> : <>
         {notice && <p className="connection-notice" role="status">{notice} {!mock && <Link href={signInPath()}>Sign in</Link>}</p>}
         <div className="conversation">
-        <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text" ref={log} {...handlers}>
+        <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live={voice.active ? 'off' : 'polite'} aria-relevant="additions text" ref={log} {...handlers}>
           <div className="chat-log-content" ref={content}>
           {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
@@ -319,17 +309,21 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         {cartCount > 0 && <Link className="cart-line" href="/cart" onClick={() => { if (window.matchMedia?.('(max-width: 760px)').matches) closeGenie(); }} aria-label={`View cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}>Cart · {cartCount} {cartCount === 1 ? 'item' : 'items'} · <Price value={cart?.total ?? 0} /> · View cart</Link>}
         <div className="composer-area"><ErrorNotice message={error} />
           {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
-          {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}
-          {(listening || speaking) && <p className="activity" role="status">{listening ? 'Listening… say what sounds good.' : 'Genie is speaking · microphone off'}</p>}
-          <form className={`composer${listening ? ' composer-listening' : ''}`} onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
-            {(micAvailable || outputAvailable) && <details className="voice-settings"><summary tabIndex={0} title="Voice settings"><Icon name="sliders" /><span className="sr-only">Voice settings</span></summary><div className="voice-options">{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></details>}
+          {voice.message && <p className="activity" role="status">{voice.message}</p>}
+          {voice.consent && <VoiceNote onStart={voice.accept} onDecline={voice.decline} />}
+          {voice.active ? <VoiceBar state={voice.state} level={voice.level} heard={voice.heard} onTap={voice.tap} onEnd={voice.stop} /> : <>
+          {voice.heard && dictatedDraft && text && <p className="heard-text">Heard: “{voice.heard}” <span>Check it before sending.</span></p>}
+          {(voice.dictating || voice.typedSpeaking) && <p className="activity" role="status">{voice.dictating ? 'Listening…' : 'Genie is speaking · microphone off'}</p>}
+          <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) send({ text: text.trim(), via: via.current }); }}>
+            {(voice.canListen || voice.canSpeak) && <details className="voice-settings"><summary tabIndex={0} title="Voice settings"><Icon name="sliders" /><span className="sr-only">Voice settings</span></summary><div className="voice-options"><label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={voice.language} disabled={busy || voice.dictating || voice.typedSpeaking} onChange={e => voice.setLanguage(e.target.value)}><option value="en-IN">English and Hinglish</option><option value="hi-IN">हिन्दी</option></select></label>{voice.canSpeak && <label className="speech-toggle"><input type="checkbox" checked={voice.readAloud} disabled={busy} onChange={e => voice.setReadAloud(e.target.checked)} />Read replies aloud</label>}</div></details>}
             <div className="composer-field">
-            <label className="sr-only" htmlFor="message">Message Genie</label><textarea ref={composerInput} id="message" rows={1} maxLength={500} placeholder="Ask Genie…" value={text} disabled={busy} onChange={e => { setText(e.target.value); via.current = 'typed'; }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-            {micAvailable && <Button variant="text" className={`icon-button mic-button ${listening ? 'listening' : ''}`} disabled={busy || speaking} onClick={startListening} aria-label={listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={listening}><Icon name="mic" /></Button>}
+            <label className="sr-only" htmlFor="message">Message Genie</label><textarea ref={composerInput} id="message" rows={1} maxLength={500} placeholder="Ask Genie…" value={text} disabled={busy} onChange={e => { voice.stop(); setText(e.target.value); setDictatedDraft(false); via.current = 'typed'; }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
+            {voice.canListen && <Button variant="text" className="icon-button mic-button" disabled={busy} onClick={voice.requestStart} aria-label={voice.dictating ? 'Stop microphone' : 'Start microphone'} aria-pressed={voice.dictating}><Icon name="mic" /></Button>}
             <Button type="submit" className="icon-button send-button" disabled={busy || !text.trim()} aria-label="Send message"><Icon name="send" /></Button>
             </div>
           </form>
           {text.length >= 400 && <div className="composer-meta"><span>{text.length}/500</span></div>}
+          </>}
         </div>
         </>}
       </section>
