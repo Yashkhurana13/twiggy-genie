@@ -6,7 +6,7 @@ import type { Profile, TokenKind } from '@/core/types';
 
 type RouteContext = { params: Promise<Record<string, string>> };
 export type RouteHandler = (req: Request, context: RouteContext) => Promise<Response>;
-const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login', '/api/demo']);
+const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {
   INVALID_INPUT: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,

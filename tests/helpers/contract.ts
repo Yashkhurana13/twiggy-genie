@@ -1,4 +1,5 @@
 import { expect } from 'vitest';
+import { DEMO_ACCOUNT } from '@/core/demo-account';
 import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -12,8 +13,8 @@ export async function evalToken(url: string, profile: unknown = { diet: 'nonveg'
 }
 
 export async function sessionToken(url: string) {
-  const response = await fetch(new URL('/api/demo', url), {
-    method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'jain' }),
+  const response = await fetch(new URL('/api/auth/login', url), {
+    method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify(DEMO_ACCOUNT),
   });
   expect(response.status).toBe(200);
   const token = response.headers.get('set-cookie')?.match(/twg_session=([^;]+)/)?.[1];

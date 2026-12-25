@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { installDialogSupport } from './dialog-support';
+import { DEMO_ACCOUNT } from '@/core/demo-account';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, type ReactElement } from 'react';
 import { StoreProvider, useStore } from '@/components/store';
 import Chat from '@/components/chat';
 import Landing from '@/components/landing';
+import SignInPage from '@/app/signin/page';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
 import ChatMessage from '@/components/chat-message';
@@ -13,6 +15,7 @@ import type { CartOut, OrderOut } from '@/core/schemas';
 import type { GenieEvent } from '@/genie/events';
 import { dish, restaurant, cart, order, profile, token } from './fixtures';
 import type { SignUpInput } from '@/core/users';
+const demoAccount = DEMO_ACCOUNT;
 let push: (event: GenieEvent) => void;
 let turnBody: unknown;
 let serverCart: CartOut;
@@ -54,7 +57,7 @@ beforeEach(() => {
     if (url === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
     if (url === '/api/cart') return Response.json(serverCart);
     if (url === '/api/me') return Response.json(profile);
-    if (url.startsWith('/api/auth/') || url === '/api/demo') return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
+    if (url.startsWith('/api/auth/')) return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
     if (url.startsWith('/api/tokens/') && init?.method === 'DELETE') return Response.json({ ok: true });
     if (url === '/api/orders') return Response.json([order]);
     if (url === '/api/orders/O1') return Response.json(order);
@@ -182,12 +185,52 @@ describe('chat', async () => {
 });
 
 describe('account pages', async () => {
-  it('offers all three isolated ready-made profiles and email sign in', async () => {
-    await render(<Landing />);
-    expect(screen.getByLabelText('Email')).toBeTruthy(); expect(screen.getByLabelText('Password')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Vegetarian, no peanuts' }));
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/demo', expect.objectContaining({ method: 'POST', body: JSON.stringify({ profile: 'veg-peanut' }) })));
-    expect(screen.getByRole('heading', { name: 'Look around with a ready-made profile' })).toBeTruthy();
+  it('receives the public credentials from the server page and keeps the return path', async () => {
+    await render(await SignInPage({ searchParams: Promise.resolve({ next: '/cart' }) }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in for me' }));
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(DEMO_ACCOUNT.email);
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe(DEMO_ACCOUNT.password);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/cart'));
+  });
+  it('shows selectable shared credentials and fills both fields without submitting', async () => {
+    await render(<Landing demoAccount={demoAccount} next="/cart" />);
+    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy();
+    const box = screen.getByRole('region', { name: 'Just looking around? Use the demo account.' });
+    expect(within(box).getByText(demoAccount.email).tagName).not.toBe('INPUT');
+    expect(within(box).getByText(demoAccount.password).tagName).not.toBe('INPUT');
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'old@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'old-password' } });
+    const calls = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(within(box).getByRole('button', { name: 'Fill in for me' }));
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(demoAccount.email);
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe(demoAccount.password);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/login', expect.objectContaining({ method: 'POST', body: JSON.stringify(demoAccount) })));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/cart'));
+  });
+  it('switches to account creation and hides the shared credentials until returning to sign in', async () => {
+    await render(<Landing demoAccount={demoAccount} next="/cart" />);
+    fireEvent.click(screen.getByRole('button', { name: 'New to Twiggy? Create an account' }));
+    expect(screen.getByRole('heading', { name: 'Create account' })).toBeTruthy();
+    expect(screen.getByLabelText('Name')).toBeTruthy();
+    expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('new-password');
+    expect(screen.queryByRole('button', { name: 'Fill in for me' })).toBeNull();
+    expect(screen.queryByText(demoAccount.email)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Already have an account? Sign in' }));
+    expect(screen.getByRole('button', { name: 'Fill in for me' })).toBeTruthy();
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('current-password');
+  });
+  it('receives the shared credentials from the server page and preserves its return path', async () => {
+    const { default: SignInPage } = await import('@/app/signin/page');
+    await render(await SignInPage({ searchParams: Promise.resolve({ next: '/orders' }) }));
+    expect(screen.getByText(demoAccount.email)).toBeTruthy();
+    expect(screen.getByText(demoAccount.password)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in for me' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/orders'));
   });
   it('edits the profile and shows a new MCP token only until dismissed', async () => {
     await render(<Settings />); await screen.findByDisplayValue('Asha');
@@ -515,7 +558,7 @@ describe('real account contracts', async () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
   });
   it('sends signup with the real strict field names', async () => {
-    await render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New here? Create an account' }));
+    await render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New to Twiggy? Create an account' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
     fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'asha@example.com' } });
@@ -666,13 +709,13 @@ describe('plain tool details', async () => {
   });
 });
 
-it('provides a compact sign-in page and places the sign-in note before the profiles', async () => {
+it('provides a compact sign-in page and places the sign-in note before the form', async () => {
   const { container } = await render(<Landing pleaseSignIn />);
   expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy();
   expect(container.querySelector('.welcome-board')).toBeNull();
   const note = screen.getByText('Please sign in to continue.');
-  const firstDemo = screen.getByRole('button', { name: 'Vegetarian, no peanuts' });
-  expect(note.compareDocumentPosition(firstDemo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const email = screen.getByLabelText('Email');
+  expect(note.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it('shortens order ids accessibly and keeps the full id available', async () => {

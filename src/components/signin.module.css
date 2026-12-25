@@ -1,4 +1,7 @@
 .signin { width:min(560px,calc(100% - 40px)); margin:40px auto; }
-.signin h2 { font-size:21px; }
-.profiles { display:grid; gap:10px; margin:20px 0 28px; }
-.profiles button { justify-content:flex-start; }
+.demo { margin-top:24px; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--tint); }
+.demo p { margin:0 0 12px; }
+.demo dl { margin:0 0 16px; }
+.demo dl div { display:grid; grid-template-columns:80px 1fr; gap:12px; margin:8px 0; }
+.demo dt { font-size:14px; color:var(--muted); }
+.demo dd { margin:0; overflow-wrap:anywhere; user-select:text; }
