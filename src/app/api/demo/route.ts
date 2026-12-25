@@ -8,9 +8,9 @@ import { clientIp, route, sessionResponse } from '@/lib/http';
 export const runtime = 'nodejs';
 const input = z.strictObject({ profile: z.enum(['veg-peanut', 'jain', 'nonveg-shellfish']) });
 const profiles = {
-  'veg-peanut': { name: 'Vegetarian demo', diet: 'veg', allergens: ['peanut'] },
-  jain: { name: 'Jain demo', diet: 'jain', allergens: [] },
-  'nonveg-shellfish': { name: 'Non-vegetarian demo', diet: 'nonveg', allergens: ['shellfish'] },
+  'veg-peanut': { name: 'Vegetarian profile', diet: 'veg', allergens: ['peanut'] },
+  jain: { name: 'Jain profile', diet: 'jain', allergens: [] },
+  'nonveg-shellfish': { name: 'Non-vegetarian profile', diet: 'nonveg', allergens: ['shellfish'] },
 } as const;
 
 export const POST = route(async (req) => {

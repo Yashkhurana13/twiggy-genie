@@ -74,7 +74,7 @@ function words(text: string): string[] {
   return queryWords(text).map(normaliseWord);
 }
 
-function hasWords(text: string, query: string): boolean {
+export function hasWords(text: string, query: string): boolean {
   const named = words(text);
   const tokens = new Set([...named, ...queryWords(text).map(word => normaliseWord(`${word}s`))]);
   const pairs = new Set(named.slice(1).map((word, i) => normaliseWord(named[i] + word)));
@@ -236,7 +236,7 @@ function explainEmpty(p: Profile, f: SearchInput, baseRules: OrderRules, rows: C
   };
 }
 
-function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant, partial = false): boolean {
+export function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant, partial = false): boolean {
   const km = distanceKm(p, r);
   return checkDish(p, rules, dish, { is_open: f.include_closed || r.is_open }).length === 0
     && textRank(dish, r, f.query, partial) > 0
@@ -294,7 +294,7 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
   let partial = false;
   let reason: string | null = null;
   const find = () => rows.filter(({ dish, restaurant }) => !excluded(dish) && matches(p, rules, f, dish, restaurant, partial))
-    .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query, partial), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
+    .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query, partial), eta: dishEta(p, dish, restaurant) }));
   let found = find();
   if (!found.length && originalQuery && f.cuisine && rows.some(({ dish, restaurant }) =>
     textRank(dish, restaurant, originalQuery) >= 2)) {
@@ -384,6 +384,10 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
   return result;
 }
 
+export function dishEta(p: Profile, dish: DishOut, r: Restaurant): number {
+  return cartEta([dish.prep_minutes], distanceKm(p, r));
+}
+
 export async function getMenu(p: Profile, restaurantId: string): Promise<MenuOut> {
   const [r] = await db.select(restaurantFields).from(restaurants).where(eq(restaurants.id, restaurantId));
   if (!r) throw new AppError('NOT_FOUND', 'Restaurant not found.', 'Choose a restaurant from search.');
@@ -392,7 +396,7 @@ export async function getMenu(p: Profile, restaurantId: string): Promise<MenuOut
   const safe: MenuOut['dishes'] = [];
   for (const { dish } of rows) {
     const violations = checkDish(p, NO_RULES, dish, { is_open: true });
-    if (violations.length === 0) safe.push({ ...dish, eta_minutes: cartEta([dish.prep_minutes], distanceKm(p, r)) });
+    if (violations.length === 0) safe.push({ ...dish, eta_minutes: dishEta(p, dish, r) });
     for (const code of new Set(violations.map((v) => v.code))) {
       if (code !== 'RESTAURANT_CLOSED') hidden[code]++;
     }

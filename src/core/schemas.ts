@@ -43,3 +43,22 @@ export const OrderOut = z.object({
   timeline: z.array(z.object({ status: z.enum(ORDER_STATUSES), at: z.iso.datetime() })), can_cancel: z.boolean(),
 });
 export type OrderOut = z.infer<typeof OrderOut>;
+
+export const BrowseOut = z.object({
+  signed_in: z.boolean(), city: z.enum(CITIES),
+  restaurants: z.array(z.object({
+    restaurant: RestaurantOut, eta_minutes: minutes, from_price: rupees,
+    matches: z.array(DishOut.extend({ eta_minutes: minutes })).max(3),
+  })),
+  reason: z.string().nullable(),
+});
+export type BrowseOut = z.infer<typeof BrowseOut>;
+
+export const BrowseMenuOut = z.object({
+  signed_in: z.boolean(),
+  profile_rules: z.object({ diet: z.enum(DIETS), allergens: z.array(z.enum(ALLERGENS)) }).nullable(),
+  restaurant: RestaurantOut,
+  dishes: z.array(DishOut.extend({ eta_minutes: minutes })),
+  hidden_by_reason: z.object({ DIET_BLOCKED: minutes, ALLERGEN_BLOCKED: minutes }),
+});
+export type BrowseMenuOut = z.infer<typeof BrowseMenuOut>;
