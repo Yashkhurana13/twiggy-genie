@@ -1,5 +1,6 @@
 import { readLimits, readPrices } from './limits';
 import { sanitiseMessage } from './sanitise';
+import { readFoodQuery } from './food-names';
 
 export type BasicRequest = {
   query?: string;
@@ -53,22 +54,6 @@ function readChoice(text: string): BasicRequest['choice'] {
   return match ? ordinalChoices[match[1]] : undefined;
 }
 
-function readQuery(text: string, cuisine?: string, diet?: string): string | undefined {
-  let query = text.replace(/^(?:order(?: from)?|get me|i want|i would like|please get me|i am|i['’]m)\s+/, '');
-  query = query.split(/[,;]|₹|\b(?:under|below|within|budget|without|no|bina|allergic|allergy|avoid|exclude|that|for|whatever)\b/u)[0];
-  query = query.replace(/(?:\bin\s+)?\d+\s*(?:minutes?|mins?|hours?|hrs?)\s*(?:ke andar|mein)?/g, ' ');
-  query = query.replace(/\d[\d,]*(?:\.\d+)?\s*k?\s*(?:(?:rupees|rupaye)\s*)?(?:ke andar|se kam|tak|se (?:zyada|jyada) nahi)\b/g, ' ');
-  query = query.replace(/^\d+\s+(?:(?:plates?|portions?)\s+)?/, '');
-  query = query.replace(/\b(?:not spicy|very spicy|spicy|mild|teekha|kuch|meetha|something nice|something|anything|food|please|hello|hi|a|an)\b/g, ' ');
-  if (diet) {
-    query = query.replace(/\b(?:vegetarian|pure veg|veg|jain)\b/g, ' ');
-    query = query.replace(/शाकाहारी|खाना/gu, ' ');
-  }
-  if (cuisine && cuisine !== 'Biryani') query = query.replace(cuisine.toLowerCase(), ' ');
-  query = query.replace(/[.!?]/g, '').replace(/\s+/g, ' ').trim();
-  return query || undefined;
-}
-
 export function basicParse(text: string): BasicRequest {
   let clean = sanitiseMessage(text).toLowerCase().replace(/\s+/g, ' ');
   const phrase = clean.replace(/[.!?।]+$/u, '').trim();
@@ -100,9 +85,9 @@ export function basicParse(text: string): BasicRequest {
   if (time) result.max_eta_minutes = Number(time[1]) * (/^(hour|hr)/.test(time[2]) ? 60 : 1);
   if (/\b(not spicy|mild|less spicy)\b/.test(clean)) result.max_spice = 1;
   else if (/\bvery spicy\b/.test(clean)) result.min_spice = 4;
-  else if (/\b(spicy|teekha)\b/.test(clean)) result.min_spice = 3;
+  else if (/(?<![\p{L}\p{M}])(?:spicy|teekha|teekhi|teekhe|tikha|तीखा)(?![\p{L}\p{M}])/u.test(clean)) result.min_spice = 3;
 
-  const query = readQuery(clean, cuisine, limits.diet);
+  const query = readFoodQuery(clean, cuisine, limits.diet);
   if (query) result.query = query;
   if (/^make (?:it|that)\b/.test(clean)) {
     delete result.query;

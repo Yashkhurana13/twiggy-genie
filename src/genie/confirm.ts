@@ -5,13 +5,19 @@ const affirmations = [
   'confirm', 'done', 'perfect', 'bilkul', 'chalega', 'theek hai', 'thik hai',
   'go ahead', 'kar do', 'order kar do', 'do it', "let's do it", 'place it',
   'place the order', 'order it', 'please do', 'yes order', '👍',
+  'confirm order', 'confirm the order', 'confirm it', 'place my order', 'place order',
+  'yes please order', 'go ahead and order', 'order karo', 'confirm karo',
+  'order place kar do', 'order confirm kar do', 'book it',
   'हाँ', 'हां', 'ठीक है', 'बिल्कुल', 'बिलकुल', 'कर दो', 'ऑर्डर कर दो',
+  'ऑर्डर करो', 'कन्फर्म करो', 'कन्फर्म कर दो',
 ].map((phrase) => phrase.split(' '));
 const refusals = [
   'no', 'no thank you', 'nahi', 'nahin', 'cancel', 'mat karo', 'rehne do', 'not now',
   "don't order", 'do not order',
   'dont order', "don't", 'stop', 'mat order karo', 'cancel it', 'nope',
+  'wait', 'hold on', 'ruko', 'nahi chahiye', "don't order it", 'do not order it',
   'नहीं', 'मत करो', 'रहने दो',
+  'रुको',
 ].map((phrase) => phrase.split(' '));
 const fillers = new Set(['please', 'bhai', 'yaar', 'ji', 'thanks', 'जी']);
 

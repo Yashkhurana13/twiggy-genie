@@ -20,6 +20,33 @@ function setup(messages: RecentMessage[] = []) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it.each(['hai', 'sushi'])('keeps old missing %s feedback out of a cart and bill turn', async missing => {
+    const s = setup();
+    s.state.language = 'hinglish';
+    s.state.searchFeedback = { reason: `No ${missing} is sold in Bengaluru.`, relax_filter: 'query' };
+    s.state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
+    const tools = new TurnTools({ ...s.tools.settings, text: 'Doosra wala add kar do.' });
+    s.call.mockResolvedValueOnce({ ...cart, total: dish.price * 2, items: [{ dish, quantity: 2, line_total: dish.price * 2 }] });
+    await tools.call('add_to_cart', { dish_id: dish.id, quantity: 1 });
+    await tools.preview();
+    tools.say('Bill taiyar hai.');
+    tools.say(`Bengaluru mein ${missing} nahi mila. Koi aur dish ya restaurant batayein.`);
+    expect(s.events.some(event => event.type === 'preview')).toBe(true);
+    expect(s.events.filter(event => event.type === 'text').map(event => event.text).join(' ')).not.toMatch(/nahi mila|couldn.t find|नहीं मिला/);
+  });
+
+  it('keeps a current missing search explanation even when the turn also shows a bill', async () => {
+    const s = setup([{ role: 'user', text: 'I want sushi' }]);
+    const tools = new TurnTools({ ...s.tools.settings, text: 'I want sushi' });
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules,
+      reason: 'No sushi is sold in Bengaluru.', relax_filter: 'query' });
+    await tools.call('search_restaurants', { query: 'sushi' });
+    s.call.mockResolvedValue(s.preview);
+    await tools.preview();
+    tools.say("Sushi isn't available.");
+    expect(s.events.some(event => event.type === 'preview')).toBe(true);
+    expect(s.events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toContain("I couldn't find sushi");
+  });
   it.each(['track_order', 'cancel_order'])('accepts the restaurant returned by %s without search or cart facts', async name => {
     const s = setup();
     const tools = new TurnTools({ ...s.tools.settings, text: 'cancel my order', cart: { ...cart, restaurant: null, items: [], total: 0 } });

@@ -45,7 +45,8 @@ export function requestedFood(text: string) {
   let dish = mention(dishNames.filter(name => !restaurant || !normalName(restaurant).includes(normalName(name))));
   const cuisine = requestedCuisine(text);
   const parsed = requestedSearchName(basicParse(text).query ?? '');
-  const ordering = /^(?:order(?!\s+from\b)|get me|i want|find|search for|show me|mujhe|मुझे)\s+/iu.test(text);
+  const ordering = /(?<![\p{L}\p{M}])(?:order(?!\s+from\b)|get me|i want|i need|i would like|i['’]d (?:like|love)|can i have|find|search for|show me|suggest|recommend|mujhe|मुझे)(?![\p{L}\p{M}])/iu.test(text)
+    || /(?<![\p{L}\p{M}])(?:khana|khaana|khane|khilao|khila|chahiye|खाना|खाने|चाहिए)(?![\p{L}\p{M}])/u.test(text);
   if (!dish && !restaurant && parsed && (knownSearchName(parsed) || (ordering && !cuisine))
     && (!cuisine || !cuisines[cuisine].some(alias => normalName(parsed) === normalName(alias)))) dish = mention([parsed]) ?? parsed;
   return dish ? { name: dish, query: dish + (restaurant ? ` from ${restaurant}` : ''), dish, restaurant, cuisine: undefined }

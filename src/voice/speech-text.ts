@@ -7,7 +7,7 @@ const copy = {
   hindi: { currency: 'रुपये', numbers: ['एक', 'दो', 'तीन'], total: (n: number) => `कुल ${n} रुपये देने हैं।`, tap: 'पुष्टि के लिए बटन दबाएँ।' },
 };
 const normal = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
-const sentences = (text: string) => text.match(/[^.!?।]+[.!?।]?/gu)?.map(s => s.trim()).filter(Boolean) ?? [];
+const sentences = (text: string) => text.match(/(?:[^.!?।]|(?<=\d)\.(?=\d))+[.!?।]?/gu)?.map(s => s.trim()).filter(Boolean) ?? [];
 
 /** Speak only checked, visible reply events; commerce payloads are never prose. */
 export function speechText(events: readonly GenieEvent[], language: ReplyLanguage): string {
@@ -36,7 +36,7 @@ export function speechText(events: readonly GenieEvent[], language: ReplyLanguag
   }
   const clean = (value: string) => {
     let text = value.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+|www\.\S+/gi, '')
-      .replace(/₹\s*([\d,]+(?:\.\d+)?)/gu, (_, amount: string) => `${amount.replaceAll(',', '')} ${lines.currency}`)
+      .replace(/₹\s*(\d+(?:,\d+)*(?:\.\d+)?)/gu, (_, amount: string) => `${amount.replaceAll(',', '')} ${lines.currency}`)
       .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3]/gu, '')
       .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b|\b[DR]\d{1,10}\b/gi, '')
       .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '').replace(/[`*_#>~]|\p{Cc}/gu, ' ');
@@ -69,13 +69,26 @@ export function speechText(events: readonly GenieEvent[], language: ReplyLanguag
   }
   // Only the latest preview can still be acted on if a turn renews the bill.
   const preview = events.filter(event => event.type === 'preview').at(-1);
+  let requiredEnding = '';
   if (preview?.stage === 'first') {
     const amount = `${preview.preview.total} ${lines.currency}`;
-    if (!spoken.some(sentence => sentence.includes(amount) && /\btotal\b|कुल/iu.test(sentence))) add(lines.total(preview.preview.total));
-  } else if (preview?.stage === 'second' && !spoken.some(sentence => /\b(?:tap|press|click|use|using)\b.*\bbutton\b|\bbutton\b.*\b(?:tap|press|click)\b|बटन.*(?:दबा|टैप)/iu.test(sentence))) add(lines.tap);
+    requiredEnding = spoken.find(sentence => sentence.includes(amount) && /\btotal\b|कुल/iu.test(sentence)) ?? lines.total(preview.preview.total);
+  } else if (preview?.stage === 'second') {
+    requiredEnding = spoken.find(sentence => /\b(?:tap|press|click|use|using)\b.*\bbutton\b|\bbutton\b.*\b(?:tap|press|click)\b|बटन.*(?:दबा|टैप)/iu.test(sentence)) ?? lines.tap;
+  }
+  if (requiredEnding) add(requiredEnding);
   const text = spoken.join(' ');
   if (text.length <= 600) return text;
-  const cut = text.slice(0, 600);
-  const end = Math.max(...['.', '!', '?', '।'].map(mark => cut.lastIndexOf(mark)));
-  return end >= 0 ? cut.slice(0, end + 1) : cut.slice(0, 599).replace(/\s+\S*$/u, '').replace(/[\uD800-\uDBFF]$/u, '') + '.';
+  // Use the concise checked ending even if the original total/instruction was in long prose.
+  const ending = preview?.stage === 'first' ? lines.total(preview.preview.total) : preview?.stage === 'second' ? lines.tap : '';
+  const budget = 600 - (ending ? ending.length + 1 : 0);
+  const body = spoken.filter(sentence => sentence !== requiredEnding).join(' ');
+  let shortened = '';
+  for (const sentence of sentences(body)) {
+    const next = [shortened, sentence].filter(Boolean).join(' ');
+    if (!/[.!?।]$/u.test(sentence) || next.length > budget) break;
+    shortened = next;
+  }
+  if (!shortened && !ending) shortened = body.slice(0, budget - 1).replace(/\s+\S*$/u, '').replace(/[\uD800-\uDBFF]$/u, '') + '.';
+  return [shortened, ending].filter(Boolean).join(' ');
 }
