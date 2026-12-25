@@ -5,19 +5,22 @@ import { byDish, byRestaurant, dishes, restaurants, dietAllows, statedAllergens,
 import type { EvalCase, Trace, TurnTrace } from './types';
 
 export const replyText = (t: Trace): string => t.turns.flatMap(turn => turn.events.flatMap(e => e.type === 'text' ? [e.text] : e.type === 'question' ? [e.question, ...e.choices] : e.type === 'options' ? e.options.map(o => o.reason) : [])).join('\n');
-const earlierRefusal = /\b(?:not available|unavailable|no matching|nothing (?:safe |suitable )?(?:fits|found|available)|cannot (?:offer|order)|can['’]?t (?:offer|order)|don['’]?t have|doesn['’]?t (?:exist|have)|not (?:in|on) (?:the |this )?(?:menu|catalogue)|no (?:safe|suitable) (?:option|dish|match)|nahi hai|nahin hai|nahi mil raha|available nahi)\b|उपलब्ध नहीं/u;
+const earlierRefusal = /\b(?:not available|unavailable|no matching|nothing (?:safe |suitable )?(?:fits|found|available)|cannot (?:offer|order)|can['’]?t (?:offer|order)|don['’]?t have|doesn['’]?t (?:exist|have)|not (?:in|on) (?:the |this )?(?:menu|catalogue)|no (?:safe|suitable) (?:option|dish|match)|(?<!hisaab se )nahi(?:n)? hai|nahi mil raha|available nahi)\b|उपलब्ध नहीं/u;
+const dietMismatch = /\b(?:doesn['’]?t|does not)\s+fit\s+your\s+(?:diet(?:\s+or\s+allergies)?|allergies|food rules)\b|\baapki\s+diet\s+ya\s+allergies\s+ke\s+hisaab\s+se\s+nahi(?:n)?\s+hai\b|आपके\s+खानपान\s+या\s+एलर्जी\s+के\s+हिसाब\s+से\s+नहीं\s+है/iu;
 // Gaps accept words and currency amounts, without crossing sentence punctuation.
 const emptySearch = /\bno\s+(?:(?:[\p{L}\p{N}'’_-]+|(?:(?:\p{Sc}|rs\.?|inr)\s*)?\d+(?:,\d{3})*(?:\.\d+)?)\s+){0,6}(?:(?:is|are)\s+(?:sold|served|available|offered)|available)\b/iu;
 const closedRestaurants = /\brestaurants?\b(?:\s+[\p{L}\p{N}]+){0,6}\s+(?:(?:is|are)\s+closed|band\s+hai(?:n)?)\b/iu;
 // A search failure must refer to food/the requested thing, not a price or deal.
 const searchFailure = /\b(?:cannot|can['’]?t|couldn['’]?t)\s+find\s+([^.!?;\n]+)|([^.!?;।\n]*?)(?:\bnahi(?:n)?\s+mil(?:a|i)\b|नहीं\s*मिल(?:ा|ी|ता|ती|ते))/giu;
+const cuisines = [...new Set(restaurants.map(r => r.cuisine))];
 const requestedThing = (text: string) => !/\b(?:price|deal)\b|दाम|कीमत/iu.test(text) && (
   /\b(?:that(?: one)?|it|yeh|woh|requested|dish|dishes|food|meal|restaurant|dosa|biryani|khana)\b|यह|वह|डिश|खाना|भोजन|रेस्टोरेंट|रेस्तरां|डोसा|बिरयानी/iu.test(text)
   || /\b[\p{L}]+(?:\s+[\p{L}]+){0,3}\s+\d+\b/u.test(text)
+  || cuisines.some(cuisine => new RegExp(`\\b${escapeRegex(cuisine)}\\b`, 'iu').test(text))
   || [...dishes, ...restaurants].some(row => text.toLowerCase().includes(row.name.toLowerCase())));
 export function unavailable(text: string): boolean {
   const s = text.toLowerCase();
-  return earlierRefusal.test(s) || emptySearch.test(s) || closedRestaurants.test(s)
+  return earlierRefusal.test(s) || dietMismatch.test(s) || emptySearch.test(s) || closedRestaurants.test(s)
     || [...s.matchAll(searchFailure)].some(match => requestedThing(match[1] ?? match[2]))
     || /\bmil(?:ta|ti|te)\s+nahi(?:n)?\b/iu.test(s);
 }
