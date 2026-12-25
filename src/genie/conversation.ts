@@ -6,7 +6,7 @@ import { conversations } from '@/db/schema';
 import { mergeRules, type OrderRulesInput } from '@/core/guardrails';
 import type { CartOut, DishOut, OrderOut, PreviewOut, RestaurantOut } from '@/core/schemas';
 import { NO_RULES, type OrderRules } from '@/core/types';
-import { readLimits } from './limits';
+import { readLimits, readPrices } from './limits';
 import type { SearchOut } from '@/core/catalogue';
 import type { PendingQuestion } from './questions';
 import type { ReplyLanguage } from './prompt';
@@ -30,21 +30,32 @@ export function freshConversation(): Conversation {
 }
 
 export function readTurnRules(state: Conversation, text: string): boolean {
-  const input = readLimits(text);
+  const { diets = [], ...input } = readLimits(text);
   const vegan = /\bvegan\b|वीगन/u.test(text.toLowerCase()) && !/\b(?:not|no)\s+vegan\b/i.test(text);
   state.rules = mergeRules(state.rules, input);
+  for (const diet of diets) state.rules = mergeRules(state.rules, { diet });
   if (vegan) state.rules = mergeRules(state.rules, { diet: 'veg', exclude_allergens: ['dairy', 'egg'] });
+  const previewRules = state.pending?.preview.rules;
+  if (previewRules && (state.rules.diets.some(diet => !previewRules.diets.includes(diet)) ||
+    state.rules.allergens.some(allergen => !previewRules.allergens.includes(allergen)) ||
+    (state.rules.maxTotal !== null && state.rules.maxTotal !== previewRules.max_total))) {
+    state.pending = null;
+  }
   return vegan;
 }
 
+function userPrices(state: Conversation): ReturnType<typeof readPrices> {
+  const prices: ReturnType<typeof readPrices> = {};
+  for (const message of state.messages) {
+    if (message.role === 'user') Object.assign(prices, readPrices(message.text));
+  }
+  return prices;
+}
+
+/** Used for per-dish search caps: an unrelated number is never price evidence. */
 export function userSaidNumber(state: Conversation, value: number | undefined): boolean {
-  if (value === undefined) return false;
-  return state.messages.some(message => {
-    if (message.role !== 'user') return false;
-    const text = message.text.replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
-    return [...text.matchAll(/(?<![\p{L}\p{N}.,+-])\d[\d,]*(?:\.\d+)?(?![\p{L}\p{N},]|\.\d)/gu)]
-      .some(match => Number(match[0].replaceAll(',', '')) === value);
-  });
+  const prices = userPrices(state);
+  return value !== undefined && value === (prices.max_price ?? prices.max_total);
 }
 
 /** User words own diets and budgets. Model allergen exclusions only tighten safety. */
@@ -52,9 +63,10 @@ export function mergeToolRules(state: Conversation, input: OrderRulesInput): Ord
   const cap = input.max_total;
   const old = state.rules.maxTotal;
   state.rules = mergeRules(state.rules, { exclude_allergens: input.exclude_allergens,
-    max_total: cap !== undefined && userSaidNumber(state, cap) ? old === null ? cap : Math.min(old, cap) : undefined });
+    // readTurnRules owns an existing cap, even if retained history is older.
+    max_total: old === null && cap !== undefined && cap === userPrices(state).max_total ? cap : undefined });
   const { diets, allergens, maxTotal } = state.rules;
-  const diet = diets.includes('veg') ? 'veg' : diets.includes('jain') ? 'jain' : diets.includes('eggetarian') ? 'eggetarian' : diets[0];
+  const diet = diets.includes('jain') ? 'jain' : diets.includes('veg') ? 'veg' : diets.includes('eggetarian') ? 'eggetarian' : diets[0];
   return { ...(diet ? { diet } : {}), ...(allergens.length ? { exclude_allergens: allergens } : {}), ...(maxTotal !== null ? { max_total: maxTotal } : {}) };
 }
 

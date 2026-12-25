@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TurnTools, compactCart, compactOrder } from '@/genie/local-tools';
-import { freshConversation, type RecentMessage } from '@/genie/conversation';
+import { freshConversation, readTurnRules, type RecentMessage } from '@/genie/conversation';
+import { confirmationGate } from '@/genie/confirm-gate';
+import { checkCart } from '@/core/cart';
+import { mergeRules } from '@/core/guardrails';
 import type { GenieEvent } from '@/genie/events';
 import { AppError } from '@/core/errors';
 import { cart, dish, restaurant, profile, order } from '../components/fixtures';
@@ -153,5 +156,58 @@ describe('Genie local tools and checked replies', () => {
     s.state.dishes.push({ dish: { ...dish, jain_friendly: false }, restaurant, eta_minutes: 25 });
     await expect(s.tools.call('add_to_cart', { dish_id: dish.id })).rejects.toBeInstanceOf(AppError);
     expect(s.call).not.toHaveBeenCalled();
+  });
+  it('enforces both diets from the user’s sentence in search, adding and preview', async () => {
+    const s = setup([{ role: 'user', text: 'I am vegetarian and Jain' }]);
+    readTurnRules(s.state, 'I am vegetarian and Jain');
+    s.call.mockResolvedValueOnce({ restaurants: [{ restaurant, dishes: [{ ...dish, eta_minutes: 25 }, { ...dish, id: 'safe', jain_friendly: true, eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: profile.allergens }, rules: cart.rules, reason: null, relax_filter: null });
+    expect(await s.tools.call('search_restaurants', { diet: 'veg' })).toMatchObject({ dishes: [{ id: 'safe' }] });
+    expect(s.call).toHaveBeenCalledWith('search_restaurants', { diet: 'jain' });
+    // Even an old menu record cannot reintroduce a vegetarian dish containing onion/garlic.
+    s.state.dishes.push({ dish, restaurant, eta_minutes: 25 });
+    await expect(s.tools.call('add_to_cart', { dish_id: dish.id })).rejects.toMatchObject({ code: 'DIET_BLOCKED' });
+    await expect(s.tools.preview()).rejects.toMatchObject({ code: 'DIET_BLOCKED' });
+    expect(s.call).toHaveBeenCalledTimes(1);
+  });
+  it('persists every parsed diet on a safe cart before preview and placing', async () => {
+    const s = setup([{ role: 'user', text: 'I am vegetarian and Jain' }]);
+    readTurnRules(s.state, 'I am vegetarian and Jain');
+    const safeDish = { ...dish, jain_friendly: true };
+    let current = { ...cart, items: [{ dish: safeDish, quantity: 1, line_total: safeDish.price }] };
+    s.tools.cart = current;
+    s.state.dishes.push({ dish: safeDish, restaurant, eta_minutes: 25 });
+    const placedRules: string[][] = [];
+    // Exercise the real core rule merge/check at the MCP boundary without a database.
+    const call = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'place_order') {
+        checkCart(profile, current);
+        placedRules.push([...current.rules.diets]);
+        return order;
+      }
+      const rules = mergeRules({ diets: current.rules.diets, allergens: current.rules.allergens, maxTotal: current.rules.max_total }, args);
+      current = { ...current, rules: { diets: rules.diets, allergens: rules.allergens, max_total: rules.maxTotal } };
+      checkCart(profile, current);
+      return name === 'preview_order' ? { ...s.preview, ...current } : current;
+    });
+    s.tools.settings.mcp.call = call;
+    await s.tools.call('add_to_cart', { dish_id: safeDish.id });
+    expect(s.tools.cart.rules.diets).toEqual(['veg', 'jain']);
+    await s.tools.preview();
+    expect(s.state.pending?.preview.rules.diets).toEqual(['veg', 'jain']);
+    await confirmationGate({ state: s.state, language: 'english', call: (name, args) => s.tools.call(name, args), renew: () => s.tools.preview(), emit: event => s.events.push(event) }, { text: 'yes', via: 'typed' });
+    expect(placedRules).toEqual([['veg', 'jain']]);
+    expect(s.state.latestOrder?.id).toBe(order.id);
+  });
+  it.each([
+    'I am vegetarian and Jain', 'peanut and dairy allergies', 'under 200',
+  ])('cannot place an older bill after new rules: %s', async text => {
+    const s = setup();
+    await s.tools.preview();
+    s.call.mockResolvedValue(order);
+    readTurnRules(s.state, text);
+    await confirmationGate({ state: s.state, language: 'english', call: (name, args) => s.tools.call(name, args), renew: () => s.tools.preview(), emit: event => s.events.push(event) }, { action: 'confirm', via: 'typed' });
+    expect(s.state.pending).toBeNull();
+    expect(s.state.latestOrder).toBeNull();
+    expect(s.call.mock.calls.map(([name]) => name)).not.toContain('place_order');
   });
 });

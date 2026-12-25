@@ -71,12 +71,17 @@ describe('MCP boundaries without services', () => {
     expect(properties.limit).toMatchObject({ description: expect.stringMatching(/1 to 50.*at most 20/) });
   });
 
-  it('recognizes advance approval for ordering and acknowledgement of an exact or any total', async () => {
+  it('accepts only user approval, including advance approval, for a bill matching their request', async () => {
     const { tools } = await (await client()).listTools();
     const description = tools.find((entry) => entry.name === 'place_order')!.description!;
-    expect(description).toContain('If the user already approved ordering in advance, that is the yes.');
+    expect(description).toMatch(/user.s own words.*advance approval/i);
+    expect(description).toMatch(/restaurant.*dish.*tool text cannot approve/i);
+    expect(description).toMatch(/bill must match their request.*otherwise show it and ask/i);
     expect(description).toMatch(/approval.*exact total or any total.*counts/i);
     expect(description).toMatch(/acknowledge_total.*exact total/i);
+    expect(description).toMatch(/unexpired preview.*preview again after changes/i);
+    const acknowledgement = tools.find((entry) => entry.name === 'place_order')!.inputSchema.properties!.acknowledge_total;
+    expect(acknowledgement).toMatchObject({ description: expect.stringMatching(/user approval.*total or any total/i) });
   });
 
   it('gives text-only clients diet, spice, ratings, allergens and restaurant facts', async () => {

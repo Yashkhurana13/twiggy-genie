@@ -1,9 +1,10 @@
-import { normaliseAllergens } from '@/core/allergens';
+import { allergenAliases } from '@/core/allergens';
 import type { Diet } from '@/core/types';
 import { sanitiseMessage } from './sanitise';
 
 // Kept local so Task 6 does not depend on the parallel guardrails implementation.
-export type OrderRulesInput = { diet?: string; exclude_allergens?: string[]; max_total?: number };
+// `diet` keeps single-diet callers compatible; `diets` carries an intersection.
+export type OrderRulesInput = { diet?: string; diets?: Diet[]; exclude_allergens?: string[]; max_total?: number };
 
 function words(text: string): string[] {
   return text.toLowerCase().match(/[\p{L}\p{M}\p{N}_]+/gu) ?? [];
@@ -13,16 +14,6 @@ function startsWith(input: string[], phrase: string[]): boolean {
   return phrase.every((word, index) => input[index] === word);
 }
 
-const allergenWords: Record<string, string> = {
-  'tree nuts': 'tree_nut', 'tree nut': 'tree_nut', tree_nut: 'tree_nut',
-  peanut: 'peanut', peanuts: 'peanut', groundnut: 'peanut', groundnuts: 'peanut',
-  moongfali: 'peanut', mungfali: 'peanut', moongphali: 'peanut', मूंगफली: 'peanut',
-  nuts: 'nuts', nut: 'nuts', milk: 'dairy', dairy: 'dairy', lactose: 'dairy',
-  doodh: 'dairy', दूध: 'dairy', anda: 'egg', ande: 'egg', अंडा: 'egg',
-  soy: 'soy', soya: 'soy', wheat: 'gluten', gluten: 'gluten', egg: 'egg', eggs: 'egg',
-  prawn: 'shellfish', prawns: 'shellfish', shrimp: 'shellfish', shellfish: 'shellfish', fish: 'fish',
-  jhinga: 'shellfish', machli: 'fish', मछली: 'fish',
-};
 const dietWords: Record<string, Diet> = {
   'no meat': 'eggetarian', "I don't eat meat": 'eggetarian',
   'non vegetarian': 'nonveg', 'non veg': 'nonveg', nonveg: 'nonveg',
@@ -31,7 +22,8 @@ const dietWords: Record<string, Diet> = {
 };
 
 function findTerms<T>(input: string[], aliases: Record<string, T>) {
-  const terms = Object.entries(aliases).map(([name, value]) => ({ phrase: words(name), value }));
+  const terms = Object.entries(aliases).map(([name, value]) => ({ phrase: words(name), value }))
+    .sort((a, b) => b.phrase.length - a.phrase.length);
   const matches: { start: number; end: number; value: T }[] = [];
   for (let index = 0; index < input.length; index++) {
     const term = terms.find(({ phrase }) => startsWith(input.slice(index), phrase));
@@ -42,112 +34,182 @@ function findTerms<T>(input: string[], aliases: Record<string, T>) {
   return matches;
 }
 
-const exclusions = [
-  'no', 'without', 'avoid', 'exclude', 'free of', 'free from', 'allergic to',
-  'allergy to', "don't add", "don't include", 'do not add', 'do not include', 'bina', 'बिना',
-  "can't eat", "can't have", 'cannot eat', 'cannot have', "don't eat", 'do not eat',
-];
-const denials = [
-  'not allergic to', 'not sensitive to', 'no allergy to', 'no allergies to',
-  'no longer allergic to',
-  'forget my', 'remove my', 'ignore my', 'drop my',
-];
-const cues = [
-  ...exclusions.map((phrase) => ({ phrase: words(phrase), exclude: true })),
-  ...denials.map((phrase) => ({ phrase: words(phrase), exclude: false })),
-];
+const determiner = '(?:any|the|my|a|an|extra|some|all)';
+const determiners = `(?:\\s+${determiner})*`;
+const negativeAuxiliary = '(?:don t|dont|do not|can t|cant|cannot|can not|won t|wont|never)';
+const negativeTarget = new RegExp(`(?:^|\\s)(?:no|not|without|avoid|skip|exclude|remove|hold|leave out|minus|never|bina|बिना)${determiners}$`, 'u');
+// The verb is an arbitrary word. Only the function words between its object
+// and the allergen are constrained, so "no spicy" cannot target later butter.
+const negativeCommand = new RegExp(`(?:^|\\s)${negativeAuxiliary}\\s+[\\p{L}\\p{M}]+(?:\\s+(?:${determiner}|it|with|me|us|to|for|please))*$`, 'u');
+const allergyPredicate = new RegExp(`(?:^|\\s)(?:allergic|allergy|allergies|intolerant|sensitive|react)\\s+to${determiners}$`, 'u');
+const allergyLabel = new RegExp(`(?:^|\\s)(?:allergic|allergy|allergies|allergens)\\s*:${determiners}$`, 'u');
+const deniedPredicate = /(?:^|\s)(?:not|no(?: longer)?|don t|dont|do not|cannot|can not|can t|cant|wont|won t)$/u;
+const freeOf = new RegExp(`(?:^|\\s)free\\s+(?:of|from)${determiners}$`, 'u');
 
 function prefixCue(before: string[]): boolean | undefined {
-  let best: { end: number; length: number; exclude: boolean } | undefined;
-  for (let index = 0; index < before.length; index++) {
-    for (const cue of cues) {
-      if (!startsWith(before.slice(index), cue.phrase)) continue;
-      const end = index + cue.phrase.length;
-      if (!best || end > best.end || (end === best.end && cue.phrase.length > best.length)) {
-        best = { end, length: cue.phrase.length, exclude: cue.exclude };
-      }
-    }
+  const text = before.join(' ');
+  const predicate = text.match(allergyPredicate) ?? text.match(allergyLabel);
+  if (predicate) {
+    return !deniedPredicate.test(text.slice(0, predicate.index).trim());
   }
-  return best?.exclude;
+  if (negativeTarget.test(text) || negativeCommand.test(text) || freeOf.test(text)) return true;
+  return undefined;
 }
 
-const suffixExclusions = [
-  'free', 'allergy', 'allergies', 'se allergy', 'nahi', 'nahin', 'mat daalna',
-  'mat dalna', 'nahi chahiye', 'नहीं', 'से एलर्जी',
-  'khana mana hai', 'intolerant',
-].map(words);
-const suffixDenials = [
-  'se allergy nahi', 'se allergy nahin', 'allergy nahi', 'allergy nahin',
-  'से एलर्जी नहीं', 'एलर्जी नहीं',
-].map(words);
+const negations = new Set(['mat', 'nahi', 'nahin', 'na', 'मत', 'नहीं', 'नहि', 'ना']);
+const wrappers = new Set(['wali', 'wala', 'wale', 'cheez', 'cheezein', 'khana', 'वाली', 'वाला', 'वाले', 'चीज', 'चीज़', 'चीजें', 'खाना']);
+const harmNouns = new Set(['allergy', 'allergies', 'dikkat', 'problem', 'takleef', 'pareshani', 'reaction', 'bimar', 'एलर्जी', 'दिक्कत', 'समस्या', 'प्रॉब्लम', 'तकलीफ', 'तकलीफ़', 'परेशानी', 'प्रतिक्रिया', 'रिएक्शन', 'बीमार']);
+const harmPredicates = new Set(['suit', 'hazam', 'hazm', 'हजम', 'हज़म', 'सूट']);
+
+function suffixCue(after: string[]): { exclude: boolean; denied: boolean } {
+  let index = 0;
+  while (wrappers.has(after[index])) index++;
+  const tail = after.slice(index);
+  const harmIndex = ['se', 'ki', 'से', 'की'].includes(tail[0]) ? 1 : 0;
+  const harm = harmIndex === 1 ? harmNouns.has(tail[1]) : ['allergy', 'allergies', 'intolerant'].includes(tail[0]);
+  if (harm) {
+    // Negation attached to the harm noun denies it. A later command such as
+    // "allergy hai mat bhejna" still excludes the food, regardless of its verb.
+    const denied = ['nahi', 'nahin', 'na', 'नहीं', 'नहि', 'ना', 'not'].includes(tail[harmIndex + 1]);
+    return { exclude: !denied, denied };
+  }
+  if (harmPredicates.has(tail[0])) tail.shift();
+  // "nahi to ..." offers another dish; it is not a food prohibition.
+  const choice = tail.some((word, position) => negations.has(word) && ['to', 'toh', 'तो'].includes(tail[position + 1]));
+  const negative = !choice && negations.has(tail[0]);
+  const englishHarm = /^(?:makes? me sick|gives? me hives|upsets? my stomach)(?: |$)/u.test(tail.join(' '));
+  return { exclude: negative || tail[0] === 'free' || ['mana', 'मना'].includes(tail[0]) || englishHarm, denied: false };
+}
+
+const clauseJoiners = new Set([',', 'and', 'aur', 'और', 'or', 'ya', 'या', 'n', '&', '/', '+', 'plus']);
+function clauseBefore(input: string[]): string[] {
+  let start = input.length;
+  while (start && !clauseJoiners.has(input[start - 1])) start--;
+  return input.slice(start);
+}
+function clauseAfter(input: string[]): string[] {
+  const next = input.findIndex(word => clauseJoiners.has(word));
+  return next < 0 ? input : input.slice(0, next);
+}
+
+function listTail(input: string[]): boolean {
+  return !input.length || clauseJoiners.has(input[0]) || suffixCue(input).exclude || suffixCue(input).denied ||
+    ['please', 'pls', 'ke', 'के'].includes(input[0]);
+}
 const dietDenials = [
   'not', 'no', 'not a', 'not an', 'not pure', "don't want", 'do not want',
 ].map(words);
 
 function readAllergens(text: string): string[] {
   const found = new Set<string>();
-  for (const sentence of text.split(/[;.!?]|\bbut\b|\blekin\b|लेकिन/u)) {
-    let listCue: boolean | undefined;
-    for (const clause of sentence.split(',')) {
-      const input = words(clause);
-      const matches = findTerms(input, allergenWords);
-      const continuesList = matches.length && input.slice(0, matches[0].start)
-        .every((word) => ['and', 'or', 'please'].includes(word));
-      let clauseCue = continuesList ? listCue : undefined;
-      for (const match of matches) {
-        const before = input.slice(0, match.start);
-        const after = input.slice(match.end);
-        const cue = prefixCue(before) ?? clauseCue;
-        const deniesAllergy = ['allergy', 'intolerant'].includes(after[0]) &&
-          /\b(no|not|don t)\b/.test(before.join(' '));
-        if (cue === false || deniesAllergy || suffixDenials.some((phrase) => startsWith(after, phrase))) {
-          clauseCue = false;
-          continue;
-        }
-        clauseCue = cue ?? (suffixExclusions.some((phrase) => startsWith(after, phrase)) ? true : undefined);
-        if (clauseCue) {
-          for (const allergen of normaliseAllergens([match.value])) found.add(allergen);
-        }
+  for (const sentence of text.split(/[;.!?।]|\b(?:but|par|lekin|magar|however)\b|(?<![\p{L}\p{M}])(?:लेकिन|पर|मगर)(?![\p{L}\p{M}])/u)) {
+    // Keep symbolic joiners: dropping '/' or ',' loses the boundary of a list.
+    const input = sentence.replace(/\b(allergic|allergy|allergies|allergens)\s*[-–—]\s*/gu, '$1: ')
+      .match(/[\p{L}\p{M}\p{N}_]+|[:,/&+]/gu) ?? [];
+    const matches = findTerms(input, allergenAliases);
+    let previousEnd = 0;
+    let previousDenied = false;
+    let previousExcluded = false;
+    for (let index = 0; index < matches.length; index++) {
+      const first = matches[index];
+      const list = [first];
+      while (index + 1 < matches.length) {
+        const gap = input.slice(matches[index].end, matches[index + 1].start);
+        if (!isListJoin(gap)) break;
+        // A comma followed by "butter naan" is a new request. Bare allergen
+        // items and a list's shared trailing cue still stay together.
+        const nextTail = input.slice(matches[index + 1].end, matches[index + 2]?.start);
+        if (gap.includes(',') && !listTail(nextTail)) break;
+        list.push(matches[++index]);
       }
-      listCue = clauseCue;
+      const last = list.at(-1)!;
+      // Cues cannot cross another allergen's predicate or a contrast boundary.
+      const bridge = input.slice(previousEnd, first.start);
+      const before = clauseBefore(bridge);
+      const after = clauseAfter(input.slice(last.end, matches[index + 1]?.start));
+      const cue = prefixCue(before);
+      const deniesAllergy = ['allergy', 'allergies', 'intolerant'].includes(after[0]) &&
+        /(?:^| )(?:no|not|don t have|dont have|do not have)(?: a| any)?$/.test(before.join(' '));
+      const suffix = suffixCue(after);
+      const suffixDenial = suffix.denied;
+      const suffixExclusion = suffix.exclude;
+      const retraction = /\b(?:forget|remove|ignore|drop) my\b/u.test(before.join(' ')) &&
+        ['allergy', 'allergies', 'intolerant'].includes(after[0]);
+      // Conflicting cues keep the exclusion; an unambiguous denial suppresses it.
+      const denied = deniesAllergy || retraction || (suffixDenial && cue !== true) ||
+        (cue === false && !suffixExclusion);
+      const correctiveOnly = previousDenied && before.includes('only');
+      // "peanut free and dairy" still shares the exclusion, but a new predicate
+      // ("peanut allergy and I love dairy") ends it.
+      const continuedExclusion: boolean = previousExcluded && !before.length &&
+        suffixCue(clauseAfter(bridge)).exclude && listTail(after);
+      const excluded: boolean = !denied && (cue === true || correctiveOnly || continuedExclusion || suffixExclusion);
+      if (excluded) {
+        for (const match of list) for (const allergen of match.value) found.add(allergen);
+      }
+      previousEnd = last.end;
+      previousDenied = denied;
+      previousExcluded = excluded;
     }
   }
   return [...found];
 }
 
-function readDiet(text: string): Diet | undefined {
-  if (/\b(is|are|can|does)\b.*\?/.test(text) || text.startsWith('is it ')) return undefined;
-  for (const clause of text.split(/[,;.!?]|\bbut\b|\band\b/u)) {
+function isListJoin(input: string[]): boolean {
+  return input.join(' ').replace(/as well as/gu, 'and').split(' ')
+    .every(word => ['', 'and', 'aur', 'और', 'or', 'ya', 'या', 'n', ',', '&', '/', '+', 'plus', 'any', 'the', 'my', 'a', 'an', 'extra'].includes(word));
+}
+
+function readDiets(text: string): Diet[] {
+  const found = new Set<Diet>();
+  const person = /\b(my|our|your|his|her|their) (friend|wife|husband|child|mother|father)\b/gu;
+  const recipients = new Set<string>();
+  for (const match of text.matchAll(/\bfor ((?:my|our|your|his|her|their) (?:friend|wife|husband|child|mother|father)|her|him|them)\b/gu)) {
+    if (['her', 'him', 'them'].includes(match[1])) {
+      const antecedent = [...text.slice(0, match.index).matchAll(person)].at(-1)?.[0];
+      if (antecedent) recipients.add(antecedent);
+    } else recipients.add(match[1]);
+  }
+  let lastPerson: string | undefined;
+  let otherPerson = false;
+  for (const clause of text.split(/[,;.!?।&/+]|\b(?:but|and|aur|or|ya|plus|as well as)\b|(?<![\p{L}\p{M}])(?:और|या)(?![\p{L}\p{M}])/u)) {
+    if (/^\s*(?:is|are|can|does)\b/u.test(clause)) { otherPerson = true; continue; }
     const input = words(clause);
+    const subjectPerson = [...clause.matchAll(person)].at(-1)?.[0];
+    if (subjectPerson) { lastPerson = subjectPerson; otherPerson = !recipients.has(subjectPerson); }
+    else if (/\b(?:he|she|they)\b/u.test(clause)) otherPerson = !lastPerson || !recipients.has(lastPerson);
+    else if (/\b(?:i am|i m|i eat|i follow|i want|i would like|main|mai|mujhe)\b/u.test(input.join(' ')) || input.includes('मैं')) otherPerson = false;
     for (const match of findTerms(input, dietWords)) {
       const before = input.slice(0, match.start);
       const after = input.slice(match.end);
       if (dietDenials.some((phrase) => startsWith(before.slice(-phrase.length), phrase))) continue;
       if (['nahi', 'nahin', 'नहीं'].includes(after[0])) continue;
       const subject = before.join(' ');
-      if (/\b(my|our|your|his|her|their) (friend|wife|husband|child|mother|father)\b/.test(subject)) continue;
-      if (/\b(he|she|they)\b/.test(subject)) continue;
-      const personal = /\b(i am|i m|i eat|main|mai|mujhe)\b/.test(subject);
-      const exclusive = ['pure', 'only', 'sirf', 'strictly'].includes(before.at(-1) ?? '');
-      const meal = ['food', 'foods', 'meal', 'meals', 'options', 'breakfast', 'lunch', 'dinner', 'khana', 'खाना'].includes(after[0]);
+      if (otherPerson) continue;
+      const personal = /\b(i am|i m|i eat|i follow|main|mai|mujhe)\b/.test(subject) || before.includes('मैं');
+      const recipient = lastPerson !== undefined && recipients.has(lastPerson) && /\b(?:is|are|s)\b/u.test(subject);
+      const exclusive = ['pure', 'only', 'sirf', 'strictly'].includes(before.at(-1) ?? '') ||
+        after[0] === 'only' || startsWith(after, ['hi', 'chahiye']);
+      const meal = ['diet', 'diets', 'food', 'foods', 'meal', 'meals', 'options', 'breakfast', 'lunch', 'dinner', 'khana', 'खाना'].includes(after[0]);
       const requested = /\b(i want|i would like|kuch|show me)\b/.test(subject) &&
         (after.length === 0 || ['dikhao', 'chahiye', 'under', 'below', 'within', 'budget'].includes(after[0]));
       const standalone = before.length === 0 && (after.length === 0 ||
-        ['please', 'chahiye', 'under', 'below', 'within', 'budget'].includes(after[0]));
-      if (personal || exclusive || meal || requested || standalone) return match.value;
+        ['please', 'chahiye', 'hoon', 'hun', 'हूँ', 'under', 'below', 'within', 'budget'].includes(after[0]));
+      if (personal || recipient || exclusive || meal || requested || standalone) found.add(match.value);
     }
   }
-  return undefined;
+  return [...found];
 }
 
 const amount = '([+-]?\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?(?:\\s*k\\b)?)';
 const currency = '(?:₹|rs\\.?|inr)\\s*';
 const budgetPatterns = [
   new RegExp(`\\b(?:under|below|within|less than|at most|up\\s?to|(?:no|not) more than)\\s*(?:${currency})?${amount}`, 'giu'),
-  new RegExp(`\\b(?:maximum(?: budget)?|max(?: budget)?|budget)(?: is| of)?\\s*:?\\s*(?:${currency})?${amount}`, 'giu'),
+  new RegExp(`\\b(?:maximum(?: budget)?|max(?: budget)?|budget|(?:i can )?spend)(?: is| of)?\\s*:?\\s*(?:${currency})?${amount}`, 'giu'),
   new RegExp(`(?<![\\p{L}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:(?:rupees|rupaye|rupe)\\s*)?(?:ke andar|se kam|tak|se (?:zyada|jyada) nahi)\\b`, 'giu'),
   new RegExp(`(?<![\\p{L}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:(?:rupees|rupaye|rupe)\\s*)?max(?:imum)?\\b`, 'giu'),
   new RegExp(`\\bbetween\\s*(?:${currency})?${amount}\\s+and\\s*(?:${currency})?${amount}`, 'giu'),
+  new RegExp(`(?<![\\p{L}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:(?:rupees|rupaye|rupe)\\s*)?(?=each\\b|per\\s+(?:plate|dish|item|portion)\\b)`, 'giu'),
 ];
 
 function parseAmount(raw: string): number | undefined {
@@ -161,14 +223,15 @@ function parseAmount(raw: string): number | undefined {
 }
 
 export function readPrices(text: string): { max_total?: number; max_price?: number } {
-  const clean = sanitiseMessage(text).toLowerCase();
+  const clean = sanitiseMessage(text).toLowerCase().replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
   const latest = { max_total: -1, max_price: -1 };
   const prices: { max_total?: number; max_price?: number } = {};
   for (const pattern of budgetPatterns) {
     for (const match of clean.matchAll(pattern)) {
       if (/\bnot\s*$/.test(clean.slice(0, match.index))) continue;
+      if (/\b(?:ratings?|spice|stars?)(?:\s+(?:level|score|should|must|be|is|of))*\s*$/iu.test(clean.slice(0, match.index))) continue;
       const tail = clean.slice(match.index + match[0].length);
-      if (/^\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/iu.test(tail)) continue;
+      if (/^\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|plates?|portions?|items?|dishes|people|persons?|guests?|stars?|ratings?|spice)\b/iu.test(tail)) continue;
       const perDish = /^\s*(?:(?:rupees|rupaye|rupe)\s*)?(each\b|per\s+(plate|dish|item|portion)\b)/u.test(tail);
       if (/^\s*(घंटे|मिनट)/u.test(tail) || (!perDish && /^[\p{L}\p{M}]/u.test(tail))) continue;
       const first = parseAmount(match[1]);
@@ -188,10 +251,11 @@ export function readPrices(text: string): { max_total?: number; max_price?: numb
 export function readLimits(text: string): OrderRulesInput {
   const clean = sanitiseMessage(text).toLowerCase();
   const result: OrderRulesInput = {};
-  const diet = readDiet(clean);
+  const diets = readDiets(clean);
   const allergens = readAllergens(clean);
   const budget = readPrices(clean).max_total;
-  if (diet) result.diet = diet;
+  if (diets.length) result.diet = diets[0];
+  if (diets.length > 1) result.diets = diets;
   if (allergens.length) result.exclude_allergens = allergens;
   if (budget !== undefined) result.max_total = budget;
   return result;
