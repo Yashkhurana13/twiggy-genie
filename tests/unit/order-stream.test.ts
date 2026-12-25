@@ -178,7 +178,8 @@ describe('order stream without services', () => {
     const text = await body;
     expect(text).toContain('event: error');
     expect(JSON.stringify([text, messages])).not.toContain('secret-order-address');
-    expect(messages.length).toBeGreaterThan(0);
+    expect(messages).toHaveLength(1);
+    expect(JSON.parse(messages[0][0] as string)).toMatchObject({ level: 'error', event: 'order_stream.error', status: 'Error', route: '/api/orders/[id]/events', request_id: expect.stringMatching(/^[a-f0-9-]{36}$/) });
     expect(release).toHaveBeenCalledTimes(1);
   });
 
