@@ -68,15 +68,17 @@ describe('shared store', () => {
     class Channel extends EventTarget {
       static instances: Channel[] = [];
       close = vi.fn();
-      constructor() { super(); Channel.instances.push(this); }
+      postMessage = vi.fn();
+      constructor(public name: string) { super(); Channel.instances.push(this); }
     }
     vi.stubGlobal('BroadcastChannel', Channel);
     const { result, unmount } = await store();
     act(() => result.current.setCart(cart));
     vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 401 }));
-    await act(async () => { Channel.instances[0].dispatchEvent(new MessageEvent('message')); });
+    const identity = Channel.instances.find(channel => channel.name === 'twiggy:identity')!;
+    await act(async () => { identity.dispatchEvent(new MessageEvent('message')); });
     expect(result.current.user).toBeNull(); expect(result.current.cart).toBeNull();
-    unmount(); expect(Channel.instances[0].close).toHaveBeenCalled();
+    unmount(); expect(identity.close).toHaveBeenCalled();
   });
   it('keeps a newer cart response when refreshes finish out of order', async () => {
     const { result } = await store();

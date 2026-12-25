@@ -49,9 +49,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const userLoaded = useRef(false);
   const promptId = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const setCart = useCallback((value: CartOut | null) => {
+  const cartChannel = useRef<BroadcastChannel | null>(null);
+  const setCart = useCallback((value: CartOut | null, broadcast = true) => {
     ++cartRevision.current;
     cartRef.current = value; updateCart(value);
+    window.dispatchEvent(new Event('twiggy:cart-changed'));
+    if (broadcast) cartChannel.current?.postMessage(null);
   }, []);
   const clearIdentity = useCallback(() => {
     ++identity.current;
@@ -65,12 +68,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     try {
       const value = await api<CartOut>('/api/cart');
       if (session === identity.current && revision === cartRevision.current) {
-        setCart(value);
+        if (JSON.stringify(value) !== JSON.stringify(cartRef.current)) setCart(value, false);
       }
     } catch (error) {
       if (requiresSignIn(error)) {
         if (session === identity.current && revision === cartRevision.current) setCart(null);
-        return;
       }
       throw error;
     }
@@ -93,7 +95,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ++userRevision.current; clearIdentity(); userRef.current = null; setUser(null); setReady(false);
       void refreshUser().catch(() => setReady(true));
     };
-    const focus = () => { void refreshUser().catch(() => {}); };
+    const focus = () => { void refreshUser().then(refreshCart).catch(() => {}); };
+    const cartChanged = () => {
+      ++cartRevision.current;
+      window.dispatchEvent(new Event('twiggy:cart-changed'));
+      void refreshCart().catch(() => {});
+    };
+    const cartUpdates = typeof window.BroadcastChannel === 'function' ? new window.BroadcastChannel('twiggy:cart') : null;
+    cartChannel.current = cartUpdates;
+    cartUpdates?.addEventListener('message', cartChanged);
     const channel = typeof window.BroadcastChannel === 'function' ? new window.BroadcastChannel('twiggy:identity') : null;
     channel?.addEventListener('message', changed);
     window.addEventListener('twiggy:identity', changed);
@@ -104,9 +114,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ++requests.userRevision.current; ++requests.identity.current; ++requests.cartRevision.current;
       window.removeEventListener('twiggy:identity', changed); window.removeEventListener('focus', focus);
       channel?.close();
+      cartChannel.current = null; cartUpdates?.close();
     };
-  }, [clearIdentity, refreshUser]);
+  }, [clearIdentity, refreshUser, refreshCart]);
   const setQuantity = useCallback((dishId: string, quantity: number, options?: { replaceCart?: boolean }): Promise<CartOut> => {
+    window.dispatchEvent(new Event('twiggy:cart-changed'));
+    cartChannel.current?.postMessage(null);
     const session = identity.current;
     const change = queue.current.catch(() => {}).then(async () => {
       if (session !== identity.current || !userRef.current) throw new ApiError('Sign in to change your cart.', 401, 'UNAUTHENTICATED');

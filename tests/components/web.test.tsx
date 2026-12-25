@@ -204,6 +204,7 @@ describe('account pages', async () => {
   });
   it('shows order history and cancels only through the order endpoint', async () => {
     await render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/orders/O1/cancel', expect.objectContaining({ method: 'POST' })));
   });
@@ -320,7 +321,7 @@ describe('resilience and keyboard use', async () => {
   });
   it('shows a settings load error without enabling an empty profile save', async () => {
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
-    await render(<Settings />); await within(screen.getByRole('region', { name: 'Your profile' })).findByRole('alert');
+    await render(<Settings />); await within(screen.getByRole('region', { name: 'Your details' })).findByRole('alert');
     expect(screen.queryByRole('button', { name: 'Save profile' })).toBeNull();
     expect(screen.queryByLabelText('Diet')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
@@ -490,7 +491,7 @@ describe('real account contracts', async () => {
   it('retries a failed profile load without offering editable defaults', async () => {
     const fetcher = vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 503 }) : Response.json([token]));
     vi.stubGlobal('fetch', fetcher); await render(<Settings />);
-    const panel = screen.getByRole('region', { name: 'Your profile' });
+    const panel = screen.getByRole('region', { name: 'Your details' });
     await within(panel).findByRole('alert');
     expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save profile' })).toBeNull();
     fetcher.mockImplementation(async (url: string) => Response.json(url === '/api/me' ? profile : [token]));
@@ -500,7 +501,7 @@ describe('real account contracts', async () => {
   it('hides the token form on failure while leaving a successfully loaded profile usable', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json(profile) : new Response('', { status: 503 })));
     await render(<Settings />); await screen.findByDisplayValue('Asha');
-    const panel = screen.getByRole('region', { name: 'MCP connections' });
+    const panel = screen.getByRole('region', { name: 'Connect other AI apps' });
     expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
     expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
@@ -522,7 +523,7 @@ describe('real account contracts', async () => {
   });
   it.each([{ name: 'orders', Component: Orders }, { name: 'settings', Component: Settings }])('redirects a signed-out $name page to the sign-in note', async ({ Component }) => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Session is invalid.', next_step: 'Log in.' } }, { status: 401 })));
-    await render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith(`/signin?next=%2F${Component === Orders ? 'orders' : 'settings'}`));
+    await render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith(`/signin?next=%2F${Component === Orders ? 'orders' : 'account'}`));
     expect(screen.queryByText(/401/)).toBeNull();
   });
   it('keeps the draft and chat when the session expires mid-chat, with a sign-in link', async () => {
@@ -610,6 +611,7 @@ it('shows a short sign-in note on the landing page after an unauthorized redirec
 it('redirects if cancelling an order discovers an expired session', async () => {
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/cancel') ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
   await render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/signin?next=%2Forders'));
 });
