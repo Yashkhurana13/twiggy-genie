@@ -8,7 +8,7 @@ import { api, requiresSignIn, rupees, statusLabel } from '@/lib/chat-client';
 import { ErrorNotice } from './ui';
 import { useStore } from './store';
 import styles from './orders.module.css';
-import OrderCard from './order-card';
+import OrderCard, { orderDate } from './order-card';
 export default function Orders() {
   const router = useRouter();
   const { signInPath } = useStore();
@@ -43,7 +43,7 @@ export default function Orders() {
         </section>
         <section aria-labelledby="past-orders"><h2 id="past-orders">Past orders</h2>
           {past.length ? <ul className={styles.history}>{past.map(order => <li key={order.id}><Link href={`/orders/${encodeURIComponent(order.id)}`}>
-            <time dateTime={order.placed_at}>{new Date(order.placed_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</time>
+            <time dateTime={order.placed_at}>{orderDate(order.placed_at)}</time>
             <span className={styles.dishes}>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span><strong>{rupees(order.total)}</strong><span>{statusLabel(order.status)}</span>
           </Link></li>)}</ul> : <p className="muted">Your past orders will appear here.</p>}
         </section>

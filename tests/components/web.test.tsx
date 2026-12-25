@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installDialogSupport } from './dialog-support';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, type ReactElement } from 'react';
@@ -37,6 +38,7 @@ class FakeEvents extends EventTarget {
   constructor(public url: string) { super(); FakeEvents.instances.push(this); }
 }
 beforeEach(() => {
+  installDialogSupport();
   vi.clearAllMocks();
   serverCart = { ...cart, items: [], total: 0 };
   push = undefined as unknown as typeof push;
@@ -166,7 +168,7 @@ describe('chat', async () => {
     const events = FakeEvents.instances[0]; expect(events.url).toBe('/api/orders/O1/events');
     await act(async () => events.onmessage?.({ data: JSON.stringify({ ...order, status: 'DELIVERED', can_cancel: false }) }));
     expect(screen.getByText('Delivered')).toBeTruthy(); expect(events.close).toHaveBeenCalled();
-    expect(screen.getByText(/Estimated arrival/)).toBeTruthy();
+    expect(screen.queryByText(/Arriving|Estimated arrival/)).toBeNull();
   });
   it('shows a recoverable error and hides unsupported speech recognition', async () => {
     await render(<Chat />); expect(screen.queryByRole('button', { name: 'Start microphone' })).toBeNull();
@@ -190,7 +192,7 @@ describe('account pages', async () => {
   it('edits the profile and shows a new MCP token only until dismissed', async () => {
     await render(<Settings />); await screen.findByDisplayValue('Asha');
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ash' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"name":"Ash"') })));
     fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
@@ -204,8 +206,9 @@ describe('account pages', async () => {
   });
   it('shows order history and cancels only through the order endpoint', async () => {
     await render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel order' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/orders/O1/cancel', expect.objectContaining({ method: 'POST' })));
   });
 });
@@ -317,12 +320,12 @@ describe('resilience and keyboard use', async () => {
     expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
     await act(async () => events.dispatchEvent(new MessageEvent('status', { data: JSON.stringify({ ...order, status: 'ACCEPTED' }) })));
     expect(screen.getByText('Accepted')).toBeTruthy();
-    expect(screen.getAllByRole('article', { name: 'Order #O1' })).toHaveLength(1);
+    expect(screen.getAllByRole('article', { name: 'Order O1' })).toHaveLength(1);
   });
   it('shows a settings load error without enabling an empty profile save', async () => {
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
     await render(<Settings />); await within(screen.getByRole('region', { name: 'Your details' })).findByRole('alert');
-    expect(screen.queryByRole('button', { name: 'Save profile' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
     expect(screen.queryByLabelText('Diet')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
   });
@@ -493,7 +496,7 @@ describe('real account contracts', async () => {
     vi.stubGlobal('fetch', fetcher); await render(<Settings />);
     const panel = screen.getByRole('region', { name: 'Your details' });
     await within(panel).findByRole('alert');
-    expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save profile' })).toBeNull();
+    expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save changes' })).toBeNull();
     fetcher.mockImplementation(async (url: string) => Response.json(url === '/api/me' ? profile : [token]));
     fireEvent.click(within(panel).getByRole('button', { name: 'Try again' }));
     await screen.findByDisplayValue('Asha'); expect(screen.getByLabelText('Diet')).toBeTruthy();
@@ -507,7 +510,7 @@ describe('real account contracts', async () => {
   });
   it('maps camelCase profile reads to the real PATCH fields without a user id', async () => {
     await render(<Settings />); await screen.findByDisplayValue('Asha');
-    fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     const expected: Omit<SignUpInput, 'email' | 'password'> = { name: 'Asha', diet: 'veg', allergens: ['peanut'], budget: 500, city: 'Bengaluru', address_text: 'MG Road' };
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
   });
@@ -611,8 +614,8 @@ it('shows a short sign-in note on the landing page after an unauthorized redirec
 it('redirects if cancelling an order discovers an expired session', async () => {
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/cancel') ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
   await render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel order' }));
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/signin?next=%2Forders'));
 });
 
@@ -677,8 +680,8 @@ it('shortens order ids accessibly and keeps the full id available', async () => 
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/orders' ? Response.json([full]) : original(url, init)));
   await render(<Orders />);
-  const card = await screen.findByRole('article', { name: 'Order #f3388d' });
-  expect(within(card).getByText('Order #f3388d').getAttribute('title')).toBe(full.id);
+  const card = await screen.findByRole('article', { name: 'Order f3388d' });
+  expect(within(card).getByText('Order f3388d').getAttribute('title')).toBe(full.id);
   expect(card.textContent).not.toContain(full.id);
 });
 
@@ -688,7 +691,7 @@ it('shows the MCP address and copies it before a token is created', async () => 
   await render(<Settings />);
   const copy = await screen.findByRole('button', { name: 'Copy MCP address' });
   expect(screen.getByText(`${window.location.origin}/mcp`)).toBeTruthy();
-  expect(screen.getByText('Use it as a bearer token.')).toBeTruthy();
+  expect(screen.getByText('Your app will ask for this as a bearer token.')).toBeTruthy();
   fireEvent.click(copy);
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/mcp`));
   expect(screen.queryByRole('button', { name: 'Copy token' })).toBeNull();
