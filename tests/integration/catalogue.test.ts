@@ -199,19 +199,19 @@ it('explains when the matching restaurants are closed', async () => {
   } finally { await db.update(restaurants).set(saved).where(eq(restaurants.id, 'R001')); }
 });
 
-it('explains a price limit that also prevents partial matches', async () => {
+it("explains that chicken biryani isn't sold in Delhi even with a price limit", async () => {
   const p = { ...await profile('Delhi'), diet: 'nonveg' as const, allergens: [] };
   const result = await searchRestaurants(p, { query: 'chicken biryani', max_price: 0 });
   expect(result.restaurants).toEqual([]);
-  expect(result.reason).toContain('change max_price');
-  expect(result.relax_filter).toBe('max_price');
+  expect(result.reason).toBe('No chicken biryani is sold in Delhi. Ask the user whether to try a different dish.');
+  expect(result.relax_filter).toBe('query');
 });
 
 it('keeps the profile diet and allergens when offering partial matches', async () => {
   const p = await profile('Hyderabad');
   const result = await searchRestaurants(p, { query: 'chicken biryani' });
   expect(result.restaurants.length).toBeGreaterThan(0);
-  expect(result.reason).toContain("No exact match for 'chicken biryani'");
+  expect(result.reason).toBe("Chicken biryani is sold in Hyderabad, but it doesn't fit the user's diet or allergies. Don't relax those. These are partial matches.");
   expect(result.relax_filter).toBeNull();
   for (const entry of result.restaurants) for (const dish of entry.dishes) {
     expect(dish.veg_type).toBe('veg');

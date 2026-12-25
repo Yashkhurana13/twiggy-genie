@@ -28,16 +28,19 @@ export function partialSearchReply(feedback: Feedback | null, city: string, lang
 }
 export function alternativeSearchReply(feedback: Feedback | null, city: string, language: ReplyLanguage, request = '', alternatives = true): string | null {
   const missing = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
-  const blocked = /^Matching '(.+)' dishes in [^.]+ are blocked by your search limits\./.exec(feedback?.reason ?? '')?.[1];
-  const name = missing ?? blocked;
+  const blocked = /^(.+) is sold in [^.]+, but (?:it doesn't fit the user's diet or allergies|([a-z_]+) removes it)\./.exec(feedback?.reason ?? '');
+  const name = missing ?? blocked?.[1];
   if (!name) return null;
   const requested = requestedSearchName(request);
   const display = requested && normalName(requested) === normalName(name) ? requested : name;
   const safe = ordinaryName(display) ? display : null;
   if (missing) return notFound(city, language, safe, alternatives);
-  return language === 'hindi' ? `${city} में ${safe ?? 'वह'} मिलता है, लेकिन आपकी सीमाओं के हिसाब से नहीं है।${alternatives ? ' ये कुछ दूसरी डिश हैं।' : ''}`
-    : language === 'hinglish' ? `${city} mein ${safe ?? 'woh'} milta hai, lekin aapki limits mein nahi aata.${alternatives ? ' Yeh kuch aur dishes hain.' : ''}`
-      : `I found ${safe ?? 'that one'} in ${city}, but it doesn't fit your limits.${alternatives ? ' Here are some other dishes.' : ''}`;
+  const key = blocked?.[2] as Feedback['relax_filter'];
+  const filter = key && Object.hasOwn(filterNames[language], key) ? filterNames[language][key] : null;
+  const partial = feedback?.reason?.endsWith('These are partial matches.');
+  return language === 'hindi' ? `${city} में ${safe ?? 'वह'} मिलता है, लेकिन ${filter ? `आपकी ${filter} की सीमा के` : 'आपके खानपान या एलर्जी के'} हिसाब से नहीं है।${alternatives ? partial ? ' ये सबसे मिलते-जुलते विकल्प हैं।' : ' ये कुछ दूसरी डिश हैं।' : ''}`
+    : language === 'hinglish' ? `${city} mein ${safe ?? 'woh'} milta hai, lekin ${filter ? `aapki ${filter} limit mein nahi aata` : 'aapki diet ya allergies ke hisaab se nahi hai'}.${alternatives ? partial ? ' Yeh sabse nazdeeki options hain.' : ' Yeh kuch aur dishes hain.' : ''}`
+      : `I found ${safe ?? 'that one'} in ${city}, but it doesn't fit your ${filter ? `${filter} limit` : 'diet or allergies'}.${alternatives ? partial ? ' These are the closest matches.' : ' Here are some other dishes.' : ''}`;
 }
 export function saysUnavailable(text: string): boolean {
   return /\b(?:(?:couldn['’]?t|can['’]?t|cannot|could not|can not|unable to|didn['’]?t) find|(?:can['’]?t|cannot|couldn['’]?t) be found|no such (?:restaurant|dish)|not found|(?:doesn['’]?t|does not) exist|(?:isn['’]?t|aren['’]?t|not) available|unavailable|no\b.*\b(?:sold|available))\b|\bnahi (?:mil|hai)|\bnahi mila|\bhai(?: hi)? nahi\b|नहीं\s*(?:मिल|है|हैं)|उपलब्ध नहीं|मौजूद नहीं/iu.test(text);
@@ -55,7 +58,7 @@ export function safeSearchFeedback(feedback: Feedback | null, city: string): Fee
 }
 export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage, request = ''): string {
   if (text === alternativeSearchReply(feedback, city, language, request)) return text;
-  if (/^Matching '/.test(feedback?.reason ?? '') && saysUnavailable(text)) return alternativeSearchReply(feedback, city, language, request, false) ?? text;
+  if (/^.+ is sold in [^.]+, but /.test(feedback?.reason ?? '') && saysUnavailable(text)) return alternativeSearchReply(feedback, city, language, request, false) ?? text;
   const requested = requestedSearchName(request);
   if (requested && ordinaryName(requested) && saysUnavailable(text)) {
     text = text.replace(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${requested}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'), requested);
@@ -87,7 +90,7 @@ const filterNames = {
 export function emptySearchReply(feedback: Feedback | null, city: string, language: ReplyLanguage): string | null {
   if (!feedback?.reason) return null;
   const { reason, relax_filter } = feedback;
-  if (/^Matching '/.test(reason)) return alternativeSearchReply(feedback, city, language, '', false);
+  if (/^.+ is sold in [^.]+, but /.test(reason)) return alternativeSearchReply(feedback, city, language, '', false);
   if (unknownName(feedback)) return notFound(city, language, unknownName(feedback));
   if (language === 'english') return reason.replace(/\s*Ask the user[\s\S]*$/, '').trim();
   const unavailable = /^No (.+) is sold in [^.]+\./.exec(reason);
