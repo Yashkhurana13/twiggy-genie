@@ -72,7 +72,7 @@ export function dropInventedFilters(args: Record<string, unknown>, messages: Rec
     && (normalName(requestedCuisine(message.text) ?? '') === normalName(String(args.cuisine)) || outsideNames(message.text).includes(normalName(String(args.cuisine)))))) delete args.cuisine;
 }
 
-export function inventedLimit(text: string, messages: RecentMessage[]): boolean {
+export function inventedLimit(text: string, messages: RecentMessage[], defaultBudget: number | null): boolean {
   const claims = [...text.matchAll(/(?:\byour|\baapki?|\baapke|आपकी|आपके|आपका)\s+(cuisine|पकवान|budget|बजट|price|कीमत|spice(?: level)?|teekhapan|तीखापन|rating|रेटिंग|delivery time|डिलीवरी का समय)(?:\s+(?:ki|की))?\s+(?:limits?|restrictions?|सीमा)/giu)];
   if (!claims.length) return false;
   const users = messages.filter(message => message.role === 'user');
@@ -80,7 +80,7 @@ export function inventedLimit(text: string, messages: RecentMessage[]): boolean 
   dropInventedFilters(allowed, users);
   return claims.some(([, kind]) => {
     if (/cuisine|पकवान/i.test(kind)) return !users.some(message => requestedCuisine(message.text));
-    if (/budget|बजट|price|कीमत/i.test(kind)) return !users.some(message => Object.keys(readPrices(message.text)).length);
+    if (/budget|बजट|price|कीमत/i.test(kind)) return defaultBudget === null && !users.some(message => Object.keys(readPrices(message.text)).length);
     const field = /rating|रेटिंग/i.test(kind) ? 'min_rating' : /time|समय/i.test(kind) ? 'max_eta_minutes' : 'min_spice';
     return !Object.hasOwn(allowed, field);
   });
