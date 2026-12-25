@@ -25,6 +25,17 @@ it('lets a guest browse Bengaluru and choose among six cities', async () => {
   expect(await screen.findByRole('link', { name: /Dosa stall/ })).toBeTruthy();
 });
 
+it('makes both chip rows focusable for native keyboard scrolling', async () => {
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  await screen.findByRole('link', { name: /Dosa stall/ });
+  for (const name of ['Cuisines', 'Restaurant filters']) {
+    const row = screen.getByRole('group', { name });
+    expect(row.tabIndex).toBe(0);
+    row.focus();
+    expect(document.activeElement).toBe(row);
+  }
+});
+
 it('uses the signed-in address city and offers Account to change it', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/me') return Response.json({ ...profile, city: 'Mumbai' });

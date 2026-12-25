@@ -36,7 +36,7 @@ export default function RestaurantMenu({ id }: { id: string }) {
   const closingTime = data?.restaurant.open_hours.match(/^(?:[01]\d|2[0-3]):[0-5]\d-((?:[01]\d|2[0-3]):[0-5]\d)$/)?.[1];
   const eta = data?.dishes.length ? Math.min(...data.dishes.map(dish => dish.eta_minutes)) : null;
   const name = data?.restaurant.name;
-  useEffect(() => { if (name) document.title = name; }, [name]);
+  useEffect(() => { if (name) document.title = `${name} · Twiggy`; }, [name]);
   const dishes = (data?.dishes ?? []).filter(dish => (!vegOnly || dish.veg_type === 'veg') && dish.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => sort === 'price' ? a.price - b.price : sort === 'fastest' ? a.eta_minutes - b.eta_minutes : b.rating - a.rating);
   const missing = resource.error instanceof ApiError && resource.error.status === 404;

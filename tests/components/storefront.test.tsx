@@ -234,7 +234,7 @@ describe('Genie in the page frame', () => {
     serverCart = emptyCart;
     await emit({ type: 'order', order }, { type: 'done' });
     await waitFor(() => expect(screen.getByTestId('cart-total').textContent).toBe('0'));
-    expect(screen.getByRole('link', { name: 'View cart, 0 items' }).getAttribute('href')).toBe('/cart');
+    expect(screen.queryByRole('link', { name: /View cart,/ })).toBeNull();
     expect(screen.queryByRole('complementary', { name: 'Live cart' })).toBeNull();
   });
   it('shows the signed-out explanation without loading a private conversation', async () => {
@@ -332,15 +332,15 @@ it('shows a ready-made profile name without the old release label', async () => 
 it('highlights the mobile Genie item only while its panel is open', async () => {
   await frame();
   const genie = screen.getByRole('button', { name: 'Genie' });
-  expect(genie.getAttribute('aria-pressed')).toBe('false');
+  expect(genie.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(genie);
-  expect(genie.getAttribute('aria-pressed')).toBe('true');
+  expect(genie.getAttribute('aria-expanded')).toBe('true');
   const close = screen.getByRole('button', { name: 'Close Genie' });
   expect(close.textContent).not.toContain('Close');
   expect(close.querySelector('svg')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy();
   fireEvent.click(close);
-  expect(genie.getAttribute('aria-pressed')).toBe('false');
+  expect(genie.getAttribute('aria-expanded')).toBe('false');
 });
 
 it('keeps voice controls in a closed disclosure and shows the count starting at 400 characters', async () => {

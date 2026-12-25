@@ -875,7 +875,7 @@ describe('bill binding and order cart state', async () => {
     expect(screen.getByRole('link', { name: 'View cart, 1 item' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'View cart, 1 item' }).textContent).toContain('₹343');
     await send(); await emit({ type: 'cart', cart: { ...cart, items: [], total: 0 } }, { type: 'order', order }); await done();
-    expect(screen.getByRole('link', { name: 'View cart, 0 items' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /View cart,/ })).toBeNull();
   });
   it.each(['button', 'typed'] as const)('clears a newly placed order after a %s confirmation', async method => {
     await render(<Chat />); await send(); await emit(preview()); await done();
@@ -885,7 +885,7 @@ describe('bill binding and order cart state', async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     }
     await emit({ type: 'order', order }); await done();
-    expect(screen.getByRole('link', { name: 'View cart, 0 items' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /View cart,/ })).toBeNull();
   });
   it('keeps the cart when a displayed bill is followed by a tracking request', async () => {
     await render(<Chat />); await send(); await emit(preview()); await done();
