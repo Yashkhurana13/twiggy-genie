@@ -4,10 +4,10 @@ import type { ReplyLanguage } from './prompt';
 type Feedback = Pick<SearchOut, 'reason' | 'relax_filter'>;
 export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
   const query = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
-  if (!query) return false;
-  const words: string[] = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (!query && !/^No matching dishes are available\b/.test(feedback?.reason ?? '')) return false;
+  const words: string[] = query?.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   return replies.some(text => {
-    const spoken = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+    const spoken = new Set(text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []);
     return words.every(word => spoken.has(word))
       && /\b(?:not|isn['’]t|aren['’]t)\s+(?:available|sold|served)|\bunavailable\b|\bno\b.*\b(?:sold|available)\b|\bnahi\b|नहीं\s*(?:मिल|बिक|है)/iu.test(text);
   });

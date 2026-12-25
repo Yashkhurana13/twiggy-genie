@@ -13,7 +13,8 @@ import { basicParse } from './basic-parse';
 import { cancellationQuestion, replacementQuestion, type PendingQuestion } from './questions';
 import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
-import { isConfirmation, replySentences } from './reply-text';
+import { isConfirmation, isEmptyCartText, replySentences } from './reply-text';
+import { dropInventedFilters } from './search-evidence';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -54,10 +55,12 @@ export class TurnTools {
   private basicSearches = new Set<string>();
   private basicSearchFailures = 0;
   private turnDishIds = new Set<string>();
+  private userMessages: Conversation['messages'];
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
     this.cart = settings.cart;
+    this.userMessages = settings.state.messages.filter(message => message.role === 'user');
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
     settings.state.nothingFound = false;
@@ -90,6 +93,7 @@ export class TurnTools {
     return this.checked(filtered || fallback, fallback);
   }
   say(text: string): void {
+    if (this.spoken && !this.cart.items.length && isEmptyCartText(text)) return;
     const safe = this.checked(text, this.factualLine());
     this.settings.emit({ type: 'text', text: safe }); this.output = true; this.spoken = true;
     addMessage(this.state, { role: 'assistant', text: safe });
@@ -177,6 +181,7 @@ export class TurnTools {
       if (name === 'search_restaurants') {
         if (!rules.diet && typeof original.diet === 'string') args.diet = original.diet;
         if (typeof args.max_price === 'number' && !userSaidNumber(this.state, args.max_price)) delete args.max_price;
+        if (source === 'model') dropInventedFilters(args, this.userMessages);
       }
     }
     if (name === 'search_restaurants' && (source === 'basic' ? this.basicSearchFailures : this.searchFailures) >= 2) throw new AppError('INVALID_INPUT', 'We have already looked for those dishes.', 'Choose one of these or tell me what you’d like to change.');
@@ -213,7 +218,9 @@ export class TurnTools {
           const search = found.result;
           this.state.searchFeedback = { reason: search.reason, relax_filter: search.relax_filter };
           rows = found.dishes;
-          this.lastAlternatives = found.alternatives;
+          if (found.dishes.length) this.lastAlternatives = [];
+          else if (found.alternatives.length) this.lastAlternatives = found.alternatives;
+          else this.lastAlternatives = this.lastAlternatives.filter(row => this.safe(row));
           this.remember(this.lastAlternatives);
         } else {
           const menu = MenuOut.parse(raw);
@@ -297,7 +304,7 @@ export class TurnTools {
     const parsed = showSchema.parse(input);
     const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const rows = picks.map(pick => {
-      const row = this.state.dishes.find(row => row.dish.id === pick.dish_id);
+      const row = this.state.dishes.find(row => row.dish.id === pick.dish_id) ?? this.lastAlternatives.find(row => row.dish.id === pick.dish_id);
       if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish isn’t one of the choices I can offer you.', 'Choose from the shown dishes.');
       return { ...row, reason: this.displayCopy(pick.reason, this.lines.reason) };
     });

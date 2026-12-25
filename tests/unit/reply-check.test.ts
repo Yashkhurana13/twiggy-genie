@@ -12,6 +12,22 @@ const facts: KnownFacts = {
 };
 
 describe('reply check', () => {
+  it.each([
+    'No veg paneer biryani is available in Pune right now.', 'No veg paneer biryanis are available in Pune.',
+    'Veg paneer biryani is not available in Pune.', "Veg paneer biryani isn't available in Pune.",
+    'Veg paneer biryani is unavailable in Pune.', 'Pune mein veg paneer biryani nahi milti.',
+    'Veg paneer biryani abhi available nahi hai.', 'Veg paneer biryani milti nahi hai.',
+    'Pune में veg paneer biryani उपलब्ध नहीं है।', 'Veg paneer biryani अभी नहीं मिलती।',
+    'Veg paneer biryani नहीं मिलता है।', 'Veg paneer biryani मिलती नहीं है।',
+  ])('allows unavailable requested food with a diet prefix: %s', sentence => {
+    expect(checkSentence(sentence, { ...facts, dishes: [], restaurants: [], cart: null, userWords: ['paneer based biryanis in Pune'] })).toEqual({ ok: true });
+  });
+  it.each(['Veg paneer biryani is available.', 'Try veg paneer biryani.', 'Veg paneer biryani milti hai.', 'Veg paneer biryani उपलब्ध है।', 'No dosa is available, but try veg paneer biryani.'])('still blocks an unsupported positive dish: %s', sentence => {
+    expect(checkSentence(sentence, { ...facts, dishes: [], restaurants: [], cart: null, userWords: ['something to eat in Pune'] }).ok).toBe(false);
+  });
+  it('allows a diet-prefixed unavailable dish whose base name was requested', () => {
+    expect(checkSentence('No veg dum biryani is available in Pune.', { ...facts, dishes: [], restaurants: [], cart: null, userWords: ['dum biryani in Pune'] })).toEqual({ ok: true });
+  });
   it.each(['Try D2114.', 'Restaurant R123 is open.', '{ "message": "Hello" }', 'Call show_options now.', 'Use add_to_cart.', 'dish_id is ready.', 'max_total is 300.', '```json\n{}\n```', '<|tool_call|>', '<tool_call>', '`const x = 1;`', 'const x = 1;', 'function choose() {}'])('rejects internal syntax: %s', sentence => {
     expect(checkSentence(sentence, facts).ok).toBe(false);
   });

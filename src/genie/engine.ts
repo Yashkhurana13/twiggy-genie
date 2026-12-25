@@ -18,7 +18,8 @@ import { allowedTools, buildPrompt, chooseSkill, detectLanguage } from './prompt
 import { answerQuestion } from './questions';
 import { sanitiseMessage } from './sanitise';
 import { smallTalk } from './small-talk';
-import { isConfirmation, readReplyText, replySentences } from './reply-text';
+import { clarify } from './clarify';
+import { isConfirmation, isEmptyCartText, readReplyText, replySentences } from './reply-text';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
@@ -115,6 +116,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
       if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
     };
     if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein check karne ki jaankari nahi hai.' : 'I’ll use veg dishes without dairy or egg. I don’t have the ingredient details to check honey and similar things.');
+    const hadQuestion = !!state.pendingQuestion;
     if (await answerQuestion(tools, input)) return;
     if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
       if (tools.previewFresh && state.pending) tools.confirmationSpoken = true;
@@ -129,6 +131,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
       await tools.preview(); tools.confirm(); state.clarifyStreak = 0; return;
     }
     if (smallTalk(tools, input.text)) return;
+    if (await clarify(tools, input.text, hadQuestion)) return;
     env.signal.throwIfAborted();
     const quota = await reserveAi(profile.userId, env.ip ?? 'unknown');
     if (!quota.allowed) {
@@ -150,7 +153,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
           emit({ type: 'mode', mode: 'basic', model: null });
           // Once useful text is visible, a timeout gets a short ending instead of a second answer.
           if (!tools.modelOutput || (error instanceof Error && error.name === 'AllModelsBusy')) await basicMode(tools, input.text);
-          else tools.say(tools.factualLine());
+          else if (!tools.lastAlternatives.length) tools.say(tools.factualLine());
         }
       }
     }
@@ -160,6 +163,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         await tools.settled();
         // This also runs after browser cancellation; reload must recover a changed cart’s preview.
         if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length && !state.pendingQuestion) await tools.preview().catch(error => { reportError(error); emit({ type: 'error', message: turnError(error) }); });
+        if (!env.signal.aborted && tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !state.pending) await showSearchOptions(tools, []);
         if (!env.signal.aborted && tools.previewFresh) tools.confirm();
         else if (!tools.spoken && !env.signal.aborted) tools.say(tools.factualLine());
         trimDishes(state, tools.cart);
@@ -213,8 +217,9 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
     tools.modelOutput = true;
     text = tools.checked(text, tools.factualLine());
+    if (!tools.cart.items.length && isEmptyCartText(text)) return;
     if (isConfirmation(text)) {
-      if (!tools.cart.items.length) { tools.say(tools.lines.empty); return; }
+      if (!tools.cart.items.length) { if (!tools.spoken && !tools.lastAlternatives.length) tools.say(tools.lines.empty); return; }
       if (!tools.state.pending) await tools.preview();
       return;
     }

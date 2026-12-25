@@ -70,8 +70,12 @@ export async function readReplyText(text: string, prose: (text: string) => Promi
 }
 
 export function isConfirmation(text: string): boolean {
-  return /\bconfirm\b|\bshall (?:i|we)\b|पुष्टि|कन्फर्म/iu.test(text)
+  return /\bconfirm\b|पुष्टि|कन्फर्म/iu.test(text)
     || (/[?？]$/u.test(text) && /\b(order|checkout|proceed|go ahead|kar du|kar doon)\b|कर दू[ँं]/iu.test(text));
+}
+
+export function isEmptyCartText(text: string): boolean {
+  return /\bcart (?:is )?empty\b|\bcart has no items\b|\bchoose a dish first\b|\bcart khali\b|\bpehle dish chunein\b|कार्ट खाली|पहले डिश चुनें/iu.test(text);
 }
 
 export function replySentences(text: string): string[] {
