@@ -25,19 +25,21 @@ class Utterance {
 }
 let emit: (event: GenieEvent) => void;
 let streamSignal: AbortSignal | null | undefined;
+let account: typeof profile | null;
 const synthesis = {
   speaking: false, pending: false,
   speak: vi.fn<(utterance: Utterance) => void>(() => { synthesis.speaking = true; }),
   cancel: vi.fn(() => { synthesis.speaking = false; synthesis.pending = false; }),
 };
 function Controls() {
-  const { openGenie, closeGenie } = useStore();
-  return <><button onClick={() => openGenie()}>Open panel</button><button onClick={closeGenie}>Close elsewhere</button></>;
+  const { openGenie, closeGenie, refreshUser, user } = useStore();
+  return <><button onClick={() => openGenie()}>Open panel</button><button onClick={closeGenie}>Close elsewhere</button><button onClick={() => void refreshUser()}>Refresh account</button><span aria-label="Current account">{user?.userId ?? 'signed out'}</span></>;
 }
 async function mount() {
-  render(<StoreProvider><Controls /><Chat /></StoreProvider>);
+  const view = render(<StoreProvider><Controls /><Chat /></StoreProvider>);
   fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
   await screen.findByRole('textbox', { name: 'Message Genie' });
+  return view;
 }
 async function send() {
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Dosa please' } });
@@ -61,6 +63,7 @@ beforeEach(() => {
   localStorage.setItem('twiggy:voice-consent', 'accepted');
   vi.clearAllMocks(); synthesis.speaking = false; synthesis.pending = false;
   emit = undefined!; streamSignal = undefined;
+  account = profile;
   vi.stubGlobal('SpeechRecognition', Microphone);
   vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
   vi.stubGlobal('speechSynthesis', synthesis);
@@ -68,7 +71,7 @@ beforeEach(() => {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/voice/speak') return Response.json({ text: 'First sentence.', language: 'en-IN' });
-    if (url === '/api/me') return Response.json(profile);
+    if (url === '/api/me') return account ? Response.json(account) : Response.json({ error: { message: 'Sign in.' } }, { status: 401 });
     if (url === '/api/cart') return Response.json(cart);
     if (url === '/api/chat' && init?.method === 'POST') {
       streamSignal = init.signal;
@@ -80,7 +83,303 @@ beforeEach(() => {
     throw new Error(`Unexpected fetch: ${url}`);
   }));
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function resetResponses(respond: (init: RequestInit) => Response | Promise<Response>) {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((url, init) => url === '/api/chat' && init?.method === 'DELETE' ? Promise.resolve(respond(init)) : original(url, init));
+}
+function conflict() { return Response.json({ error: { message: 'Genie is still finishing your last message.', next_step: 'Try again in a moment.' } }, { status: 409 }); }
+async function advance(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+async function confirmOrder(kind: 'button' | 'second button' | 'text' | 'choice' | 'text without preview' = 'button') {
+  if (kind !== 'text without preview') {
+    await send();
+    await reply({ type: 'preview', stage: kind === 'second button' ? 'second' : 'first', bill: 'bill-1', preview: {
+      ...cart, address: 'MG Road', confirmation_id: 'private-confirmation', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: kind === 'second button', reasons: [],
+    } }, ...(kind === 'choice' ? [{ type: 'question' as const, question: 'Ready to order?', choices: ['Yes', 'No'] }] : []), { type: 'done' });
+  }
+  emit = undefined!;
+  if (kind === 'button' || kind === 'second button') fireEvent.click(screen.getByRole('button', { name: kind === 'button' ? 'Place order · ₹343' : 'Yes, order for ₹343' }));
+  else if (kind === 'choice') fireEvent.click(screen.getByRole('button', { name: /^Yes$/ }));
+  else {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'haan ji' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  }
+  await waitFor(() => expect(emit).toBeTypeOf('function'));
+}
+
+it.each(routes.flatMap(route => (['retry', 'order', 'DELETE'] as const).map(phase => [phase, route] as const)))('cancels a pending %s reset via %s and ignores late work after reopening', async (phase, route) => {
+  await mount();
+  if (phase === 'order') await confirmOrder(); else { await send(); await reply({ type: 'text', text: 'Keep this conversation.' }); }
+  vi.useFakeTimers();
+  const deletion = deferred<Response>();
+  const deleteRequest = vi.fn<(init: RequestInit) => Response | Promise<Response>>(() => phase === 'retry' ? conflict() : deletion.promise);
+  resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await advance();
+  const lateReply = emit;
+  const changed = vi.spyOn(window, 'dispatchEvent');
+  const deleteSignal = deleteRequest.mock.calls[0]?.[0]?.signal;
+  close(route);
+  expect(streamSignal?.aborted).toBe(true);
+  if (deleteSignal) expect(deleteSignal.aborted).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText('Finishing your order first…')).toBeNull();
+  await act(async () => {
+    lateReply({ type: 'order', order }); lateReply({ type: 'done' });
+    deletion.resolve(new Response(null, { status: 204 }));
+  });
+  await advance(40_000);
+  expect(deleteRequest).toHaveBeenCalledTimes(phase === 'order' ? 0 : 1);
+  expect(changed.mock.calls.some(([event]) => event.type === 'twiggy:orders-changed')).toBe(false);
+  expect(screen.getByText('Dosa please')).toBeTruthy();
+  expect(screen.queryByText('What do you feel like eating?')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each((['sign out', 'account change'] as const).flatMap(identity => (['retry', 'order', 'DELETE'] as const).map(phase => [identity, phase] as const)))('cancels on %s during %s without applying late results or errors', async (identity, phase) => {
+  await mount();
+  if (phase === 'order') await confirmOrder(); else await send();
+  vi.useFakeTimers();
+  const deletion = deferred<Response>();
+  const deleteRequest = vi.fn<(init: RequestInit) => Response | Promise<Response>>(() => phase === 'retry' ? conflict() : deletion.promise);
+  resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await advance();
+  const changed = vi.spyOn(window, 'dispatchEvent');
+  account = identity === 'sign out' ? null : { ...profile, userId: 'another-account', name: 'Another person' };
+  if (identity === 'sign out') act(() => window.dispatchEvent(new Event('twiggy:identity')));
+  else fireEvent.click(screen.getByRole('button', { name: 'Refresh account' }));
+  await advance();
+  expect(screen.getByLabelText('Current account').textContent).toBe(identity === 'sign out' ? 'signed out' : 'another-account');
+  expect(streamSignal?.aborted).toBe(true);
+  const deleteSignal = deleteRequest.mock.calls[0]?.[0]?.signal;
+  if (deleteSignal) expect(deleteSignal.aborted).toBe(true);
+  await act(async () => {
+    emit({ type: 'order', order }); emit({ type: 'done' });
+    if (phase === 'DELETE') deletion.reject(new Error('Late reset error'));
+  });
+  await advance(40_000);
+  expect(deleteRequest).toHaveBeenCalledTimes(phase === 'order' ? 0 : 1);
+  expect(changed.mock.calls.some(([event]) => event.type === 'twiggy:orders-changed')).toBe(false);
+  expect(screen.queryByRole('alert')).toBeNull();
+  if (identity === 'account change') {
+    expect(screen.getByText('Dosa please')).toBeTruthy();
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(false);
+  }
+});
+
+it('does not let a cancelled DELETE clear a newer turn or release its busy state', async () => {
+  await mount(); await send();
+  const abandonedReply = emit;
+  vi.useFakeTimers();
+  const deletion = deferred<Response>(); resetResponses(() => deletion.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  close('another component');
+  fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Idli instead' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await act(async () => { abandonedReply({ type: 'done' }); deletion.resolve(new Response(null, { status: 204 })); });
+  expect(screen.getByText('Idli instead')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+  await reply({ type: 'text', text: 'Fresh idli.' }, { type: 'done' });
+  expect(screen.getByText('Fresh idli.')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+});
+
+it('stops reset retries on unmount', async () => {
+  const view = await mount(); await send();
+  vi.useFakeTimers();
+  const deleteRequest = vi.fn(() => conflict()); resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' })); await advance();
+  view.unmount(); await advance(40_000);
+  expect(deleteRequest).toHaveBeenCalledOnce();
+});
+
+it('stops waiting for an unfinished order after 20 seconds, then gives the reset its retry budget', async () => {
+  await mount(); await confirmOrder();
+  vi.useFakeTimers();
+  const deleteRequest = vi.fn(() => conflict()); resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await advance(19_999);
+  expect(deleteRequest).not.toHaveBeenCalled(); expect(streamSignal?.aborted).toBe(false);
+  await advance(1);
+  expect(deleteRequest).toHaveBeenCalledOnce(); expect(streamSignal?.aborted).toBe(true);
+  expect(screen.queryByText('Finishing your order first…')).toBeNull();
+  await advance(14_699);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+  await advance(1);
+  expect(screen.getByRole('alert').textContent).toContain('still finishing your last message');
+  expect(screen.getByText('Dosa please')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(deleteRequest).toHaveBeenCalledTimes(12);
+  await advance(40_000); expect(deleteRequest).toHaveBeenCalledTimes(12);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Check my order' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  await reply({ type: 'text', text: 'Your chat still works.' }, { type: 'done' });
+  expect(screen.getByText('Your chat still works.')).toBeTruthy();
+});
+
+it('keeps a finished order visible and actionable if the subsequent reset fails', async () => {
+  class Events extends EventTarget { close = vi.fn(); }
+  vi.stubGlobal('EventSource', Events);
+  await mount(); await confirmOrder();
+  vi.useFakeTimers();
+  resetResponses(() => Response.json({ error: { message: 'Reset failed.' } }, { status: 500 }));
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await reply({ type: 'order', order }, { type: 'done' });
+  expect(screen.getByRole('alert').textContent).toContain('Reset failed.');
+  expect((screen.getByRole('button', { name: 'Cancel order' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText('Dosa please')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+  expect(screen.queryByText('Finishing your order first…')).toBeNull();
+});
+
+it('can try New chat again after an order wait times out and reset fails, without waiting for the aborted turn again', async () => {
+  await mount(); await confirmOrder();
+  vi.useFakeTimers();
+  const deleteRequest = vi.fn(() => Response.json({ error: { message: 'Reset failed.' } }, { status: 500 }));
+  resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await advance(20_000);
+  expect(screen.getByRole('alert').textContent).toContain('Reset failed.');
+  expect(streamSignal?.aborted).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await advance();
+  expect(deleteRequest).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('Finishing your order first…')).toBeNull();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+});
+
+it.each(([401, 403, 429, 500, 'network'] as const).flatMap(failure => [false, true].map(afterConflict => [failure, afterConflict] as const)))('shows reset failure %s immediately (after conflict: %s) and keeps the conversation usable', async (failure, afterConflict) => {
+  await mount(); await send(); await reply({ type: 'text', text: 'Keep the reply.' }, { type: 'done' });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep my draft' } });
+  vi.useFakeTimers();
+  let first = true;
+  const deleteRequest = vi.fn(() => {
+    if (afterConflict && first) { first = false; return conflict(); }
+    return failure === 'network' ? Promise.reject(new TypeError('Connection lost')) : Response.json({ error: { message: 'Reset was refused.' } }, { status: failure });
+  });
+  resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' })); await advance();
+  if (afterConflict) { expect(screen.queryByRole('alert')).toBeNull(); await advance(400); }
+  expect(screen.getByRole('alert').textContent).toContain(failure === 401 ? 'Your session expired.' : failure === 'network' ? 'Connection lost' : 'Reset was refused.');
+  expect(screen.getByText('Keep the reply.')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Keep my draft');
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(false);
+  await advance(40_000); expect(deleteRequest).toHaveBeenCalledTimes(afterConflict ? 2 : 1);
+});
+
+it.each(['microphone', 'speech'] as const)('stops %s immediately when New chat is pressed, before reset finishes', async voice => {
+  await mount();
+  if (voice === 'microphone') fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+  else {
+    fireEvent.click(screen.getByText('Voice settings')); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+    await send(); await reply({ type: 'text', text: 'First sentence.' }, { type: 'done' });
+    expect(synthesis.speak).toHaveBeenCalledOnce(); synthesis.cancel.mockClear();
+  }
+  vi.useFakeTimers();
+  const deletion = deferred<Response>(); resetResponses(() => deletion.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  if (voice === 'microphone') expect(Microphone.latest.abort).toHaveBeenCalledOnce();
+  else expect(synthesis.cancel).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/Listening…|Genie is speaking/)).toBeNull();
+  await act(async () => {
+    if (voice === 'microphone') Microphone.latest.onresult?.({ results: [[{ transcript: 'Late dictation' }]] });
+    else synthesis.speak.mock.calls[0][0].onend?.();
+  });
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+  expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => deletion.resolve(new Response(null, { status: 204 })));
+  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+});
+
+it('does not read the abandoned confirmation reply aloud while finishing the order', async () => {
+  await mount();
+  fireEvent.click(screen.getByText('Voice settings')); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+  await confirmOrder();
+  synthesis.speak.mockClear();
+  vi.useFakeTimers();
+  const deletion = deferred<Response>(); resetResponses(() => deletion.promise);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  expect(screen.getByText('Finishing your order first…')).toBeTruthy();
+  await reply({ type: 'text', text: 'Order finished.' }, { type: 'done' });
+  expect(synthesis.speak).not.toHaveBeenCalled();
+  await act(async () => deletion.resolve(new Response(null, { status: 204 })));
+});
+
+it.each(['button', 'second button', 'text', 'choice', 'text without preview'] as const)('finishes an order confirmation sent by %s and updates cart and orders before resetting', async kind => {
+  class Events extends EventTarget { close = vi.fn(); }
+  vi.stubGlobal('EventSource', Events);
+  await mount(); await confirmOrder(kind);
+  vi.useFakeTimers();
+  const changed = vi.spyOn(window, 'dispatchEvent');
+  const deletion = deferred<Response>();
+  const deleteRequest = vi.fn(() => deletion.promise);
+  resetResponses(deleteRequest);
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  expect(streamSignal?.aborted).toBe(false);
+  expect(screen.getByText('Finishing your order first…').getAttribute('role')).toBe('status');
+  expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(true);
+  await advance(19_999);
+  expect(deleteRequest).not.toHaveBeenCalled();
+  await reply({ type: 'order', order }, { type: 'cart', cart: { ...cart, items: [], total: 0 } });
+  expect(changed.mock.calls.some(([event]) => event.type === 'twiggy:orders-changed')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Cancel order' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: /View cart,/ })).toBeNull();
+  expect(deleteRequest).not.toHaveBeenCalled();
+  await reply({ type: 'done' });
+  expect(deleteRequest).toHaveBeenCalledOnce();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+  await act(async () => deletion.resolve(new Response(null, { status: 204 })));
+  expect(screen.queryByText('Finishing your order first…')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
+  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+});
+
+it('keeps New chat available during a reply, then stays busy and retries a locked reset at short intervals', async () => {
+  await mount(); await send();
+  await reply({ type: 'text', text: 'Finding your dosa.' });
+  vi.useFakeTimers();
+  const attempts: number[] = [];
+  const started = Date.now();
+  resetResponses(() => { attempts.push(Date.now() - started); return attempts.length < 4 ? conflict() : new Response(null, { status: 204 }); });
+  const reset = screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement;
+  expect(reset.disabled).toBe(false);
+  fireEvent.click(reset);
+  expect(streamSignal?.aborted).toBe(true);
+  expect(reset.disabled).toBe(true);
+  fireEvent.click(reset);
+  await advance();
+  expect(attempts).toEqual([0]);
+  expect(screen.getByText('Genie is looking…')).toBeTruthy();
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Finding your dosa.')).toBeTruthy();
+  await advance(399); expect(attempts).toEqual([0]);
+  await advance(1); expect(attempts).toEqual([0, 400]);
+  await advance(799); expect(attempts).toEqual([0, 400]);
+  await advance(1); expect(attempts).toEqual([0, 400, 1200]);
+  await advance(1499); expect(attempts).toHaveLength(3);
+  await advance(1); expect(attempts).toEqual([0, 400, 1200, 2700]);
+  expect(screen.queryByText('Dosa please')).toBeNull();
+  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+  expect(reset.disabled).toBe(false);
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
+});
 
 it.each([
   ['Something spicy under ₹300', 'mysore-masala-dosa'],
