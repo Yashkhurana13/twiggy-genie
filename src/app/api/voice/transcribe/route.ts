@@ -1,6 +1,7 @@
 import { AppError } from '@/core/errors';
 import { requireUser, route } from '@/lib/http';
-import { checkContainer, MAX_AUDIO_BYTES, readBody, voiceLimit } from '@/voice/http';
+import { chargeTranscriptionDuration, checkContainer, MAX_AUDIO_BYTES, readBody, voiceLimit } from '@/voice/http';
+import { RecordingTooLong } from '@/voice/providers';
 import { transcribe } from '@/voice/transcribe';
 
 export const runtime = 'nodejs';
@@ -17,6 +18,10 @@ export const POST = route(async req => {
   checkContainer(audio, mimeType);
   req.signal.throwIfAborted();
   await voiceLimit(req, profile.userId, 'transcribe');
-  const text = await transcribe(audio, mimeType, language, { signal: req.signal });
-  return Response.json({ text });
+  try {
+    return Response.json(await transcribe(audio, mimeType, language, { signal: req.signal }));
+  } catch (error) {
+    if (error instanceof RecordingTooLong) await chargeTranscriptionDuration(req, profile.userId, error.duration);
+    throw error;
+  }
 });

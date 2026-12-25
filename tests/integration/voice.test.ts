@@ -50,7 +50,7 @@ describe('voice routes with real authentication and storage', () => {
   it.each(['session', 'eval'] as const)('transcribes raw audio and streams the saved reply for a %s caller', async kind => {
     const { token, profile } = await caller(kind);
     const res = await transcribe(request('voice/transcribe?language=en-IN', token, recording(), { 'content-type': 'audio/webm;codecs=opus' }), context);
-    expect(res.status).toBe(200); expect(await res.json()).toEqual({ text: 'Masala dosa please' });
+    expect(res.status).toBe(200); expect(await res.json()).toEqual({ text: 'Masala dosa please', confident: true });
     await savedReply(profile.userId, 'One, Masala Dosa, 272 rupees.');
     const audio = await speak(request('voice/speak', token), context);
     expect(audio.status).toBe(200); expect(audio.headers.get('content-type')).toBe('audio/l16; rate=24000; channels=1');
@@ -96,9 +96,29 @@ describe('voice routes with real authentication and storage', () => {
     let reads = 0; const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({ pull(c) { reads++; c.enqueue(new Uint8Array(1024 * 1024)); }, cancel }, { highWaterMark: 0 });
     expect((await transcribe(request('voice/transcribe', token, body, { 'content-type': 'audio/webm' }), context)).status).toBe(413);
-    expect(reads).toBe(3); expect(cancel).toHaveBeenCalled();
+    expect(reads).toBe(1); expect(cancel).toHaveBeenCalled();
     expect(await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:%'))).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('charges a long upload to the caller and IP daily allowances and blocks the next request', async () => {
+    const { token, profile } = await caller();
+    vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / day) * day + 1);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: 'Yes.', duration: 1600, segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }] })));
+    const invoke = () => transcribe(request('voice/transcribe', token, recording(), { 'content-type': 'audio/webm' }), context);
+    const tooLong = await invoke();
+    expect(tooLong.status).toBe(400);
+    expect(await tooLong.json()).toEqual({ error: { code: 'INVALID_INPUT', message: 'The recording is too long.', next_step: 'Keep each message under 20 seconds.' } });
+    const keys = {
+      [`voice:transcribe:user:${profile.userId}:day`]: 80,
+      [`voice:transcribe:ip:${createHash('sha256').update('192.0.2.10').digest('hex')}:day`]: 80,
+      [`voice:transcribe:user:${profile.userId}:minute`]: 1,
+    };
+    const counts = async () => Object.fromEntries((await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:transcribe:%'))).map(row => [row.key, row.count]));
+    expect(await counts()).toEqual(keys);
+    const limited = await invoke(); expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } });
+    expect(await counts()).toEqual(keys); expect(fetch).toHaveBeenCalledOnce();
   });
 
   describe.each([{ name: 'transcribe', handler: transcribe }, { name: 'speak', handler: speak }])('$name quotas', ({ name, handler }) => {

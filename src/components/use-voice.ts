@@ -11,7 +11,7 @@ const micAvailable = () => recordingAvailable() || recognitionAvailable();
 const outputAvailable = () => Boolean(audioContextConstructor()) || (typeof window !== 'undefined' && 'speechSynthesis' in window);
 const consentKey = 'twiggy:voice-consent';
 function remember(value: string) { try { localStorage.setItem(consentKey, value); } catch {} }
-type Options = { enabled: boolean; identity?: string; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; onDraft(text: string): void; onSignIn(): void };
+type Options = { enabled: boolean; identity?: string; billWaiting?: boolean; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; onDraft(text: string): void; onSignIn(): void };
 export default function useVoice(options: Options) {
   const latest = useRef(options);
   const [snapshot, setSnapshot] = useState<VoiceSnapshot>({ state: 'idle', level: 0, heard: '', message: '' });
@@ -56,6 +56,7 @@ export default function useVoice(options: Options) {
       try { mic.start(); setDictating(true); } catch (error) { stopDictation(); setSnapshot(value => ({ ...value, message: microphoneMessage(error) })); }
     }
     const loop = createVoiceLoop({ recorder, player, transcribe, language: () => languageRef.current,
+      billWaiting: () => latest.current.billWaiting ?? false,
       send: (input, signal) => latest.current.send(input, signal), onChange: setSnapshot,
       onSignIn: () => latest.current.onSignIn(), onFallback: dictate,
     });

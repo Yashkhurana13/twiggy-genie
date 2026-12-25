@@ -1,8 +1,10 @@
 import { ApiError, type Turn } from './chat-client';
 import { VoiceAudioError, type VoiceRecorder } from './voice-recorder';
+import { readAnswer } from '@/genie/confirm';
+import type { Transcription } from './voice';
 export type VoiceSnapshot = { state: 'idle' | 'listening' | 'thinking' | 'speaking'; level: number; heard: string; message: string };
 export type VoiceTurnResult = { done: boolean; orderPlaced?: boolean; secondConfirmation?: boolean };
-type Dependencies = { recorder: VoiceRecorder; player: { play(): Promise<void>; stop(): void }; transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<string>; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; language(): string; onChange(value: VoiceSnapshot): void; onSignIn(): void; onFallback?(): void };
+type Dependencies = { recorder: VoiceRecorder; player: { play(): Promise<void>; stop(): void }; transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<Transcription>; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; language(): string; billWaiting(): boolean; onChange(value: VoiceSnapshot): void; onSignIn(): void; onFallback?(): void };
 export function microphoneMessage(error: unknown): string {
   if (error instanceof VoiceAudioError) return error.message;
   const name = error instanceof Error || error instanceof DOMException ? error.name : '';
@@ -51,7 +53,8 @@ export function createVoiceLoop(deps: Dependencies) {
         if (!current(id)) return;
         if (result.kind === 'no-speech') { end('I didn’t hear anything. Tap the mic to try again, or type.'); return; }
         change({ state: 'thinking', level: 0 }); transcribing = true;
-        const text = (await deps.transcribe(result.audio, deps.language(), signal)).trim();
+        const transcription = await deps.transcribe(result.audio, deps.language(), signal);
+        const text = transcription.text.trim();
         if (!current(id)) return;
         transcribing = false;
         if (!text) {
@@ -59,6 +62,9 @@ export function createVoiceLoop(deps: Dependencies) {
           return;
         }
         empty = 0; change({ heard: text });
+        if (deps.billWaiting() && readAnswer(text) === 'yes' && !transcription.confident) {
+          end("I'm not sure I heard you. Tap the button to order, or say it again."); return;
+        }
         await reply({ text, via: 'voice' }, id, signal);
       } catch (error) { fail(error, id, transcribing); }
     })();

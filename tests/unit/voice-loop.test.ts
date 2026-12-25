@@ -6,17 +6,17 @@ import { VoiceAudioError } from '@/lib/voice-recorder';
 function deferred<T>() { let resolve!: (value: T) => void; return { promise: new Promise<T>(r => { resolve = r; }), resolve }; }
 function setup() {
   const recorded = deferred<{ kind: 'audio'; audio: Blob } | { kind: 'no-speech' }>();
-  const transcription = deferred<string>(); const turn = deferred<VoiceTurnResult>(); const playback = deferred<void>();
+  const transcription = deferred<{ text: string; confident: boolean }>(); const turn = deferred<VoiceTurnResult>(); const playback = deferred<void>();
   const recorder = { record: vi.fn<VoiceRecorder['record']>(() => new Promise(() => {})).mockReturnValueOnce(recorded.promise), finish: vi.fn(), stop: vi.fn() };
   const player = { play: vi.fn(() => playback.promise), stop: vi.fn() };
-  const transcribe = vi.fn<(audio: Blob, language: string, signal: AbortSignal) => Promise<string>>(() => transcription.promise); const send = vi.fn(() => turn.promise);
+  const transcribe = vi.fn<(audio: Blob, language: string, signal: AbortSignal) => Promise<{ text: string; confident: boolean }>>(() => transcription.promise); const send = vi.fn(() => turn.promise);
   let snapshot!: VoiceSnapshot;
-  const onSignIn = vi.fn(), onFallback = vi.fn();
-  const loop = createVoiceLoop({ recorder, player, transcribe, send, language: () => 'hi-IN', onChange: value => { snapshot = value; }, onSignIn, onFallback });
-  return { loop, recorder, player, transcribe, send, recorded, transcription, turn, playback, onSignIn, onFallback, state: () => snapshot };
+  const onSignIn = vi.fn(), onFallback = vi.fn(), billWaiting = vi.fn(() => false);
+  const loop = createVoiceLoop({ recorder, player, transcribe, send, language: () => 'hi-IN', onChange: value => { snapshot = value; }, onSignIn, onFallback, billWaiting });
+  return { loop, recorder, player, transcribe, send, recorded, transcription, turn, playback, onSignIn, onFallback, billWaiting, state: () => snapshot };
 }
 async function flush() { await vi.advanceTimersByTimeAsync(0); }
-async function thinking(s: ReturnType<typeof setup>) { s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush(); s.transcription.resolve('dosa please'); await flush(); }
+async function thinking(s: ReturnType<typeof setup>) { s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush(); s.transcription.resolve({ text: 'dosa please', confident: true }); await flush(); }
 beforeEach(() => vi.useFakeTimers()); afterEach(() => vi.useRealTimers());
 it('transcribes in the selected language, sends via voice, waits for done and playback before listening again', async () => {
   const s = setup(); await thinking(s);
@@ -26,18 +26,43 @@ it('transcribes in the selected language, sends via voice, waits for done and pl
   s.turn.resolve({ done: true }); await flush(); expect(s.state().state).toBe('speaking'); expect(s.recorder.stop).toHaveBeenCalled(); expect(s.recorder.record).toHaveBeenCalledOnce();
   s.playback.resolve(); await flush(); expect(s.state().state).toBe('listening'); expect(s.recorder.record).toHaveBeenCalledTimes(2); s.loop.end();
 });
+it.each(['yes', 'haan', 'हाँ', 'haan kar do'])('ends without sending an uncertain affirmation while a bill is waiting: %s', async text => {
+  const s = setup(); s.billWaiting.mockReturnValue(true); s.loop.start();
+  s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
+  s.transcription.resolve({ text, confident: false }); await flush();
+  expect(s.send).not.toHaveBeenCalled(); expect(s.player.play).not.toHaveBeenCalled();
+  expect(s.state().state).toBe('idle');
+  expect(s.state().message).toBe("I'm not sure I heard you. Tap the button to order, or say it again.");
+  expect(s.recorder.record).toHaveBeenCalledOnce(); expect(s.recorder.stop).toHaveBeenCalled();
+});
+it.each([
+  { text: 'yes', confident: true, waiting: true },
+  { text: 'yes', confident: false, waiting: false },
+  { text: 'no', confident: false, waiting: true },
+  { text: 'dosa please', confident: false, waiting: true },
+])('sends allowed voice turns: %j', async ({ text, confident, waiting }) => {
+  const s = setup(); s.billWaiting.mockReturnValue(waiting); s.loop.start();
+  s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
+  s.transcription.resolve({ text, confident }); await flush();
+  expect(s.send).toHaveBeenCalledExactlyOnceWith({ text, via: 'voice' }, expect.any(AbortSignal)); s.loop.end();
+});
+it('checks the current bill when transcription completes', async () => {
+  const s = setup(); s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
+  s.billWaiting.mockReturnValue(true); s.transcription.resolve({ text: 'yes', confident: false }); await flush();
+  expect(s.send).not.toHaveBeenCalled(); expect(s.state().state).toBe('idle');
+});
 it.each(['recording', 'transcribing', 'sending', 'speaking'])('ignores late answers after End during %s, including a newer round', async phase => {
   const s = setup(); s.loop.start();
   if (phase !== 'recording') { s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush(); }
-  if (phase === 'sending' || phase === 'speaking') { s.transcription.resolve('yes'); await flush(); }
+  if (phase === 'sending' || phase === 'speaking') { s.transcription.resolve({ text: 'yes', confident: true }); await flush(); }
   if (phase === 'speaking') { s.turn.resolve({ done: true }); await flush(); }
   s.loop.end(); const sent = s.send.mock.calls.length, played = s.player.play.mock.calls.length;
-  s.recorded.resolve({ kind: 'audio', audio: new Blob(['late']) }); s.transcription.resolve('late yes'); s.turn.resolve({ done: true }); s.playback.resolve(); await flush();
+  s.recorded.resolve({ kind: 'audio', audio: new Blob(['late']) }); s.transcription.resolve({ text: 'late yes', confident: true }); s.turn.resolve({ done: true }); s.playback.resolve(); await flush();
   expect(s.state().state).toBe('idle'); expect(s.send).toHaveBeenCalledTimes(sent); expect(s.player.play).toHaveBeenCalledTimes(played); expect(s.recorder.record).toHaveBeenCalledOnce();
 });
 it('ignores an older transcription after a new conversation starts', async () => {
   const s = setup(); s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob() }); await flush(); s.loop.end();
-  s.recorder.record.mockReturnValue(new Promise(() => {})); s.loop.start(); s.transcription.resolve('old order'); await flush();
+  s.recorder.record.mockReturnValue(new Promise(() => {})); s.loop.start(); s.transcription.resolve({ text: 'old order', confident: true }); await flush();
   expect(s.send).not.toHaveBeenCalled(); expect(s.state().state).toBe('listening'); s.loop.end();
 });
 it('finishes on the first quick tap and ignores the second while thinking', async () => {
@@ -57,7 +82,7 @@ it('ends without transcribing when no speech is detected', async () => {
   const s = setup(); s.loop.start(); s.recorded.resolve({ kind: 'no-speech' }); await flush(); expect(s.state().state).toBe('idle'); expect(s.state().message).toMatch(/hear/i); expect(s.transcribe).not.toHaveBeenCalled();
 });
 it('listens again on an empty transcript and ends after two', async () => {
-  const s = setup(); s.transcribe.mockResolvedValue(''); s.recorder.record.mockResolvedValue({ kind: 'audio', audio: new Blob() }); s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob() }); await flush();
+  const s = setup(); s.transcribe.mockResolvedValue({ text: '', confident: false }); s.recorder.record.mockResolvedValue({ kind: 'audio', audio: new Blob() }); s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob() }); await flush();
   expect(s.recorder.record).toHaveBeenCalledTimes(2); expect(s.send).not.toHaveBeenCalled(); expect(s.state().state).toBe('idle');
 });
 it('lets a card interrupt listening and resume after its reply', async () => {
@@ -71,7 +96,7 @@ it.each([{ choose_dish_id: 'dosa', via: 'typed' as const }, { action: 'confirm' 
   s.loop.turn(input); await flush();
   expect(signal.aborted).toBe(true);
   expect(s.send).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
-  s.transcription.resolve('late yes'); await flush();
+  s.transcription.resolve({ text: 'late yes', confident: true }); await flush();
   expect(s.send).toHaveBeenCalledTimes(1);
   s.turn.resolve({ done: true }); await flush(); expect(s.state().state).toBe('speaking');
   s.playback.resolve(); await flush(); expect(s.state().state).toBe('listening'); s.loop.end();

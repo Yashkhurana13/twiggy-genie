@@ -22,11 +22,12 @@ export function createRecognition(lang: string): Recognition | null {
 export function speechAvailable(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 }
-export async function transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<string> {
+export type Transcription = { text: string; confident: boolean };
+export async function transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<Transcription> {
   const response = await fetch(`/api/voice/transcribe?language=${encodeURIComponent(language)}`, {
     method: 'POST', body: audio, signal, headers: { 'Content-Type': audio.type.split(';')[0] },
   });
   if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
-  const result: { text: string } = await response.json();
-  return result.text;
+  const result: { text: string; confident?: unknown } = await response.json();
+  return { text: result.text, confident: result.confident === true };
 }

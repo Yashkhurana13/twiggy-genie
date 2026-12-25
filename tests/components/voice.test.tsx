@@ -43,7 +43,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/me') return Response.json(profile);
     if (url === '/api/cart') return Response.json(cart);
-    if (url.startsWith('/api/voice/transcribe')) { transcriptionSignal = init?.signal; return transcription ?? Response.json(transcribeStatus === 200 ? { text: transcript } : { error: { code: 'VOICE_UNAVAILABLE' } }, { status: transcribeStatus }); }
+    if (url.startsWith('/api/voice/transcribe')) { transcriptionSignal = init?.signal; return transcription ?? Response.json(transcribeStatus === 200 ? { text: transcript, confident: true } : { error: { code: 'VOICE_UNAVAILABLE' } }, { status: transcribeStatus }); }
     if (url === '/api/voice/speak') return Response.json({ text: 'Here are your picks.', language: 'en-IN' });
     if (url === '/api/chat' && init?.method === 'POST') { chatSignal = init.signal; return new Response(new ReadableStream({ start(c) { emit = event => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)); } })); }
     if (url === '/api/chat' && init?.method === 'DELETE') return new Response(null, { status: 204 });

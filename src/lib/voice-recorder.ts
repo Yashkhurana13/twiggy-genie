@@ -95,7 +95,7 @@ export function createVoiceRecorder(audio = createVoiceAudio()): VoiceRecorder {
             const mimeType = formats.find(type => MediaRecorder.isTypeSupported(type));
             if (!mimeType) throw new Error('Voice recording is unavailable. You can still type.');
             source = context.createMediaStreamSource(stream); analyser = context.createAnalyser(); analyser.fftSize = 2048; source.connect(analyser);
-            recorder = new MediaRecorder(stream, { mimeType });
+            recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 });
             recorder.ondataavailable = event => { if (!ended && event.data.size) chunks.push(event.data); };
             recorder.onstop = () => settle();
             recorder.onerror = () => settle(new Error('Couldn’t record your voice. Please try again or type.'));
