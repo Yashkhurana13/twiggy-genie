@@ -17,7 +17,7 @@ import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './reply-text';
 import { dropInventedFilters } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
-import { requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
+import { partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
 import { containsName, knownSearchName, normalName, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 
@@ -139,7 +139,7 @@ export class TurnTools {
   }
   checked(text: string, fallback: string, block?: string): string {
     text = plainReply(text);
-    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language);
+    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
     const check = checkSentence(text, { ...this.facts(), replyBlock: block });
     if (check.ok) {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
@@ -387,6 +387,9 @@ export class TurnTools {
       }
       this.settings.emit({ type: 'tool_end', id, label, ok: true, detail });
       addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}` });
+      if (found?.dishes.length && partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language)) {
+        await showSearchOptions(this, this.lastSearch);
+      }
       return result;
     } catch (error) {
       if (name === 'add_to_cart' && error instanceof AppError && error.code === 'CART_HAS_OTHER_RESTAURANT') {
@@ -475,7 +478,8 @@ export class TurnTools {
     }
     this.state.options = rows;
     trimDishes(this.state, this.cart);
-    this.say(this.displayCopy(parsed.message, this.lines.picks));
+    this.say((this.lastSearch.length ? partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language) : null)
+      ?? this.displayCopy(parsed.message, this.lines.picks));
     this.settings.emit({ type: 'options', options: rows }); this.output = true; this.spoken = true; this.ended = true;
     return { shown: rows.length };
   }

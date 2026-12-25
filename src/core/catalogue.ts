@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db, type Db, type Tx } from '../db/client';
 import { dishes, restaurants } from '../db/schema';
 import { AppError } from './errors';
+import { allergenAliases } from './allergens';
 import { cartEta, distanceKm } from './eta';
 import { checkDish, mergeRules } from './guardrails';
 import { CartOut, DishOut, RestaurantOut } from './schemas';
@@ -24,7 +25,9 @@ const filters = ['query', 'cuisine', 'max_price', 'max_total', 'min_spice', 'max
 export const SearchOut = z.object({
   restaurants: z.array(z.object({ restaurant: RestaurantOut, dishes: z.array(DishOut.extend({ eta_minutes: z.number().int().nonnegative() })).max(3) })).max(20),
   profile_rules: z.object({ diet: z.enum(DIETS), allergens: z.array(z.enum(ALLERGENS)) }),
-  rules: CartOut.shape.rules, reason: z.string().nullable(), relax_filter: z.enum(filters).nullable(),
+  rules: CartOut.shape.rules,
+  reason: z.string().nullable().describe('Explains empty results or a fallback with results; check restaurants to determine whether dishes were found.'),
+  relax_filter: z.enum(filters).nullable(),
 });
 export type SearchOut = z.infer<typeof SearchOut>;
 
@@ -54,18 +57,37 @@ export function restaurantOut(p: Profile, r: Restaurant): RestaurantOut {
   return RestaurantOut.parse({ ...r, summary: `${r.cuisine} food in ${r.city}.`, deliverable: r.city === p.city });
 }
 
+function queryWords(text: string): string[] {
+  return text.replace(/['’]s\b/gi, '').replace(/\)s\b/gi, ')').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+const aliases = new Map([['biriyani', 'biryani'], ['briyani', 'biryani'], ['panner', 'paneer']]);
+function normaliseWord(text: string): string {
+  let word = text.toLowerCase();
+  if (word.endsWith('ies')) word = `${word.slice(0, -3)}y`;
+  else if (/(ches|shes|xes|zes|sses)$/.test(word)) word = word.slice(0, -2);
+  else if (word !== 'ras' && word.endsWith('s') && !word.endsWith('ss')) word = word.slice(0, -1);
+  return aliases.get(word) ?? word;
+}
+
 function words(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((word) => {
-    if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
-    if (/(ches|shes|xes|zes|sses)$/.test(word)) return word.slice(0, -2);
-    if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
-    return word;
-  });
+  return queryWords(text).map(normaliseWord);
 }
 
 function hasWords(text: string, query: string): boolean {
-  const tokens = new Set(words(text));
-  return words(query).every((word) => tokens.has(word));
+  const named = words(text);
+  const tokens = new Set([...named, ...queryWords(text).map(word => normaliseWord(`${word}s`))]);
+  const pairs = new Set(named.slice(1).map((word, i) => normaliseWord(named[i] + word)));
+  const requested = words(query);
+  for (let i = 0; i < requested.length; i++) {
+    if (tokens.has(requested[i]) || pairs.has(requested[i])) continue;
+    if (i + 1 < requested.length && tokens.has(normaliseWord(requested[i] + requested[i + 1]))) {
+      i++;
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 function restaurantMatches(name: string, query: string): boolean {
@@ -76,24 +98,81 @@ function restaurantMatches(name: string, query: string): boolean {
     && requested.filter((word) => /^\d+$/.test(word)).every((word) => numbers.includes(Number(word)));
 }
 
-const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha'));
+const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha from at an of by any want get restaurant place option options se ka ki ke wala wali mein से का की के वाला वाली में'));
+const exclusionEnds = new Set(words('from at in by near se mein से में with'));
 const spicyWords = new Set(['spicy', 'teekha', 'tikha', 'masaledar']);
 const dessertWords = new Set(['sweet', 'dessert', 'meetha', 'mithai']);
 const vegWords = new Set(['veg', 'vegetarian', 'shakahari']);
 const modifiers = new Set([...spicyWords, ...dessertWords, 'mild', 'jain']);
+const quantityWords = new Set(words('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty ek do teen char paanch plate plates portion portions serving servings log people'));
 type Catalogue = Awaited<ReturnType<typeof readCatalogue>>;
 
-function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean } {
-  const query = f.query ?? '';
-  const named = new Set(rows.filter(({ restaurant }) => restaurantMatches(restaurant.name, query))
-    .flatMap(({ restaurant }) => words(restaurant.name)));
-  const tokens = words(query).filter((word) => !genericWords.has(word) || named.has(word));
+function withoutQuantities(tokens: string[], rows: Catalogue): string[] {
+  const protectedIndices = new Set<number>();
+  const requested = tokens.map(normaliseWord);
+  for (let i = 1; i < requested.length; i++) {
+    const previous = requested[i - 1];
+    if (/^\d+$/.test(requested[i]) && (protectedIndices.has(i - 1)
+      || (/^[\p{L}\p{M}]+$/u.test(previous) && !genericWords.has(previous) && !quantityWords.has(previous) && !modifiers.has(previous)))) protectedIndices.add(i);
+  }
+  for (const name of new Set(rows.map(({ restaurant }) => restaurant.name))) {
+    const named = words(name).filter(word => !/^\d+$/.test(word));
+    for (let i = 0; i < requested.length; i++) {
+      if (!named.length || !named.every((word, j) => requested[i + j] === word)) continue;
+      let end = i + named.length;
+      // Preserve the restaurant's number (and conflicting trailing numbers), not an earlier quantity.
+      while (end < requested.length && /^\d+$/.test(requested[end])) end++;
+      for (let j = i; j < end; j++) protectedIndices.add(j);
+    }
+  }
+  return tokens.filter((word, i) => protectedIndices.has(i)
+    || (!quantityWords.has(normaliseWord(word)) && !/^(?:\d+|x\d+|\d+x)$/i.test(word)));
+}
+
+function withoutRestaurant(query: string, name: string): string {
+  const surface = queryWords(query);
+  const requested = surface.map(normaliseWord);
+  const named = words(name);
+  const start = requested.findIndex((_, i) => named.every((word, j) => requested[i + j] === word));
+  if (start >= 0) return [...surface.slice(0, start), ...surface.slice(start + named.length)].join(' ');
+  // The existing numberless restaurant lookup also accepts names such as "Dosa Junction".
+  for (const word of named) {
+    const i = requested.indexOf(word);
+    if (i >= 0) { requested.splice(i, 1); surface.splice(i, 1); }
+  }
+  return surface.join(' ');
+}
+
+function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean; named: Restaurant[]; excluded: string[] } {
+  // Unsupported ingredient exclusions must never become positive search terms.
+  let excluding = false;
+  const excluded: string[] = [];
+  const positive = withoutQuantities(queryWords(f.query ?? '').filter((word, i, tokens) => {
+    const normalised = normaliseWord(word);
+    if (['without', 'no', 'bina', 'बिना'].includes(normalised)) {
+      if (tokens[i + 1]) excluded.push(tokens[i + 1]);
+      excluding = true;
+      return false;
+    }
+    if (exclusionEnds.has(normalised)) excluding = false;
+    return !excluding;
+  }), rows);
+  const query = positive.join(' ');
+  const namedRestaurants = [...new Map(rows.filter(({ restaurant }) => restaurantMatches(restaurant.name, query))
+    .map(({ restaurant }) => [restaurant.id, restaurant])).values()];
+  const named = new Set(namedRestaurants.flatMap(restaurant => words(restaurant.name)));
+  const dishWords = new Set(rows.filter(({ dish }) => hasWords(query, dish.name)).flatMap(({ dish }) => words(dish.name)));
+  const surface = positive.filter((word) => !genericWords.has(normaliseWord(word)) || named.has(normaliseWord(word)) || dishWords.has(normaliseWord(word)));
+  const tokens = surface.map(normaliseWord);
   const hints = tokens.filter((word) => !named.has(word));
   const food = tokens.filter((word) => !modifiers.has(word) || named.has(word));
-  const vegDish = food.includes('veg') && food.length > 1 && rows.some(({ dish }) => hasWords(dish.name, food.join(' ')));
+  const dishFood = food.filter((word) => !named.has(word));
+  const vegDish = dishFood.includes('veg') && dishFood.length > 1 && rows.some(({ dish }) => hasWords(dish.name, dishFood.join(' ')));
   const veg = !vegDish && hints.some((word) => vegWords.has(word));
-  const remaining = tokens.filter((word) => named.has(word)
-    || (!modifiers.has(word) && !(veg && vegWords.has(word))));
+  const remaining = surface.filter((word) => {
+    const normalised = normaliseWord(word);
+    return named.has(normalised) || (!modifiers.has(normalised) && !(veg && vegWords.has(normalised)));
+  });
   return {
     filters: {
       ...f, query: remaining.join(' ') || undefined,
@@ -103,34 +182,49 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
       cuisine: f.cuisine || (hints.some((word) => dessertWords.has(word)) ? 'Desserts' : undefined),
     },
     jain: hints.includes('jain'),
+    named: namedRestaurants,
+    excluded,
   };
 }
 
-function textRank(dish: DishOut, r: Restaurant, query?: string): number {
+function textRank(dish: DishOut, r: Restaurant, query?: string, partial = false): number {
   if (!query) return 1;
+  if (partial) {
+    const food = restaurantMatches(r.name, query) ? withoutRestaurant(query, r.name) : query;
+    const terms = words(food);
+    const matched = new Set<string>();
+    for (let i = 0; i < terms.length; i++) {
+      if (hasWords(dish.name, terms[i])) matched.add(terms[i]);
+      else if (i + 1 < terms.length && hasWords(dish.name, `${terms[i]} ${terms[i + 1]}`)) {
+        matched.add(terms[i]).add(terms[++i]);
+      }
+    }
+    const count = matched.size;
+    const base = dish.name.replace(/\s*\([^)]*\)\s*$/, '');
+    return count ? count * 2 + Number(hasWords(food, base)) : 0;
+  }
   if (hasWords(dish.name, query)) return 3;
   if (restaurantMatches(r.name, query)) {
-    const name = new Set(words(r.name));
-    const food = words(query).filter((word) => !name.has(word)).join(' ');
+    const food = withoutRestaurant(query, r.name);
     if (!food || hasWords(dish.name, food)) return 2;
     return hasWords(r.cuisine, food) ? 1 : 0;
   }
   return hasWords(r.cuisine, query) ? 1 : 0;
 }
 
-function explainEmpty(p: Profile, f: SearchInput, baseRules: OrderRules, rows: Catalogue): Pick<SearchOut, 'reason' | 'relax_filter'> {
-  if (f.query && !rows.some(({ dish, restaurant }) => textRank(dish, restaurant, f.query) > 0)) {
+function explainEmpty(p: Profile, f: SearchInput, baseRules: OrderRules, rows: Catalogue, partial = false): Pick<SearchOut, 'reason' | 'relax_filter'> {
+  if (f.query && !rows.some(({ dish, restaurant }) => textRank(dish, restaurant, f.query, partial) > 0)) {
     return { reason: `No ${f.query} is sold in ${p.city}. Ask the user whether to try a different dish.`, relax_filter: 'query' };
   }
   const rules = mergeRules(baseRules, f);
-  if (!f.include_closed && rows.some(({ dish, restaurant }) => matches(p, rules, { ...f, include_closed: true }, dish, restaurant))) {
+  if (!f.include_closed && rows.some(({ dish, restaurant }) => matches(p, rules, { ...f, include_closed: true }, dish, restaurant, partial))) {
     return { reason: `The matching restaurants in ${p.city} are closed.`, relax_filter: 'include_closed' };
   }
   const active = filters.filter((key) => f[key] !== undefined);
   const filter = active.find((key) => {
     const relaxed = { ...f, [key]: undefined };
     const safeRules = mergeRules(baseRules, relaxed);
-    return rows.some(({ dish, restaurant }) => matches(p, safeRules, relaxed, dish, restaurant));
+    return rows.some(({ dish, restaurant }) => matches(p, safeRules, relaxed, dish, restaurant, partial));
   }) ?? active[0] ?? 'query';
   return {
     relax_filter: filter,
@@ -138,10 +232,10 @@ function explainEmpty(p: Profile, f: SearchInput, baseRules: OrderRules, rows: C
   };
 }
 
-function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant): boolean {
+function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r: Restaurant, partial = false): boolean {
   const km = distanceKm(p, r);
   return checkDish(p, rules, dish, { is_open: f.include_closed || r.is_open }).length === 0
-    && textRank(dish, r, f.query) > 0
+    && textRank(dish, r, f.query, partial) > 0
     && (!f.cuisine || hasWords(r.cuisine, f.cuisine))
     && (!f.veg_only || dish.veg_type === 'veg')
     && (f.max_price === undefined || dish.price <= f.max_price)
@@ -152,16 +246,70 @@ function matches(p: Profile, rules: OrderRules, f: SearchInput, dish: DishOut, r
     && (f.max_eta_minutes === undefined || cartEta([dish.prep_minutes], km) <= f.max_eta_minutes);
 }
 
+function vocabulary(rows: Catalogue, foodOnly = false): Set<string> {
+  const names = new Set(rows.flatMap(({ dish, restaurant }) => foodOnly
+    ? [dish.name, restaurant.cuisine] : [dish.name, restaurant.name, restaurant.cuisine]));
+  return new Set([...names].flatMap(name => {
+    const tokens = words(name);
+    return [...tokens, ...queryWords(name).map(word => normaliseWord(`${word}s`)),
+      ...tokens.slice(1).map((word, i) => normaliseWord(tokens[i] + word))];
+  }));
+}
+
+function knownQuery(query: string, known: Set<string>): string {
+  const tokens = queryWords(query);
+  const kept: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (known.has(normaliseWord(tokens[i]))) kept.push(tokens[i]);
+    else if (i + 1 < tokens.length && known.has(normaliseWord(tokens[i] + tokens[i + 1]))) {
+      kept.push(tokens[i], tokens[++i]);
+    }
+  }
+  return kept.join(' ');
+}
+
 export async function searchRestaurants(p: Profile, f: SearchInput): Promise<SearchOut> {
   const parsed = SearchInput.safeParse(f);
   if (!parsed.success) throw new AppError('INVALID_INPUT', 'Invalid search filters.', 'Check the search limits.');
-  const rows = await readCatalogue(db, eq(restaurants.city, p.city));
-  const query = readQuery(parsed.data, rows);
+  const catalogue = await readCatalogue(db);
+  const cityRows = catalogue.filter(({ restaurant }) => restaurant.city === p.city);
+  const query = readQuery(parsed.data, cityRows);
+  const namedIds = new Set(query.named.map(restaurant => restaurant.id));
+  const rows = namedIds.size ? cityRows.filter(({ restaurant }) => namedIds.has(restaurant.id)) : cityRows;
   f = query.filters;
   const baseRules = mergeRules(NO_RULES, query.jain ? { diet: 'jain' } : {});
   const rules = mergeRules(baseRules, f);
-  const found = rows.filter(({ dish, restaurant }) => matches(p, rules, f, dish, restaurant))
-    .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
+  const exclusions = query.excluded.map(word => ({
+    word: normaliseWord(word),
+    allergens: Object.hasOwn(allergenAliases, word.toLowerCase()) ? allergenAliases[word.toLowerCase()] : [],
+  }));
+  const excluded = (dish: DishOut) => exclusions.some(({ word, allergens }) => words(dish.name).includes(word)
+    || allergens.some(allergen => dish.allergens.includes(allergen) || (allergen === 'egg' && dish.veg_type === 'egg')));
+  const originalQuery = f.query;
+  const food = query.named.length ? withoutRestaurant(originalQuery ?? '', query.named[0].name) : originalQuery ?? '';
+  let partial = false;
+  let reason: string | null = null;
+  const find = () => rows.filter(({ dish, restaurant }) => !excluded(dish) && matches(p, rules, f, dish, restaurant, partial))
+    .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query, partial), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
+  let found = find();
+  // Numbers remaining after quantity removal identify a restaurant; don't repair a conflicting id.
+  if (!found.length && originalQuery && (namedIds.size || !words(originalQuery).some(word => /^\d+$/.test(word)))) {
+    const known = knownQuery(originalQuery, vocabulary(catalogue));
+    const knownFood = knownQuery(food, vocabulary(catalogue, true));
+    // Dropping an unknown food must not turn "sushi from <restaurant>" into its entire menu.
+    if (knownFood) {
+      f = { ...f, query: known };
+      found = find();
+      if (!found.length && new Set(words(knownFood)).size >= 2) {
+        partial = true;
+        found = find();
+      }
+      if (found.length && (partial || known !== originalQuery)) {
+        reason = partial ? `No exact match for '${originalQuery}'; showing partial matches.`
+          : `No exact match for '${originalQuery}'; these dishes match '${knownFood}'.`;
+      }
+    }
+  }
   found.sort((a, b) => b.rank - a.rank || b.dish.rating - a.dish.rating || a.eta - b.eta || a.dish.id.localeCompare(b.dish.id));
   const groups = new Map<string, typeof found>();
   for (const row of found) {
@@ -180,9 +328,18 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
     })),
     profile_rules: { diet: p.diet, allergens: p.allergens },
     rules: { diets: rules.diets, allergens: rules.allergens, max_total: rules.maxTotal },
-    reason: null, relax_filter: null,
+    reason, relax_filter: null,
   };
-  if (found.length === 0) Object.assign(result, explainEmpty(p, f, baseRules, rows));
+  if (found.length === 0) {
+    Object.assign(result, explainEmpty(p, f, baseRules, rows, partial));
+    if (query.named.length === 1 && food && !rows.some(({ dish, restaurant }) => textRank(dish, restaurant, f.query, partial) > 0)) {
+      result.reason = `${query.named[0].name} doesn't sell ${food}.`;
+    }
+    if (rows.some(({ dish, restaurant }) => excluded(dish) && matches(p, rules, f, dish, restaurant, partial))) {
+      result.reason = `No matching dishes are available in ${p.city} after excluding ${query.excluded.join(', ')}.`;
+      result.relax_filter = 'query';
+    }
+  }
   return result;
 }
 

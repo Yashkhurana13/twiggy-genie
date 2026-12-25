@@ -12,6 +12,7 @@ import { CartOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
 import { DELETE, GET, OPTIONS, POST } from '@/app/mcp/route';
 import { tool, toolError } from '../helpers/contract';
+import { dish, restaurant } from '../components/fixtures';
 
 const names = ['search_restaurants', 'get_menu', 'add_to_cart', 'update_cart_item', 'view_cart', 'preview_order', 'place_order', 'track_order', 'cancel_order'];
 const profile: Profile = { userId: 'test-user', name: 'Test', diet: 'nonveg', allergens: [], defaultBudget: null, city: 'Bengaluru', lat: 12.97, lng: 77.59, addressText: 'Home' };
@@ -122,6 +123,17 @@ describe('MCP boundaries without services', () => {
     expect(text).toContain('No matching dishes are available.');
     expect(text).toContain(`relax_filter: ${filter ?? 'none'}`);
     expect(text).toContain('no filters were relaxed');
+  });
+
+  it('puts a partial-match reason on the first text line even when dishes were found', async () => {
+    const connected = await client();
+    const reason = "No exact match for 'chicken biryani'; showing partial matches.";
+    vi.spyOn(catalogue, 'searchRestaurants').mockResolvedValue({ restaurants: [{ restaurant, dishes: [{ ...dish, eta_minutes: 25 }] }], profile_rules: { diet: 'nonveg', allergens: [] }, rules: emptyCart.rules, reason, relax_filter: null });
+    const result = await connected.callTool({ name: 'search_restaurants', arguments: { query: 'chicken biryani' } });
+    const text = (result.content as { text: string }[]).map(block => block.text).join('\n');
+    expect(text.split('\n')[0]).toBe(reason);
+    expect(text).toContain(dish.name);
+    expect(result.structuredContent).toMatchObject({ reason, restaurants: [expect.any(Object)] });
   });
 
   it('accepts null optional arguments, preserves strictness and strips extra core fields', async () => {

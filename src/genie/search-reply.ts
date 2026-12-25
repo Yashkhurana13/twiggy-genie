@@ -18,6 +18,14 @@ function notFound(city: string, language: ReplyLanguage, name?: string | null): 
     : language === 'hinglish' ? `${city} mein ${safe ?? 'woh'} nahi mila. Koi aur dish ya restaurant batayein.`
       : `I couldn't find ${safe ?? 'that one'} in ${city}. Try another dish or restaurant.`;
 }
+export function partialSearchReply(feedback: Feedback | null, city: string, language: ReplyLanguage): string | null {
+  const name = /^No exact match for '(.+)';/.exec(feedback?.reason ?? '')?.[1];
+  if (!name) return null;
+  const safe = ordinaryName(name) ? name : null;
+  return language === 'hindi' ? `${city} में ${safe ?? 'वह'} नहीं मिला। ये सबसे मिलते-जुलते विकल्प हैं।`
+    : language === 'hinglish' ? `${city} mein ${safe ?? 'woh'} nahi mila. Yeh sabse nazdeeki options hain.`
+      : `I couldn't find ${safe ?? 'that one'} in ${city}. These are the closest matches.`;
+}
 export function saysUnavailable(text: string): boolean {
   return /\b(?:(?:couldn['’]?t|can['’]?t|cannot|could not|can not|unable to|didn['’]?t) find|(?:can['’]?t|cannot|couldn['’]?t) be found|no such (?:restaurant|dish)|not found|(?:doesn['’]?t|does not) exist|(?:isn['’]?t|aren['’]?t|not) available|unavailable|no\b.*\b(?:sold|available))\b|\bnahi (?:mil|hai)|\bnahi mila|\bhai(?: hi)? nahi\b|नहीं\s*(?:मिल|है|हैं)|उपलब्ध नहीं|मौजूद नहीं/iu.test(text);
 }
@@ -32,9 +40,14 @@ export function safeSearchFeedback(feedback: Feedback | null, city: string): Fee
   if (!feedback || !unknownName(feedback)) return feedback;
   return { ...feedback, reason: notFound(city, 'english', unknownName(feedback)) };
 }
-export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage): string {
+export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage, request = ''): string {
+  const requested = requestedSearchName(request);
+  if (requested && ordinaryName(requested) && saysUnavailable(text)) {
+    text = text.replace(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${requested}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'), requested);
+  }
   const name = unknownName(feedback);
-  return name && (normalName(text).includes(normalName(name)) || saysUnavailable(text)) ? notFound(city, language, name) : text;
+  const displayName = requested && name && normalName(requested) === normalName(name) ? requested : name;
+  return name && (normalName(text).includes(normalName(name)) || saysUnavailable(text)) ? notFound(city, language, displayName) : text;
 }
 export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
   const unknown = unknownName(feedback);

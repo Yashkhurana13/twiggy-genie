@@ -58,10 +58,10 @@ export function createServer(profile: Profile): McpServer {
   }
 
   register('search_restaurants', tools.search_restaurants, (args) => searchRestaurants(profile, args), (output) =>
-    output.restaurants.length ? output.restaurants.map(({ restaurant, dishes }) => [
+    output.restaurants.length ? [...(output.reason ? [output.reason] : []), ...output.restaurants.map(({ restaurant, dishes }) => [
       restaurantText(restaurant),
       ...dishes.map((dish) => `${dishText(dish)} ETA ${dish.eta_minutes} minutes.`),
-    ].join('\n')).join('\n') : [output.reason ?? 'No matching dishes.', `relax_filter: ${output.relax_filter ?? 'none'} (suggestion only; no filters were relaxed).`].join('\n'));
+    ].join('\n'))].join('\n') : [output.reason ?? 'No matching dishes.', `relax_filter: ${output.relax_filter ?? 'none'} (suggestion only; no filters were relaxed).`].join('\n'));
   register('get_menu', tools.get_menu, ({ restaurant_id }) => getMenu(profile, restaurant_id), (output) => [
     restaurantText(output.restaurant),
     ...output.dishes.map(dish => `${dishText(dish)} ETA ${dish.eta_minutes} minutes.`),
