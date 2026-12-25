@@ -13,6 +13,8 @@ Order food by chatting. Genie understands English, Hinglish and Hindi, by typing
 
 This is a demo built for India AI Open Round 2. No food is delivered and no money is taken.
 
+- Live app: https://twiggy-genie-five-theta.vercel.app
+- MCP address: `https://twiggy-genie-five-theta.vercel.app/mcp`
 - How it works: [ARCHITECTURE.md](ARCHITECTURE.md)
 - How it was tested: [evals/README.md](evals/README.md)
 
