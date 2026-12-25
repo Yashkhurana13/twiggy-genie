@@ -12,7 +12,7 @@ it.each([
   { error: new SyntaxError('private payload'), status: 400, code: 'INVALID_INPUT' },
   { error: z.string().safeParse(1).error, status: 400, code: 'INVALID_INPUT' },
   { error: Object.assign(new TypeError('secret@example.test'), { code: '23505' }), status: 500, code: 'INTERNAL_ERROR' },
-])('correlates API $status responses with a single safe log line', async ({ error, status, code }) => {
+])('correlates API $status responses and logs only non-401 errors', async ({ error, status, code }) => {
   const lines: string[] = [];
   vi.spyOn(console, 'warn').mockImplementation(line => { lines.push(line); });
   vi.spyOn(console, 'error').mockImplementation(line => { lines.push(line); });
@@ -22,10 +22,14 @@ it.each([
   expect(await response.json()).toMatchObject({ error: { code } });
   expect(response.headers.get('x-request-id')).toBe('iad1::abcde-1735000000000-12345678abcd');
   expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(lines).toHaveLength(1);
-  expect(JSON.parse(lines[0])).toMatchObject({ event: 'http.error', request_id: response.headers.get('x-request-id'), route: '/api' });
-  if (status === 500) expect(JSON.parse(lines[0])).toMatchObject({ status: 'TypeError', code: '23505' });
-  expect(lines[0]).not.toMatch(/secret|private|payload|token/);
+  if (status === 401) {
+    expect(lines).toEqual([]);
+  } else {
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0])).toMatchObject({ event: 'http.error', request_id: response.headers.get('x-request-id'), route: '/api' });
+    if (status === 500) expect(JSON.parse(lines[0])).toMatchObject({ status: 'TypeError', code: '23505' });
+    expect(lines[0]).not.toMatch(/secret|private|payload|token/);
+  }
 });
 it('correlates origin rejections and replaces a forged request id', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => {});

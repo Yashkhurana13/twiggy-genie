@@ -14,12 +14,26 @@ import * as userAccounts from '@/core/users';
 import { POST as login } from '@/app/api/auth/login/route';
 import { POST as signup } from '@/app/api/auth/signup/route';
 import { DELETE as clear } from '@/app/api/cart/route';
+import { GET as me } from '@/app/api/me/route';
 
 const context = { params: Promise.resolve({ id: '550e8400-e29b-41d4-a716-446655440000' }) };
 const profile = { userId: 'test-user', name: 'Test', diet: 'nonveg' as const, allergens: [], defaultBudget: null, city: 'Bengaluru' as const, lat: 12.97, lng: 77.59, addressText: 'Home' };
 const cancelled: OrderOut = { restaurant: { id: 'R001', name: 'Chaat Hub 1' }, id: '550e8400-e29b-41d4-a716-446655440000', status: 'CANCELLED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'CANCELLED', at: '2026-12-25T00:00:01.000Z' }], can_cancel: false };
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+it('keeps guest /api/me and directly returned 401 responses silent and correlated', async () => {
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  for (const handler of [me, route(async () => new Response(null, { status: 401 }))]) {
+    const response = await handler(new Request('https://twiggy.test/api/me'), context);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-request-id')).toMatch(/^[a-f0-9-]{36}$/);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  }
+  expect(warning).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+});
 
 describe('optional REST bodies', () => {
   beforeEach(() => {

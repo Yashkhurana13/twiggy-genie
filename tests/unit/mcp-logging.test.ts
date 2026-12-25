@@ -3,13 +3,14 @@ import * as auth from '@/core/auth';
 import { POST } from '@/app/mcp/route';
 
 afterEach(() => vi.restoreAllMocks());
-it('logs MCP authentication errors with a correlated request id and preserves CORS', async () => {
+it('keeps MCP 401 responses silent with a correlated request id and preserves CORS', async () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const response = await POST(new Request('https://twiggy.test/mcp', { method: 'POST' }));
   expect(response.status).toBe(401);
   expect(response.headers.get('www-authenticate')).toBe('Bearer');
   expect(response.headers.get('access-control-allow-origin')).toBe('*');
-  expect(JSON.parse(output.mock.calls[0][0])).toMatchObject({ event: 'mcp.error', status: 401, request_id: response.headers.get('x-request-id') });
+  expect(response.headers.get('x-request-id')).toMatch(/^[a-f0-9-]{36}$/);
+  expect(output).not.toHaveBeenCalled();
 });
 it('logs MCP setup failures with only the error name and database code', async () => {
   vi.spyOn(auth, 'authenticate').mockRejectedValue(Object.assign(new TypeError('private-token-email-address'), { code: '08006' }));

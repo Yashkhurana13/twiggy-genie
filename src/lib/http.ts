@@ -11,11 +11,12 @@ const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {
   INVALID_INPUT: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,
+  VOICE_UNAVAILABLE: 503, PAYLOAD_TOO_LARGE: 413, UNSUPPORTED_MEDIA_TYPE: 415,
 };
 
 function errorResponse(req: Request, code: ErrorCode | 'INTERNAL_ERROR', message: string, nextStep: string, status: number, unexpected?: ReturnType<typeof errorFields>): Response {
   const id = requestId(req);
-  log(unexpected === undefined ? 'warn' : 'error', 'http.error', {
+  if (status !== 401) log(unexpected === undefined ? 'warn' : 'error', 'http.error', {
     route: '/api', ...(unexpected === undefined ? { code, status } : unexpected),
   }, id);
   return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store', 'x-request-id': id } });
@@ -50,7 +51,7 @@ export function route(handler: RouteHandler): RouteHandler {
       if (response.status >= 400) {
         const id = requestId(req);
         response.headers.set('x-request-id', id);
-        log('warn', 'http.error', { route: '/api', status: response.status }, id);
+        if (response.status !== 401) log('warn', 'http.error', { route: '/api', status: response.status }, id);
       }
       return response;
     } catch (error) {

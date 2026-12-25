@@ -1,7 +1,30 @@
 import { afterEach, expect, expectTypeOf, it, vi } from 'vitest';
 import { errorFields, log, modelFields, requestId, withRequestLog } from '@/lib/log';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+it('accepts voice events, error codes and models', () => {
+  const output = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  for (const code of ['VOICE_UNAVAILABLE', 'PAYLOAD_TOO_LARGE', 'UNSUPPORTED_MEDIA_TYPE']) {
+    Reflect.apply(log, null, ['warn', 'voice.error', { code }]);
+  }
+  for (const model of ['whisper-large-v3', 'whisper-large-v3-turbo', 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview']) {
+    Reflect.apply(log, null, ['warn', 'voice.error', { model }]);
+    expect(modelFields(`google:${model}`).model).toBe(model);
+  }
+  expect(output).toHaveBeenCalledTimes(8);
+});
+it('replaces invalid production entries with a safe record without exposing any input', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  const output = vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(() => Reflect.apply(log, null, ['private-level', 'private-event', { message: 'private-message' }, 'private-id'])).not.toThrow();
+  expect(JSON.parse(output.mock.calls[0][0])).toEqual({ level: 'error', event: 'http.error', code: 'INTERNAL_ERROR' });
+});
+it('does not let a broken production log sink fail a response', () => {
+  vi.stubEnv('NODE_ENV', 'production');
+  vi.spyOn(console, 'warn').mockImplementation(() => { throw new Error('sink failed'); });
+  vi.spyOn(console, 'error').mockImplementation(() => { throw new Error('sink failed'); });
+  expect(() => log('warn', 'http.error', { status: 400 })).not.toThrow();
+});
 it('writes exactly one JSON line with only approved fields and a request id', () => {
   const output = vi.spyOn(console, 'warn').mockImplementation(() => {});
   const request = new Request('https://twiggy.test/api/cart', { headers: { 'x-vercel-id': 'bom1::iad1::abcde-1735000000000-12345678abcd' } });
