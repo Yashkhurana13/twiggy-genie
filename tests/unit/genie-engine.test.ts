@@ -62,6 +62,38 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie searches through the real catalogue', () => {
+  describe.each(['ai', 'basic'] as const)('%s food-rule partial matches', mode => {
+    it.each([
+      ['english', 'chicken biryani', "I found chicken biryani in Hyderabad, but it doesn't fit your diet or allergies. These are the closest matches."],
+      ['hinglish', 'mujhe chicken biryani chahiye', 'Hyderabad mein chicken biryani milta hai, lekin aapki diet ya allergies ke hisaab se nahi hai. Yeh sabse nazdeeki options hain.'],
+      ['hindi', 'मुझे chicken biryani चाहिए', 'Hyderabad में chicken biryani मिलता है, लेकिन आपके खानपान या एलर्जी के हिसाब से नहीं है। ये सबसे मिलते-जुलते विकल्प हैं।'],
+    ] as const)('explains the real Hyderabad results in %s', async (language, text, expected) => {
+      state.language = language;
+      const p: Profile = { ...profile, city: 'Hyderabad' };
+      const rows = dishData.map(d => {
+        const owner = restaurantData.find(r => r.id === d.restaurant_id)!;
+        return { dish: { ...DishOut.parse(d), extra_allergens: [] }, restaurant: { ...owner, city: RestaurantOut.parse({ ...owner, summary: '', deliverable: true }).city } };
+      });
+      vi.spyOn(db, 'select').mockReturnValue({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: async () => rows }) }) }) } as unknown as ReturnType<typeof db.select>);
+      const connection = await mocks.open(); const actual = connection.call;
+      connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants' ? searchRestaurants(p, args) : actual(name, args);
+      const fake = scriptedModel(mode === 'basic' ? [{ fail: new AllModelsBusy() }] : [
+        { calls: [{ name: 'search_restaurants', input: { query: 'chicken biryani' } }] },
+        { text: 'Here is your chicken biryani.' },
+      ]);
+      const events: GenieEvent[] = [];
+      for await (const event of runTurn(p, { text, via: 'typed' }, { origin: 'http://127.0.0.1:3000', model: fake.model })) events.push(event);
+      expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual([expected]);
+      const options = events.find(e => e.type === 'options');
+      expect(options?.type === 'options' && options.options.length).toBeGreaterThan(0);
+      if (options?.type === 'options') for (const row of options.options) {
+        expect(row.dish.veg_type).toBe('veg'); expect(row.dish.allergens).not.toContain('peanut');
+        expect(row.restaurant.is_open).toBe(true);
+      }
+      expect(realCart.items).toEqual([]);
+    });
+  });
+
   it('names missing Delhi chicken biryani when all models are busy', async () => {
     const p: Profile = { ...profile, city: 'Delhi', diet: 'nonveg', allergens: [], defaultBudget: null };
     const rows = dishData.map(d => {
@@ -126,7 +158,10 @@ describe('Genie searches through the real catalogue', () => {
         expect(spoken).toContain(name); expect(spoken).toContain('Delhi');
         if (sold) {
           expect(spoken).not.toMatch(/couldn.t find|nahi mila|नहीं मिला/);
-          expect(spoken).toMatch(language === 'hindi' ? /सीमाओं|खानपान|एलर्जी|बजट/ : language === 'hinglish' ? /limit|diet|allerg|budget/ : /limits|diet|allerg|budget/);
+          expect(spoken).not.toMatch(/search limits/);
+          expect(spoken).toMatch(limit === 'budget'
+            ? mode === 'ai' ? language === 'hindi' ? /बजट/ : /budget/ : language === 'hindi' ? /कीमत/ : /price/
+            : language === 'hindi' ? /खानपान|एलर्जी/ : /diet|allerg/);
         } else {
           expect(spoken).toContain(language === 'english' ? `I couldn't find ${name} in Delhi.` : language === 'hinglish' ? `Delhi mein ${name} nahi mila.` : `Delhi में ${name} नहीं मिला।`);
           expect(spoken).toContain(language === 'english' ? 'Here are some other dishes.' : language === 'hinglish' ? 'Yeh kuch aur dishes hain.' : 'ये कुछ दूसरी डिश हैं।');

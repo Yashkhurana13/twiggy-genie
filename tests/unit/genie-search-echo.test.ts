@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptySearchReply } from '@/genie/search-reply';
+import { alternativeSearchReply, emptySearchReply, withoutSearchEcho } from '@/genie/search-reply';
 
 describe('unknown search names are not repeated to customers', () => {
   it.each(['english', 'hinglish', 'hindi'] as const)('uses a generic reply in %s for instruction-shaped names', language => {
@@ -23,4 +23,19 @@ it.each([
   ['hindi', 'Bengaluru में Spice House 7 नहीं मिला। कोई दूसरी डिश या रेस्टोरेंट बताएँ।'],
 ] as const)('names an ordinary missing restaurant in %s', (language, expected) => {
   expect(emptySearchReply({ reason: 'No Spice House 7 is sold in Bengaluru.', relax_filter: 'query' }, 'Bengaluru', language)).toBe(expected);
+});
+
+it.each(['english', 'hinglish', 'hindi'] as const)('reads food-rule and caller-filter reasons without suggesting changes to food rules in %s', language => {
+  const food = { reason: "Chicken biryani is sold in Hyderabad, but it doesn't fit the user's diet or allergies. Don't relax those.", relax_filter: null };
+  const partial = { ...food, reason: `${food.reason} These are partial matches.` };
+  const priced = { reason: 'Chicken biryani is sold in Hyderabad, but max_price removes it.', relax_filter: 'max_price' as const };
+  for (const feedback of [food, partial, priced]) {
+    const text = alternativeSearchReply(feedback, 'Hyderabad', language, 'chicken biryani');
+    expect(text).toContain('chicken biryani'); expect(text).toContain('Hyderabad');
+    expect(text).not.toMatch(/search limits|couldn.t find|nahi mila|नहीं मिला|relax|बदल/);
+    expect(emptySearchReply(feedback, 'Hyderabad', language)).toMatch(language === 'hindi' ? /खानपान|कीमत/ : language === 'hinglish' ? /diet|price/ : /diet|price/);
+    expect(withoutSearchEcho("I couldn't find chicken biryani.", feedback, 'Hyderabad', language, 'chicken biryani')).not.toMatch(/couldn.t find|nahi mila|नहीं मिला/);
+  }
+  expect(alternativeSearchReply(partial, 'Hyderabad', language)).toMatch(language === 'hindi' ? /मिलते-जुलते विकल्प/ : language === 'hinglish' ? /nazdeeki options/ : /closest matches/);
+  expect(alternativeSearchReply(priced, 'Hyderabad', language)).toMatch(language === 'hindi' ? /कीमत/ : /price/);
 });

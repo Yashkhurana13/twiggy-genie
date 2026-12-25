@@ -341,11 +341,31 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
     }
   }
   if (originalQuery && result.reason && !result.reason.includes('after excluding')) {
-    const sold = rows.some(({ dish, restaurant }) => textRank(dish, restaurant, originalQuery) > 0);
-    if (sold && !/are closed\./.test(result.reason)) {
-      result.reason = `Matching '${originalQuery}' dishes in ${p.city} are blocked by your search limits.`;
-    } else if (!sold && /^No matching dishes are available/.test(result.reason)) {
+    const sold = rows.filter(({ dish, restaurant }) => textRank(dish, restaurant, originalQuery) > 0);
+    if (sold.length) {
+      const name = originalQuery[0].toUpperCase() + originalQuery.slice(1);
+      const safe = sold.filter(({ dish }) => checkDish(p, rules, dish, { is_open: true }).length === 0
+        && (!f.veg_only || dish.veg_type === 'veg'));
+      if (!safe.length) {
+        result.reason = `${name} is sold in ${p.city}, but it doesn't fit the user's diet or allergies. Don't relax those.`;
+        result.relax_filter = null;
+      } else if (!f.include_closed && safe.every(({ restaurant }) => !restaurant.is_open)) {
+        result.reason = `The matching restaurants in ${p.city} are closed.`;
+        result.relax_filter = 'include_closed';
+      } else {
+        const filter = filters.find(key => key !== 'query' && f[key] !== undefined && safe.some(({ dish, restaurant }) => {
+          const only = { query: originalQuery, include_closed: true, [key]: f[key] };
+          return !matches(p, mergeRules(baseRules, { max_total: key === 'max_total' ? f.max_total : undefined }), only, dish, restaurant);
+        }));
+        if (filter) {
+          result.reason = `${name} is sold in ${p.city}, but ${filter} removes it.`;
+          result.relax_filter = filter;
+        }
+      }
+      if (found.length) result.reason += ' These are partial matches.';
+    } else if (/^No matching dishes are available|^No .+ is sold in /.test(result.reason)) {
       result.reason = `No ${originalQuery} is sold in ${p.city}. Ask the user whether to try a different dish.`;
+      result.relax_filter = 'query';
     }
   }
   return result;

@@ -231,14 +231,68 @@ it('explains price and diet constraints when considering partial matches', async
   rows = catalogue;
   const priced = await searchRestaurants({ ...p, city: 'Delhi' }, { query: 'chicken biryani', max_price: 0 });
   expect(priced.restaurants).toEqual([]);
-  expect(priced.relax_filter).toBe('max_price');
+  expect(priced.reason).toBe('No chicken biryani is sold in Delhi. Ask the user whether to try a different dish.');
+  expect(priced.relax_filter).toBe('query');
   const vegetarian = await searchRestaurants({ ...profile, city: 'Hyderabad' }, { query: 'chicken biryani' });
   expect(vegetarian.restaurants.length).toBeGreaterThan(0);
-  expect(vegetarian.reason).toMatch(/chicken biryani.*blocked by your search limits/i);
+  expect(vegetarian.reason).toBe("Chicken biryani is sold in Hyderabad, but it doesn't fit the user's diet or allergies. Don't relax those. These are partial matches.");
+  expect(vegetarian.relax_filter).toBeNull();
   for (const entry of vegetarian.restaurants) for (const found of entry.dishes) {
     expect(found.veg_type).toBe('veg');
     expect(found.allergens).not.toContain('peanut');
   }
+});
+
+it.each([
+  { max_price: 0 }, { max_total: 0 }, { cuisine: 'Desserts' }, { min_spice: 5 },
+  { max_spice: 0 }, { min_rating: 5 }, { max_eta_minutes: 0 },
+])('names the caller filter that blocks a sold dish: %j', async filter => {
+  rows = [row('Chicken Biryani')];
+  const result = await searchRestaurants(p, { query: 'chicken biryani', ...filter });
+  const name = Object.keys(filter)[0];
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).toBe(`Chicken biryani is sold in Bengaluru, but ${name} removes it.`);
+  expect(result.relax_filter).toBe(name);
+});
+
+it.each(['diet', 'allergy', 'both', 'caller diet', 'caller allergy'] as const)('checks %s before suggesting a caller filter', async blocked => {
+  rows = [row('Chicken Biryani')]; rows[0].dish.veg_type = 'nonveg';
+  const customer: Profile = { ...p, diet: blocked === 'diet' || blocked === 'both' ? 'veg' : 'nonveg', allergens: blocked === 'allergy' || blocked === 'both' ? ['gluten'] : [] };
+  const result = await searchRestaurants(customer, {
+    query: 'chicken biryani', max_price: 0,
+    ...(blocked === 'caller diet' ? { diet: 'veg' } : {}),
+    ...(blocked === 'caller allergy' ? { exclude_allergens: ['gluten'] } : {}),
+  });
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).toBe("Chicken biryani is sold in Bengaluru, but it doesn't fit the user's diet or allergies. Don't relax those.");
+  expect(result.relax_filter).toBeNull();
+});
+
+it('labels partial matches when price blocks a sold dish', async () => {
+  rows = [row('Chicken Biryani'), row('Veg Biryani', 'cheap')]; rows[1].dish.price = 50;
+  const result = await searchRestaurants(p, { query: 'chicken biryani', max_price: 100 });
+  expect(result.restaurants[0]?.dishes.map(d => d.id)).toEqual(['cheap']);
+  expect(result.reason).toBe('Chicken biryani is sold in Bengaluru, but max_price removes it. These are partial matches.');
+  expect(result.relax_filter).toBe('max_price');
+});
+
+it('names protected food rules and marks the real Hyderabad results as partial', async () => {
+  rows = catalogue;
+  const result = await searchRestaurants({ ...profile, city: 'Hyderabad' }, { query: 'chicken biryani' });
+  expect(result.reason).toBe("Chicken biryani is sold in Hyderabad, but it doesn't fit the user's diet or allergies. Don't relax those. These are partial matches.");
+  expect(result.relax_filter).toBeNull();
+  expect(result.restaurants.length).toBeGreaterThan(0);
+  for (const entry of result.restaurants) for (const found of entry.dishes) {
+    expect(found.veg_type).toBe('veg'); expect(found.allergens).not.toContain('peanut');
+  }
+});
+
+it('does not blame food rules when another exact variant fits them and only price blocks it', async () => {
+  rows = [row('Chicken Biryani', 'allergy'), row('Chicken Biryani', 'safe')];
+  rows[0].dish.allergens = ['peanut']; rows[1].dish.allergens = [];
+  const result = await searchRestaurants({ ...p, allergens: ['peanut'] }, { query: 'chicken biryani', max_price: 0 });
+  expect(result.reason).toBe('Chicken biryani is sold in Bengaluru, but max_price removes it.');
+  expect(result.relax_filter).toBe('max_price');
 });
 
 it('lets Genie retain dishes and a reason without treating the result as empty', async () => {
