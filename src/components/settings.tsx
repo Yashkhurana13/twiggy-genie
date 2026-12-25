@@ -3,14 +3,17 @@ import { useEffect, useState } from 'react';
 import type { Profile } from '@/core/types';
 import { useRouter } from 'next/navigation';
 import { api, requiresSignIn, type McpToken } from '@/lib/chat-client';
-import Shell, { ErrorNotice } from './shell';
+import { ErrorNotice } from './ui';
+import styles from './settings.module.css';
+import { useStore } from './store';
 import ProfileForm, { profileInput, type ProfileFields } from './profile-form';
 
 function editableProfile(p: Profile): ProfileFields {
-  return { name: p.name, diet: p.diet, allergens: p.allergens, city: p.city, defaultBudget: p.defaultBudget, addressText: p.addressText };
+  return { name: p.name.replace(/^(Vegetarian|Jain|Non-vegetarian) demo$/, '$1'), diet: p.diet, allergens: p.allergens, city: p.city, defaultBudget: p.defaultBudget, addressText: p.addressText };
 }
 export default function Settings() {
   const router = useRouter();
+  const { refreshUser } = useStore();
   const [profile, setProfile] = useState<ProfileFields | null>(null);
   const [tokens, setTokens] = useState<McpToken[] | null>(null);
   const [profileError, setProfileError] = useState('');
@@ -29,7 +32,7 @@ export default function Settings() {
       if (!abort.signal.aborted) setProfile(editableProfile(p));
     }).catch(e => {
       if (abort.signal.aborted) return;
-      if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { router.replace('/signin?next=%2Fsettings'); return; }
       setProfileError(e instanceof Error ? e.message : 'Couldn’t load your profile.');
     });
     return () => abort.abort();
@@ -42,7 +45,7 @@ export default function Settings() {
       setTokens(items.filter(token => !token.revoked_at));
     }).catch(e => {
       if (abort.signal.aborted) return;
-      if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { router.replace('/signin?next=%2Fsettings'); return; }
       setTokenError(e instanceof Error ? e.message : 'Couldn’t load your connections.');
     });
     return () => abort.abort();
@@ -52,7 +55,7 @@ export default function Settings() {
     setBusy(true); setError(''); setStatus('');
     try { await action(); }
     catch (e) {
-      if (requiresSignIn(e)) { setSecret(''); router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { setSecret(''); router.replace('/signin?next=%2Fsettings'); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t save that. Try again.');
     } finally { setBusy(false); }
   }
@@ -75,8 +78,8 @@ export default function Settings() {
   const endpoint = `${origin}/mcp`;
   const desktop = JSON.stringify({ mcpServers: { twiggy: { command: 'npx', args: ['-y', 'mcp-remote', endpoint, '--header', `Authorization: Bearer ${secret}`] } } }, null, 2);
   const inspector = `npx @modelcontextprotocol/inspector\nTransport: Streamable HTTP\nURL: ${endpoint}\nHeader: Authorization: Bearer ${secret}`;
-  return <Shell active="settings"><main id="main" className="page-content">
-    <div className="page-title"><span className="eyebrow">JUST THE WAY YOU LIKE IT</span><h1>Your corner<span className="red-period">.</span></h1><p className="muted">The food rules Genie starts with. Your address stays here.</p></div>
+  return <main id="main" className={`page-content ${styles.page}`}>
+    <div className="page-title"><span className="eyebrow">Food preferences</span><h1>Your account</h1><p className="muted">The food rules Genie starts with. Your address stays here.</p></div>
     <ErrorNotice message={error} /><p role="status" className="save-status">{status}</p>
     <div className="settings-grid">
       <section className="settings-panel" aria-labelledby="profile-title">
@@ -90,7 +93,7 @@ export default function Settings() {
           </form>}
       </section>
       <section className="settings-panel token-panel" aria-labelledby="token-title">
-        <span className="eyebrow">TAKE TWIGGY WITH YOU</span><h2 id="token-title">MCP connections</h2>
+        <span className="eyebrow">Connections</span><h2 id="token-title">MCP connections</h2>
         <p className="muted">Connect Claude Desktop or MCP Inspector to your Twiggy account. New tokens are shown once.</p>
         <ErrorNotice message={tokenError} />
         {tokenError ? <button className="button secondary" onClick={() => { setTokenError(''); setTokenRetry(n => n + 1); }}>Try again</button>
@@ -122,6 +125,6 @@ export default function Settings() {
           </>}
       </section>
     </div>
-    <button className="button secondary signout" disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); router.push('/'); })}>Sign out</button>
-  </main></Shell>;
+    <button className="button secondary signout" disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); })}>Sign out</button>
+  </main>;
 }

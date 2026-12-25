@@ -16,7 +16,7 @@ function alignReply(log: HTMLDivElement | null, reply: HTMLDivElement | null) {
   // Tall replies start with their text and first option; fitting bills show every action.
   log.scrollTop = Math.max(0, bounds.height > available ? top - topInset : top + bounds.height - log.clientHeight + bottomInset);
 }
-export default function useChatScroll() {
+export default function useChatScroll(enabled = true) {
   const log = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const reply = useRef<HTMLDivElement>(null);
@@ -32,12 +32,12 @@ export default function useChatScroll() {
   const isFollowing = useCallback(() => following.current, []);
   useLayoutEffect(() => { if (following.current) alignReply(log.current, reply.current); });
   useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
+    if (!enabled || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => { if (following.current) alignReply(log.current, reply.current); });
     if (log.current) observer.observe(log.current);
     if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
-  }, []);
+  }, [enabled]);
   function gesture(next: 'up' | 'down') {
     direction.current = next;
     if (next === 'up') following.current = false;

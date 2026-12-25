@@ -1,21 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
+import { useEffect, type ReactElement } from 'react';
+import { StoreProvider, useStore } from '@/components/store';
 import Chat from '@/components/chat';
 import Landing from '@/components/landing';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
 import ChatMessage from '@/components/chat-message';
-import type { OrderOut } from '@/core/schemas';
+import type { CartOut, OrderOut } from '@/core/schemas';
 import type { GenieEvent } from '@/genie/events';
 import { dish, restaurant, cart, order, profile, token } from './fixtures';
 import type { SignUpInput } from '@/core/users';
 let push: (event: GenieEvent) => void;
 let turnBody: unknown;
+let serverCart: CartOut;
 const navigate = vi.fn();
 const replace = vi.fn();
 const router = { push: navigate, replace };
-vi.mock('next/navigation', () => ({ useRouter: () => router }));
+vi.mock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/', useSearchParams: () => new URLSearchParams() }));
+function OpenGenie() {
+  const { ready, openGenie } = useStore();
+  useEffect(() => { if (ready) openGenie(); }, [ready, openGenie]);
+  return null;
+}
+async function render(ui: ReactElement) {
+  let view!: ReturnType<typeof renderUI>;
+  await act(async () => { view = renderUI(<StoreProvider><OpenGenie />{ui}</StoreProvider>); });
+  return view;
+}
 class FakeEvents extends EventTarget {
   static instances: FakeEvents[] = [];
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -25,6 +38,7 @@ class FakeEvents extends EventTarget {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  serverCart = { ...cart, items: [], total: 0 };
   push = undefined as unknown as typeof push;
   FakeEvents.instances = [];
   vi.stubGlobal('EventSource', FakeEvents);
@@ -36,6 +50,7 @@ beforeEach(() => {
     if (url === '/api/chat' && init?.method === 'DELETE') return Response.json({ ok: true });
     if (url === '/api/chat') return Response.json({ messages: [], options: [], preview: null, cart: { ...cart, items: [], total: 0 }, order: null });
     if (url === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
+    if (url === '/api/cart') return Response.json(serverCart);
     if (url === '/api/me') return Response.json(profile);
     if (url.startsWith('/api/auth/') || url === '/api/demo') return Response.json(url === '/api/auth/logout' ? { ok: true } : { userId: profile.userId }, { status: url === '/api/auth/signup' ? 201 : 200 });
     if (url.startsWith('/api/tokens/') && init?.method === 'DELETE') return Response.json({ ok: true });
@@ -48,17 +63,22 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 async function send() { fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'spicy dosa' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' })); await waitFor(() => expect(push).toBeTypeOf('function')); }
-async function emit(...events: GenieEvent[]) { await act(async () => { events.forEach(e => push(e)); }); }
+async function emit(...events: GenieEvent[]) { await act(async () => { events.forEach(e => {
+  if (e.type === 'cart') serverCart = e.cart;
+  if (e.type === 'preview') serverCart = e.preview;
+  if (e.type === 'order' && e.order.status === 'PLACED' && turnBody && typeof turnBody === 'object' && (('action' in turnBody && turnBody.action === 'confirm') || ('text' in turnBody && turnBody.text === 'yes'))) serverCart = { ...cart, items: [], total: 0 };
+  push(e);
+}); }); }
 async function done() { await emit({ type: 'done' });  }
 
-describe('chat', () => {
+describe('chat', async () => {
   it('restores the waiting preview on reload and sends its confirmation', async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Dosa please' }, { role: 'assistant', text: 'Ready to confirm?' }], options: [], preview: { preview: { ...cart, address: 'MG Road', confirmation_id: 'saved-private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first', bill: 'saved-bill' }, cart, order: null });
       return original(url, init);
     });
-    render(<Chat />);
+    await render(<Chat />);
     await screen.findByText('Dosa please');
     fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'saved-bill' })); await done();
@@ -72,7 +92,7 @@ describe('chat', () => {
       if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Please help' }, { role: 'assistant', text: question.question }], options: [], preview: null, question, cart, order: null });
       return original(url, init);
     });
-    render(<Chat />);
+    await render(<Chat />);
     const choice = await screen.findByRole('button', { name: question.choices[0] });
     expect(screen.getAllByText(question.question)).toHaveLength(1);
     fireEvent.click(choice);
@@ -85,15 +105,15 @@ describe('chat', () => {
       if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Previous meal' }], options: [], preview: null, cart, order: null });
       return original(url, init);
     });
-    render(<Chat />); await screen.findByText('Previous meal');
+    await render(<Chat />); await screen.findByText('Previous meal');
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     await waitFor(() => expect(screen.queryByText('Previous meal')).toBeNull());
-    expect(screen.getByRole('button', { name: /Open cart, 1 item/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /View cart, 1 item/ })).toBeTruthy();
     expect(fetch).toHaveBeenCalledWith('/api/chat', expect.objectContaining({ method: 'DELETE' }));
   });
 
   it('announces arriving sentences as plain text, with no model-created images or links', async () => {
-    const { container } = render(<Chat />);
+    const { container } = await render(<Chat />);
     await send();
     await emit({ type: 'text', text: '<img src=x onerror=alert(1)> [free food](https://bad.example)' });
     expect(screen.getByText(/<img src=x/)).toBeTruthy();
@@ -104,7 +124,7 @@ describe('chat', () => {
     await done();
   });
   it('expands tools, shows option facts, sends a dish choice, and updates the cart and preview', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     await emit({ type: 'tool_start', id: 'search', label: 'Finding spicy veg food' }, { type: 'tool_end', id: 'search', label: 'Found one match', ok: true, detail: { count: 1 } }, { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] });
     expect(screen.getByText('Found one match')).toBeTruthy();
     fireEvent.click(screen.getByText('Found one match'));
@@ -122,7 +142,7 @@ describe('chat', () => {
     await done();
   });
   it('answers a clarification, cancels a preview and labels Basic mode', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     await emit({ type: 'mode', mode: 'basic', model: null }, { type: 'question', question: 'What sounds good?', choices: ['Dosa', 'Rice'] }); await done();
     expect(screen.getByText('Basic mode')).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: 'Dosa' }));
     await waitFor(() => expect(turnBody).toEqual({ text: 'Dosa', via: 'typed' }));
@@ -130,24 +150,26 @@ describe('chat', () => {
     fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Cancel preview' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed', bill: 'screen-bill' })); await done();
   });
-  it('opens a keyboard accessible cart drawer and restores focus on Escape', async () => {
-    render(<Chat />);
-    const button = screen.getByRole('button', { name: /Open cart/ }); button.focus(); fireEvent.click(button);
-    const drawer = screen.getByRole('dialog', { name: 'Your cart' });
-    expect(within(drawer).getByText('Your next good meal starts here.')).toBeTruthy();
-    fireEvent.keyDown(drawer, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBeNull(); expect(document.activeElement).toBe(button);
+  it('opens a keyboard accessible Genie panel and restores focus on Escape', async () => {
+    function Opener() { const { openGenie } = useStore(); return <button onClick={() => openGenie()}>Open Genie</button>; }
+    await render(<><Opener /><Chat /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Close Genie' }));
+    const button = screen.getByRole('button', { name: 'Open Genie' }); button.focus(); fireEvent.click(button);
+    const panel = screen.getByRole('complementary', { name: 'Genie' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close Genie' }));
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    expect(screen.queryByRole('complementary', { name: 'Genie' })).toBeNull(); expect(document.activeElement).toBe(button);
   });
   it('tracks a real order through SSE and stops at a terminal status', async () => {
-    render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
+    await render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
     await waitFor(() => expect(FakeEvents.instances.length).toBe(1));
     const events = FakeEvents.instances[0]; expect(events.url).toBe('/api/orders/O1/events');
     await act(async () => events.onmessage?.({ data: JSON.stringify({ ...order, status: 'DELIVERED', can_cancel: false }) }));
     expect(screen.getByText('Delivered')).toBeTruthy(); expect(events.close).toHaveBeenCalled();
-    expect(screen.getByText(/Sped-up demo/)).toBeTruthy();
+    expect(screen.getByText(/Estimated arrival/)).toBeTruthy();
   });
   it('shows a recoverable error and hides unsupported speech recognition', async () => {
-    render(<Chat />); expect(screen.queryByRole('button', { name: 'Start microphone' })).toBeNull();
+    await render(<Chat />); expect(screen.queryByRole('button', { name: 'Start microphone' })).toBeNull();
     await send(); await emit({ type: 'error', message: 'Try a different dish.' }); await done();
     expect(screen.getByRole('alert').textContent).toContain('Try a different dish.');
     expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).value).toBe('spicy dosa');
@@ -157,16 +179,16 @@ describe('chat', () => {
   });
 });
 
-describe('account pages', () => {
-  it('offers all three isolated demo profiles and email sign in', async () => {
-    render(<Landing />);
+describe('account pages', async () => {
+  it('offers all three isolated ready-made profiles and email sign in', async () => {
+    await render(<Landing />);
     expect(screen.getByLabelText('Email')).toBeTruthy(); expect(screen.getByLabelText('Password')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Try vegetarian/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Vegetarian, no peanuts' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/demo', expect.objectContaining({ method: 'POST', body: JSON.stringify({ profile: 'veg-peanut' }) })));
-    expect(screen.getByText(/No real food is delivered/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Look around with a ready-made profile' })).toBeTruthy();
   });
   it('edits the profile and shows a new MCP token only until dismissed', async () => {
-    render(<Settings />); await screen.findByDisplayValue('Asha');
+    await render(<Settings />); await screen.findByDisplayValue('Asha');
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ash' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"name":"Ash"') })));
@@ -181,13 +203,13 @@ describe('account pages', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(`/api/tokens/${token.id}`, expect.objectContaining({ method: 'DELETE' })));
   });
   it('shows order history and cancels only through the order endpoint', async () => {
-    render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
+    await render(<Orders />); await screen.findByText(/Mysore Masala Dosa/);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/orders/O1/cancel', expect.objectContaining({ method: 'POST' })));
   });
 });
 
-describe('voice', () => {
+describe('voice', async () => {
   class Microphone {
     static latest: Microphone;
     lang = ''; interimResults = false; continuous = false;
@@ -207,7 +229,7 @@ describe('voice', () => {
     let spoken: Utterance | undefined;
     const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn((value: Utterance) => { spoken = value; synthesis.speaking = true; }) };
     vi.stubGlobal('speechSynthesis', synthesis);
-    render(<Chat />);
+    await render(<Chat />);
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     const mic = Microphone.latest;
     expect(mic.lang).toBe('en-IN');
@@ -228,7 +250,7 @@ describe('voice', () => {
     expect(Microphone.latest.lang).toBe('hi-IN');
   });
   it('sends a spoken amendment with the bill shown in this tab', async () => {
-    vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />); await send();
+    vi.stubGlobal('SpeechRecognition', Microphone); await render(<Chat />); await send();
     await emit({ type: 'preview', bill: 'voice-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }); await done();
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     await act(async () => Microphone.latest.onresult?.({ results: [[{ transcript: 'make it two' }]] }));
@@ -239,13 +261,13 @@ describe('voice', () => {
     vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
     const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn() };
     vi.stubGlobal('speechSynthesis', synthesis);
-    render(<Chat />); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
+    await render(<Chat />); fireEvent.click(screen.getByRole('checkbox', { name: 'Read replies aloud' }));
     await send(); await emit({ type: 'question', question: 'Cancel this order?', choices: ['Yes, cancel it', 'No, keep the order'] });
     expect(synthesis.speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Cancel this order?' }));
     await done();
   });
   it('keeps a spoken yes out of the second confirmation and leaves its tap button ready', async () => {
-    vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />); await send();
+    vi.stubGlobal('SpeechRecognition', Microphone); await render(<Chat />); await send();
     await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     await act(async () => Microphone.latest.onresult?.({ results: [[{ transcript: 'haan' }]] }));
@@ -257,7 +279,7 @@ describe('voice', () => {
     expect((within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹2,340' }) as HTMLButtonElement).disabled).toBe(false);
   });
   it('does not accept a late recognition result after the microphone was stopped', async () => {
-    vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />);
+    vi.stubGlobal('SpeechRecognition', Microphone); await render(<Chat />);
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     const mic = Microphone.latest;
     fireEvent.click(screen.getByRole('button', { name: 'Stop microphone' }));
@@ -267,9 +289,9 @@ describe('voice', () => {
   });
 });
 
-describe('resilience and keyboard use', () => {
+describe('resilience and keyboard use', async () => {
   it('sends on Enter, locks out duplicate clicks, and clears the server conversation for a new chat', async () => {
-    render(<Chat />);
+    await render(<Chat />);
     const input = screen.getByLabelText('Message Genie');
     fireEvent.change(input, { target: { value: 'rice' } });
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
@@ -283,12 +305,12 @@ describe('resilience and keyboard use', () => {
     await waitFor(() => expect(screen.queryByText('A rice dish coming up.')).toBeNull());
   });
   it('leaves Shift+Enter available for a new line', async () => {
-    render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'rice' } });
+    await render(<Chat />); fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'rice' } });
     fireEvent.keyDown(screen.getByLabelText('Message Genie'), { key: 'Enter', shiftKey: true });
     expect(vi.mocked(fetch).mock.calls.some(([url, init]) => url === '/api/chat' && init?.method === 'POST')).toBe(false);
   });
   it('shows reconnect state and receives named status events without duplicating the order', async () => {
-    render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
+    await render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
     const events = FakeEvents.instances[0];
     await act(async () => events.onerror?.());
     expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
@@ -298,7 +320,7 @@ describe('resilience and keyboard use', () => {
   });
   it('shows a settings load error without enabling an empty profile save', async () => {
     vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
-    render(<Settings />); await within(screen.getByRole('region', { name: 'Your profile' })).findByRole('alert');
+    await render(<Settings />); await within(screen.getByRole('region', { name: 'Your profile' })).findByRole('alert');
     expect(screen.queryByRole('button', { name: 'Save profile' })).toBeNull();
     expect(screen.queryByLabelText('Diet')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Try again' }).length).toBeGreaterThan(0);
@@ -306,7 +328,7 @@ describe('resilience and keyboard use', () => {
   it('copies setup text through the clipboard and never saves a token in browser storage', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    render(<Settings />); await screen.findByDisplayValue('Asha');
+    await render(<Settings />); await screen.findByDisplayValue('Asha');
     fireEvent.change(screen.getByLabelText('Token label'), { target: { value: 'Desktop' } }); fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
     await screen.findByText('twg_one_time_secret'); fireEvent.click(screen.getByRole('button', { name: 'Copy Claude Desktop setup' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Authorization: Bearer twg_one_time_secret')));
@@ -314,11 +336,11 @@ describe('resilience and keyboard use', () => {
   });
 });
 
-describe('development fixture', () => {
+describe('development fixture', async () => {
   it('completes a sample search, cart and order without making a server request', async () => {
     vi.stubEnv('NODE_ENV', 'development');
     try {
-      render(<Chat mock />);
+      const { container } = await render(<Chat mock />);
       fireEvent.click(screen.getByRole('button', { name: /Quick South Indian breakfast/ }));
       const option = await screen.findByRole('button', { name: /Choose Mysore Masala Dosa/ });
       await waitFor(() => expect((option as HTMLButtonElement).disabled).toBe(false));
@@ -326,36 +348,37 @@ describe('development fixture', () => {
       const preview = await screen.findByRole('region', { name: 'Check your order' });
       const confirm = within(preview).getByRole('button', { name: 'Confirm order' });
       await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
-      fireEvent.click(confirm); await screen.findByText('That’s the demo journey. No real order was sent.');
-      expect(fetch).not.toHaveBeenCalled(); expect(FakeEvents.instances).toHaveLength(0);
+      fireEvent.click(confirm); await screen.findByText('That’s the sample journey. No real order was sent.');
+      expect(container.textContent).not.toMatch(/demo/i);
+      expect(vi.mocked(fetch).mock.calls.every(([url]) => url === '/api/me' || url === '/api/cart')).toBe(true); expect(FakeEvents.instances).toHaveLength(0);
     } finally { vi.unstubAllEnvs(); }
   });
 });
 
-describe('cart loading', () => {
+describe('cart loading', async () => {
   it('keeps the streamed cart when a slower initial cart request finishes late', async () => {
     const existingFetch = fetch;
     let resolveCart: (response: Response) => void = () => {};
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url === '/api/chat' && !init?.method ? new Promise<Response>(resolve => { resolveCart = resolve; }) : existingFetch(url, init)));
-    render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
+    await render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
     await act(async () => resolveCart(Response.json({ messages: [], options: [], preview: null, order: null, cart: { ...cart, items: [], total: 0 } })));
-    expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View cart, 1 item' }).textContent).toContain('₹343');
   });
 });
 
-describe('chat app feedback', () => {
+describe('chat app feedback', async () => {
   it('removes the welcome and suggestions as soon as the first message is sent', async () => {
-    render(<Chat />);
-    expect(screen.getByRole('heading', { name: /Good food/ })).toBeTruthy();
+    await render(<Chat />);
+    expect(screen.getByRole('heading', { name: 'What do you feel like eating?' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Help me pick dinner' })).toBeTruthy();
     await send();
-    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Help me pick dinner' })).toBeNull();
     await done();
-    expect(screen.queryByRole('heading', { name: /Good food/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
   });
   it('shows a waiting message in the conversation before the first server event', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     const log = screen.getByRole('log');
     expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
     await emit({ type: 'tool_start', id: 'search', label: 'Finding dinner' });
@@ -364,7 +387,7 @@ describe('chat app feedback', () => {
     expect(within(log).queryByText(/Genie is on it/)).toBeNull();
   });
   it('explains Basic mode when a basic mode event arrives', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     await emit({ type: 'mode', mode: 'basic', model: null });
     expect(screen.getByText('Basic mode')).toBeTruthy();
     expect(screen.getByText('Simple matching. Same safety checks.')).toBeTruthy();
@@ -375,7 +398,7 @@ describe('chat app feedback', () => {
     { reasons: ['ABOVE_BUDGET'] as const, reason: 'This order is above your usual budget.' },
     { reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] as const, reason: 'This order is above ₹2,000 and your usual budget.' },
   ])('makes the second confirmation explicit for $reasons', async ({ reasons, reason }) => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: [...reasons] } });
     const preview = screen.getByRole('region', { name: 'Check your order' });
     expect(within(preview).getByRole('heading', { name: 'One more yes for ₹2,340' })).toBeTruthy();
@@ -388,7 +411,7 @@ describe('chat app feedback', () => {
     await done();
   });
   it('preserves the reading position until the user asks for new messages', async () => {
-    render(<Chat />); await send(); await emit({ type: 'text', text: 'First suggestion.' });
+    await render(<Chat />); await send(); await emit({ type: 'text', text: 'First suggestion.' });
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
@@ -401,7 +424,7 @@ describe('chat app feedback', () => {
     await done();
   });
   it('scrolls to incoming messages when the user is already at the bottom', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 800; fireEvent.scroll(log);
@@ -409,27 +432,27 @@ describe('chat app feedback', () => {
     expect(log.scrollTop).toBe(1200);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
   });
-  it('keeps a desktop cart confirmation connected to the current preview', async () => {
-    render(<Chat />); await send();
+  it('keeps the conversation confirmation connected to the current preview', async () => {
+    await render(<Chat />); await send();
     await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
-    const cartPanel = screen.getByRole('complementary', { name: 'Live cart' });
+    const cartPanel = screen.getAllByRole('region', { name: 'Check your order' }).at(-1)!;
     const confirm = within(cartPanel).getByRole('button', { name: 'Confirm order' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
     await done(); fireEvent.click(confirm);
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' })); await done();
-    expect(within(cartPanel).queryByRole('button', { name: 'Confirm order' })).toBeNull();
+    expect((within(cartPanel).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
   });
-  it('omits the footer from the chat screen', () => {
-    render(<Chat />); expect(screen.queryByRole('contentinfo')).toBeNull();
+  it('leaves footer ownership to the root frame', async () => {
+    await render(<Chat />); expect(screen.queryByRole('contentinfo')).toBeNull();
   });
 });
 
-describe('chat viewport and reading position', () => {
-  it('fits the visual viewport as a phone keyboard opens and cleans up its listeners', () => {
+describe('chat viewport and reading position', async () => {
+  it('fits the visual viewport as a phone keyboard opens and cleans up its listeners', async () => {
     const viewport = Object.assign(new EventTarget(), { height: 812, offsetTop: 0, scale: 1 });
     const remove = vi.spyOn(viewport, 'removeEventListener');
     vi.stubGlobal('visualViewport', viewport);
-    const { container, unmount } = render(<Chat />);
+    const { container, unmount } = await render(<Chat />);
     const app = container.firstElementChild as HTMLElement;
     expect(app.style.getPropertyValue('--chat-height')).toBe('812px');
     act(() => { viewport.height = 470; viewport.offsetTop = 20; viewport.dispatchEvent(new Event('resize')); });
@@ -441,7 +464,7 @@ describe('chat viewport and reading position', () => {
     expect(remove).toHaveBeenCalledWith('scroll', expect.any(Function));
   });
   it('follows the reply when sending another message while scrolled up', async () => {
-    render(<Chat />); await send(); await emit({ type: 'text', text: 'First reply.' }); await done();
+    await render(<Chat />); await send(); await emit({ type: 'text', text: 'First reply.' }); await done();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
@@ -452,21 +475,21 @@ describe('chat viewport and reading position', () => {
   });
 });
 
-describe('real account contracts', () => {
+describe('real account contracts', async () => {
   it('shows no profile or token form until each response arrives', async () => {
-    let finishProfile: (response: Response) => void = () => {};
+    const finishProfiles: ((response: Response) => void)[] = [];
     let finishTokens: (response: Response) => void = () => {};
-    vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => { if (url === '/api/me') finishProfile = resolve; else finishTokens = resolve; })));
-    render(<Settings />);
+    vi.stubGlobal('fetch', vi.fn((url: string) => new Promise<Response>(resolve => { if (url === '/api/me') finishProfiles.push(resolve); else if (url === '/api/tokens') finishTokens = resolve; })));
+    await render(<Settings />);
     expect(screen.queryByLabelText('Diet')).toBeNull(); expect(screen.queryByLabelText('Token label')).toBeNull();
-    await act(async () => finishProfile(Response.json(profile)));
+    await act(async () => finishProfiles.forEach(resolve => resolve(Response.json(profile))));
     expect(screen.getByDisplayValue('Asha')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
     await act(async () => finishTokens(Response.json([token])));
     expect(screen.getByLabelText('Token label')).toBeTruthy();
   });
   it('retries a failed profile load without offering editable defaults', async () => {
     const fetcher = vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 503 }) : Response.json([token]));
-    vi.stubGlobal('fetch', fetcher); render(<Settings />);
+    vi.stubGlobal('fetch', fetcher); await render(<Settings />);
     const panel = screen.getByRole('region', { name: 'Your profile' });
     await within(panel).findByRole('alert');
     expect(within(panel).queryByLabelText('Diet')).toBeNull(); expect(within(panel).queryByRole('button', { name: 'Save profile' })).toBeNull();
@@ -476,19 +499,19 @@ describe('real account contracts', () => {
   });
   it('hides the token form on failure while leaving a successfully loaded profile usable', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? Response.json(profile) : new Response('', { status: 503 })));
-    render(<Settings />); await screen.findByDisplayValue('Asha');
+    await render(<Settings />); await screen.findByDisplayValue('Asha');
     const panel = screen.getByRole('region', { name: 'MCP connections' });
     expect(within(panel).getByRole('alert')).toBeTruthy(); expect(screen.queryByLabelText('Token label')).toBeNull();
     expect(within(panel).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
   it('maps camelCase profile reads to the real PATCH fields without a user id', async () => {
-    render(<Settings />); await screen.findByDisplayValue('Asha');
+    await render(<Settings />); await screen.findByDisplayValue('Asha');
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
     const expected: Omit<SignUpInput, 'email' | 'password'> = { name: 'Asha', diet: 'veg', allergens: ['peanut'], budget: 500, city: 'Bengaluru', address_text: 'MG Road' };
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/me', expect.objectContaining({ method: 'PATCH', body: JSON.stringify(expected) })));
   });
   it('sends signup with the real strict field names', async () => {
-    render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New here? Create an account' }));
+    await render(<Landing />); fireEvent.click(screen.getByRole('button', { name: 'New here? Create an account' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
     fireEvent.change(screen.getByLabelText('Delivery address'), { target: { value: 'MG Road' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'asha@example.com' } });
@@ -497,19 +520,19 @@ describe('real account contracts', () => {
     const expected: SignUpInput = { email: 'asha@example.com', password: 'secretpassword', name: 'Asha', diet: 'veg', allergens: [], budget: null, city: 'Bengaluru', address_text: 'MG Road' };
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/auth/signup', expect.objectContaining({ method: 'POST', body: JSON.stringify(expected) })));
   });
-  it.each([{ name: 'chat', Component: Chat }, { name: 'orders', Component: Orders }, { name: 'settings', Component: Settings }])('redirects a signed-out $name page to the sign-in note', async ({ Component }) => {
+  it.each([{ name: 'orders', Component: Orders }, { name: 'settings', Component: Settings }])('redirects a signed-out $name page to the sign-in note', async ({ Component }) => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Session is invalid.', next_step: 'Log in.' } }, { status: 401 })));
-    render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+    await render(<Component />); await waitFor(() => expect(replace).toHaveBeenCalledWith(`/signin?next=%2F${Component === Orders ? 'orders' : 'settings'}`));
     expect(screen.queryByText(/401/)).toBeNull();
   });
   it('keeps the draft and chat when the session expires mid-chat, with a sign-in link', async () => {
-    render(<Chat />); await send(); await emit({ type: 'text', text: 'Welcome back.' }); await done();
+    await render(<Chat />); await send(); await emit({ type: 'text', text: 'Welcome back.' }); await done();
     const original = fetch;
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/chat' && init?.method === 'POST' ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
     fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'Dosa under 300' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     const link = await screen.findByRole('link', { name: /Sign in/ });
-    expect(link.getAttribute('href')).toBe('/?signin=1');
+    expect(link.getAttribute('href')).toBe('/signin?next=%2F');
     expect(screen.getByRole('alert').textContent).toContain('Your session expired');
     expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).value).toBe('Dosa under 300');
     expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).disabled).toBe(false);
@@ -517,15 +540,15 @@ describe('real account contracts', () => {
     expect(replace).not.toHaveBeenCalled();
   });
   it('uses the singular item label for a one-item cart', async () => {
-    render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
-    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Open cart, 1 items' })).toBeNull();
+    await render(<Chat />); await send(); await emit({ type: 'cart', cart }); await done();
+    expect(screen.getByRole('link', { name: 'View cart, 1 item' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'View cart, 1 items' })).toBeNull();
   });
 });
 
-describe('reply follow behavior', () => {
+describe('reply follow behavior', async () => {
   it('does not mistake a layout or programmatic scroll event for the user scrolling up', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1600 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100; fireEvent.scroll(log);
@@ -534,7 +557,7 @@ describe('reply follow behavior', () => {
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
   });
   it('follows choosing and confirming, starts tall replies at the top, and fully reveals fitting previews', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 2400 }, clientHeight: { configurable: true, value: 400 } });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -564,7 +587,7 @@ describe('reply follow behavior', () => {
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
   });
   it('pauses following when the reader scrolls up by touch or keyboard', async () => {
-    render(<Chat />); await send();
+    await render(<Chat />); await send();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100;
@@ -579,20 +602,20 @@ describe('reply follow behavior', () => {
   });
 });
 
-it('shows a short sign-in note on the landing page after an unauthorized redirect', () => {
-  render(<Landing pleaseSignIn />);
+it('shows a short sign-in note on the landing page after an unauthorized redirect', async () => {
+  await render(<Landing pleaseSignIn />);
   expect(screen.getByText('Please sign in to continue.')).toBeTruthy();
 });
 
 it('redirects if cancelling an order discovers an expired session', async () => {
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/cancel') ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
-  render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
-  await waitFor(() => expect(replace).toHaveBeenCalledWith('/?signin=1'));
+  await render(<Orders />); fireEvent.click(await screen.findByRole('button', { name: 'Cancel order' }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith('/signin?next=%2Forders'));
 });
 
-it('keeps the composer hint short and grows typed text to a bounded multiline box', () => {
-  render(<Chat />);
+it('keeps the composer hint short and grows typed text to a bounded multiline box', async () => {
+  await render(<Chat />);
   const input = screen.getByLabelText('Message Genie') as HTMLTextAreaElement;
   expect(input.placeholder).toBe('Ask Genie…');
   Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => input.value.length > 30 ? 300 : 44 });
@@ -610,40 +633,40 @@ it('handles nullable token labels and leaves revoked tokens out of active connec
     { ...token, label: null },
     { ...token, id: 'adfc4082-a714-4f63-adf1-0265d466bd9d', label: 'Old connection', revoked_at: '2026-12-24T00:00:00Z' },
   ]) : original(url, init)));
-  render(<Settings />);
+  await render(<Settings />);
   expect(await screen.findByRole('button', { name: 'Revoke MCP token' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Revoke Old connection' })).toBeNull();
 });
 
 
-describe('plain tool details', () => {
+describe('plain tool details', async () => {
   it.each([
     { detail: { count: 13, private: 'never show me' }, expected: '13 dishes' },
     { detail: { items: 1, total: 138 }, expected: '1 item, ₹138' },
     { detail: { items: 2, total: 2340 }, expected: '2 items, ₹2,340' },
     { detail: { status: 'PLACED' }, expected: 'Placed' },
     { detail: { code: 'RESTAURANT_CLOSED' }, expected: 'This restaurant is closed.' },
-  ])('describes known fields in plain words: $expected', ({ detail, expected }) => {
-    const { container } = render(<ChatMessage message={{ id: 1, turn: 1, event: { type: 'tool_end', id: 'check', label: 'Checked', ok: true, detail } }} disabled={false} onSend={vi.fn()} />);
+  ])('describes known fields in plain words: $expected', async ({ detail, expected }) => {
+    const { container } = await render(<ChatMessage message={{ id: 1, turn: 1, event: { type: 'tool_end', id: 'check', label: 'Checked', ok: true, detail } }} disabled={false} onSend={vi.fn()} />);
     fireEvent.click(screen.getByText('Checked'));
     expect(screen.getByText(expected)).toBeTruthy();
     expect(container.textContent).not.toContain('never show me');
     expect(container.querySelector('pre')).toBeNull();
   });
-  it.each([{}, { unknown: 'never show me' }, { count: '13', status: 'PRIVATE_STATUS', code: 'PRIVATE_CODE' }, null])('offers no expansion for useless details: %j', detail => {
-    const { container } = render(<ChatMessage message={{ id: 1, turn: 1, event: { type: 'tool_end', id: 'check', label: 'Checked', ok: true, detail } }} disabled={false} onSend={vi.fn()} />);
+  it.each([{}, { unknown: 'never show me' }, { count: '13', status: 'PRIVATE_STATUS', code: 'PRIVATE_CODE' }, null])('offers no expansion for useless details: %j', async detail => {
+    const { container } = await render(<ChatMessage message={{ id: 1, turn: 1, event: { type: 'tool_end', id: 'check', label: 'Checked', ok: true, detail } }} disabled={false} onSend={vi.fn()} />);
     expect(screen.getByText('Checked')).toBeTruthy();
     expect(container.querySelector('details')).toBeNull();
     expect(container.textContent).not.toMatch(/never show me|PRIVATE/);
   });
 });
 
-it('provides compact mobile hero copy and places the sign-in note before the demos', () => {
-  const { container } = render(<Landing pleaseSignIn />);
-  expect(container.querySelector('.mobile-hero-title')?.textContent).toBe('Hungry? Sorted.');
-  expect(container.querySelector('.mobile-hero-copy')?.textContent).toBe('Tell Genie what sounds good.');
+it('provides a compact sign-in page and places the sign-in note before the profiles', async () => {
+  const { container } = await render(<Landing pleaseSignIn />);
+  expect(screen.getByRole('heading', { name: 'Sign in' })).toBeTruthy();
+  expect(container.querySelector('.welcome-board')).toBeNull();
   const note = screen.getByText('Please sign in to continue.');
-  const firstDemo = screen.getByRole('button', { name: /Try vegetarian/ });
+  const firstDemo = screen.getByRole('button', { name: 'Vegetarian, no peanuts' });
   expect(note.compareDocumentPosition(firstDemo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
@@ -651,7 +674,7 @@ it('shortens order ids accessibly and keeps the full id available', async () => 
   const full: OrderOut = { ...order, id: 'f3388d7c-f917-4eab-98f3-7e2d8914b225' };
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/orders' ? Response.json([full]) : original(url, init)));
-  render(<Orders />);
+  await render(<Orders />);
   const card = await screen.findByRole('article', { name: 'Order #f3388d' });
   expect(within(card).getByText('Order #f3388d').getAttribute('title')).toBe(full.id);
   expect(card.textContent).not.toContain(full.id);
@@ -660,7 +683,7 @@ it('shortens order ids accessibly and keeps the full id available', async () => 
 it('shows the MCP address and copies it before a token is created', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-  render(<Settings />);
+  await render(<Settings />);
   const copy = await screen.findByRole('button', { name: 'Copy MCP address' });
   expect(screen.getByText(`${window.location.origin}/mcp`)).toBeTruthy();
   expect(screen.getByText('Use it as a bearer token.')).toBeTruthy();
@@ -670,7 +693,7 @@ it('shows the MCP address and copies it before a token is created', async () => 
 });
 
 it('subdues earlier options while leaving still-offered dishes usable', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] }); await done();
   const choose = screen.getByRole('button', { name: /Choose Mysore/ }) as HTMLButtonElement;
   fireEvent.click(choose);
@@ -686,7 +709,7 @@ it('subdues earlier options while leaving still-offered dishes usable', async ()
 });
 
 it('disables old dishes that are absent from the latest offered options', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] }); await done();
   await send();
   await emit({ type: 'options', options: [{ dish: { ...dish, id: 'D0002', name: 'Plain dosa' }, restaurant, eta_minutes: 25, reason: 'Mild' }] }); await done();
@@ -695,7 +718,7 @@ it('disables old dishes that are absent from the latest offered options', async 
 });
 
 it('shows a busy reply clearly and lets the user retry their draft', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'error', message: 'I’m still finishing your last message. Please wait a moment and try again.' }); await done();
   expect(screen.getByRole('alert').textContent).toContain('still finishing your last message');
   expect((screen.getByLabelText('Message Genie') as HTMLTextAreaElement).value).toBe('spicy dosa');
@@ -712,7 +735,7 @@ it('retains a partial reply and draft after a lost connection, then accepts anot
       controller.enqueue(new TextEncoder().encode('data: {"type":"text","text":"Checking your options."}\n\n'));
       controller.close();
     } })) : original(url, init)));
-  render(<Chat />);
+  await render(<Chat />);
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'Dosa please' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
   expect((await screen.findByRole('alert')).textContent).toContain('reply was interrupted');
   expect(screen.getByText('Checking your options.')).toBeTruthy();
@@ -725,7 +748,7 @@ it('retains a partial reply and draft after a lost connection, then accepts anot
 });
 
 it('requires the second confirmation button even when a typed yes is sent', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
   const requests = vi.mocked(fetch).mock.calls.length;
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'yes' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
@@ -744,7 +767,7 @@ it('explains a network failure halfway through a reply without exposing the brow
       controller.enqueue(new TextEncoder().encode('data: {"type":"text","text":"Here is the first part."}\n\n'));
       disconnect = () => controller.error(new TypeError('terminated'));
     } })) : original(url, init)));
-  render(<Chat />);
+  await render(<Chat />);
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'Dosa please' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
   await screen.findByText('Here is the first part.');
   await act(async () => disconnect());
@@ -756,7 +779,7 @@ it('explains a network failure halfway through a reply without exposing the brow
 });
 
 it('also preserves an unsent draft when choosing a dish discovers an expired session', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] }); await done();
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/chat' && init?.method === 'POST' ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
@@ -768,7 +791,7 @@ it('also preserves an unsent draft when choosing a dish discovers an expired ses
 });
 
 it('keeps a chat draft when background order tracking discovers an expired session', async () => {
-  render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
+  await render(<Chat />); await send(); await emit({ type: 'order', order }); await done();
   await waitFor(() => expect(FakeEvents.instances).toHaveLength(1));
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'Something for tomorrow' } });
   const original = fetch;
@@ -780,7 +803,7 @@ it('keeps a chat draft when background order tracking discovers an expired sessi
 });
 
 it('keeps a chat draft if starting a new chat finds an expired session', async () => {
-  render(<Chat />); await send(); await emit({ type: 'text', text: 'Your existing chat.' }); await done();
+  await render(<Chat />); await send(); await emit({ type: 'text', text: 'Your existing chat.' }); await done();
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'A draft to keep' } });
   const original = fetch;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/chat' && init?.method === 'DELETE' ? Response.json({ error: { code: 'UNAUTHENTICATED', message: 'Expired.', next_step: 'Log in.' } }, { status: 401 }) : original(url, init)));
@@ -792,7 +815,7 @@ it('keeps a chat draft if starting a new chat finds an expired session', async (
 });
 
 it('keeps a second confirmation ready for a tap after the server reports a busy conversation', async () => {
-  render(<Chat />); await send();
+  await render(<Chat />); await send();
   await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
   const confirm = within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹2,340' }) as HTMLButtonElement;
   fireEvent.click(confirm);
@@ -807,13 +830,13 @@ it('keeps a second confirmation ready for a tap after the server reports a busy 
 });
 
 
-describe('bill binding and order cart state', () => {
+describe('bill binding and order cart state', async () => {
   const preview = (bill = 'bill-one', stage: 'first' | 'second' = 'first'): Extract<GenieEvent, { type: 'preview' }> => ({
     type: 'preview', bill, stage,
     preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: stage === 'second', reasons: [] },
   });
   it('sends the latest displayed bill with typed amendments, then omits it without a preview', async () => {
-    render(<Chat />); await send(); await emit(preview()); await done();
+    await render(<Chat />); await send(); await emit(preview()); await done();
     fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'make it two' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(turnBody).toEqual({ text: 'make it two', via: 'typed', bill: 'bill-one' }));
@@ -822,50 +845,49 @@ describe('bill binding and order cart state', () => {
     expect(turnBody).toEqual({ text: 'spicy dosa', via: 'typed' }); await done();
   });
   it('disables an older card even if two previews arrive in the same turn', async () => {
-    render(<Chat />); await send(); await emit(preview('old'), preview('fresh')); await done();
+    await render(<Chat />); await send(); await emit(preview('old'), preview('fresh')); await done();
     const cards = screen.getAllByRole('region', { name: 'Check your order' });
     expect((within(cards[0]).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(cards[1]).getByRole('button', { name: 'Confirm order' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'fresh' })); await done();
   });
   it('uses the refreshed stage code after a stale card is rejected by the server', async () => {
-    render(<Chat />); await send(); await emit(preview()); await done();
+    await render(<Chat />); await send(); await emit(preview()); await done();
     const old = screen.getByRole('region', { name: 'Check your order' });
     fireEvent.click(within(old).getByRole('button', { name: 'Confirm order' }));
     await emit({ type: 'text', text: 'Please check the fresh bill.' }, preview('stage-two', 'second')); await done();
     expect((within(old).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(within(screen.getByRole('complementary', { name: 'Live cart' })).getByRole('button', { name: 'Yes, order for ₹343' }));
+    fireEvent.click(within(screen.getAllByRole('region', { name: 'Check your order' }).at(-1)!).getByRole('button', { name: 'Yes, order for ₹343' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'stage-two' })); await done();
   });
-  it('sends the card code for a drawer rejection', async () => {
-    render(<Chat />); await send(); await emit(preview()); await done();
-    fireEvent.click(screen.getByRole('button', { name: /Open cart/ }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel preview' }));
+  it('sends the card code for a conversation rejection', async () => {
+    await render(<Chat />); await send(); await emit(preview()); await done();
+    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Cancel preview' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed', bill: 'bill-one' })); await done();
   });
   it.each(['PLACED', 'CANCELLED'] as const)('keeps a populated cart when an old order is %s', async status => {
-    render(<Chat />); await send(); await emit({ type: 'cart', cart }, { type: 'order', order: { ...order, status } }); await done();
-    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
-    expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
+    await render(<Chat />); await send(); await emit({ type: 'cart', cart }, { type: 'order', order: { ...order, status } }); await done();
+    expect(screen.getByRole('link', { name: 'View cart, 1 item' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View cart, 1 item' }).textContent).toContain('₹343');
     await send(); await emit({ type: 'cart', cart: { ...cart, items: [], total: 0 } }, { type: 'order', order }); await done();
-    expect(screen.getByRole('button', { name: 'Open cart, 0 items' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View cart, 0 items' })).toBeTruthy();
   });
   it.each(['button', 'typed'] as const)('clears a newly placed order after a %s confirmation', async method => {
-    render(<Chat />); await send(); await emit(preview()); await done();
+    await render(<Chat />); await send(); await emit(preview()); await done();
     if (method === 'button') fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
     else {
       fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'yes' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     }
     await emit({ type: 'order', order }); await done();
-    expect(screen.getByRole('button', { name: 'Open cart, 0 items' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View cart, 0 items' })).toBeTruthy();
   });
   it('keeps the cart when a displayed bill is followed by a tracking request', async () => {
-    render(<Chat />); await send(); await emit(preview()); await done();
+    await render(<Chat />); await send(); await emit(preview()); await done();
     fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'track my order' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await emit({ type: 'order', order }); await done();
-    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'View cart, 1 item' })).toBeTruthy();
   });
 });
 
@@ -876,7 +898,7 @@ it('does not restore actionable confirmation controls from a saved preview witho
     if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Legacy saved chat' }], options: [], question: null, preview: { stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: '2099-01-01T00:00:00Z', needs_acknowledgement: false, reasons: [] } }, cart, order: null });
     return original(url, init);
   });
-  render(<Chat />); await screen.findByText('Legacy saved chat');
+  await render(<Chat />); await screen.findByText('Legacy saved chat');
   expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull();
   await send(); expect(turnBody).toEqual({ text: 'spicy dosa', via: 'typed' }); await done();
 });

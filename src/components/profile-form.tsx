@@ -1,4 +1,5 @@
 'use client';
+import styles from './profile-form.module.css';
 import type { SignUpInput } from '@/core/users';
 import { ALLERGENS, CITIES, DIETS, type Profile } from '@/core/types';
 export type ProfileFields = Pick<Profile, 'name' | 'diet' | 'allergens' | 'defaultBudget' | 'city' | 'addressText'> & { lat?: number; lng?: number };
@@ -11,7 +12,7 @@ export function profileInput(value: ProfileFields): Omit<SignUpInput, 'email' | 
   };
 }
 export default function ProfileForm({ value, onChange, disabled }: { value: ProfileFields; onChange: (value: ProfileFields) => void; disabled: boolean }) {
-  return <fieldset className="profile-fields" disabled={disabled}>
+  return <fieldset className={styles.fields} disabled={disabled}>
     <label>Name<input autoComplete="name" required maxLength={100} value={value.name} onChange={e => onChange({ ...value, name: e.target.value })} /></label>
     <div className="field-pair"><label>City<select value={value.city} onChange={e => onChange({ ...value, city: e.target.value as Profile['city'], lat: undefined, lng: undefined })}>{CITIES.map(city => <option key={city}>{city}</option>)}</select></label>
       <label>Diet<select value={value.diet} onChange={e => onChange({ ...value, diet: e.target.value as Profile['diet'] })}>{DIETS.map(diet => <option value={diet} key={diet}>{({ veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'Non-vegetarian' })[diet]}</option>)}</select></label></div>

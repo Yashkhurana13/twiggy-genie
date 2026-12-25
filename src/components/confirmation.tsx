@@ -20,9 +20,9 @@ export function ConfirmationActions({ event, disabled, onAction }: {
   onAction: (action: 'confirm' | 'reject', bill: string) => void;
 }) {
   return <div className="preview-actions">
-    <button className="button primary" disabled={disabled} onClick={() => onAction('confirm', event.bill)}>
+    <button type="button" className="button primary" disabled={disabled} onClick={() => onAction('confirm', event.bill)}>
       {event.stage === 'second' ? `Yes, order for ${rupees(event.preview.total)}` : 'Confirm order'}
     </button>
-    <button className="button secondary" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject', event.bill)}>Cancel</button>
+    <button type="button" className="button secondary" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject', event.bill)}>Cancel</button>
   </div>;
 }

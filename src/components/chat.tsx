@@ -1,13 +1,13 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import type { CartOut, OrderOut } from '@/core/schemas';
+import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
-import { api, requiresSignIn, rupees, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
+import { api, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
-import Shell, { ErrorNotice } from './shell';
-import Cart from './cart';
+import { ErrorNotice, Price } from './ui';
+import { useStore, useGenieSession } from './store';
+import styles from './chat.module.css';
 import OrderCard from './order-card';
 
 import ChatMessage, { type Message } from './chat-message';
@@ -16,12 +16,13 @@ const subscribeCapabilities = () => () => {};
 const unavailableOnServer = () => false;
 const starters = ['Something spicy under ₹300', 'Quick South Indian breakfast', 'Help me pick dinner'];
 export default function Chat({ mock = false }: { mock?: boolean }) {
-  const router = useRouter();
-  const scrolling = useChatScroll();
+  const { user, ready, cart, setCart, refreshCart, genieOpen, closeGenie, signInPath } = useStore();
+  const { prompt, cartVersion } = useGenieSession();
+  const scrolling = useChatScroll(genieOpen && ready && (!!user || mock));
   const { log, content, reply, arrival, followReply, isFollowing, handlers, hasNewMessages, scrollToNewest } = scrolling;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [text, setText] = useState('');
-  const [cart, setCart] = useState<CartOut | null>(null);
+  const [text, setText] = useState(prompt?.text ?? '');
+  const [appliedPrompt, setAppliedPrompt] = useState(prompt);
   const [order, setOrder] = useState<OrderOut | null>(null);
   const [orderTurn, setOrderTurn] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -30,7 +31,6 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const [unavailableDishes, setUnavailableDishes] = useState<string[]>([]);
   const [notice, setNotice] = useState('');
   const [mode, setMode] = useState<'ai' | 'basic'>('ai');
-  const [drawer, setDrawer] = useState(false);
   const micAvailable = useSyncExternalStore(subscribeCapabilities, recognitionAvailable, unavailableOnServer);
   const outputAvailable = useSyncExternalStore(subscribeCapabilities, speechAvailable, unavailableOnServer);
   const [activeTurn, setActiveTurn] = useState(0);
@@ -40,6 +40,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const [language, setLanguage] = useState('en-IN');
   const [heard, setHeard] = useState('');
   const via = useRef<'typed' | 'voice'>('typed');
+  if (appliedPrompt !== prompt) { setAppliedPrompt(prompt); if (prompt) { setText(prompt.text); setHeard(''); } }
   const currentTurn = useRef(0);
   const nextId = useRef(0);
   const running = useRef(false);
@@ -47,17 +48,22 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const recognition = useRef<Recognition | null>(null);
   const app = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
-  const cartButton = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const loaded = useRef(false);
+  const restoreController = useRef<AbortController | null>(null);
   const showSignIn = useCallback(() => setSignInNeeded(true), []);
   const updateOrder = useCallback((value: OrderOut) => {
     setOrder(value);
     arrival();
-  }, [arrival]);
+    if (!mock) void refreshCart().catch(() => {});
+  }, [arrival, mock, refreshCart]);
 
   useEffect(() => {
+    if (!genieOpen || !ready || (!user && !mock) || loaded.current) return;
+    loaded.current = true;
     const abort = new AbortController();
+    restoreController.current = abort;
+    const revision = cartVersion();
     if (!mock) {
       api<VisibleConversation>('/api/chat', { signal: abort.signal })
         .then(value => {
@@ -76,19 +82,32 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           if (value.preview && 'bill' in value.preview && typeof value.preview.bill === 'string') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview, bill: value.preview.bill } }); }
           if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
           currentTurn.current = turn; setActiveTurn(turn);
-          setMessages(restored); setCart(value.cart);
+          setMessages(restored); if (revision === cartVersion()) setCart(value.cart);
         })
         .catch(e => {
           if (abort.signal.aborted) return;
-          if (requiresSignIn(e)) { router.replace('/?signin=1'); return; }
+          if (requiresSignIn(e)) { setSignInNeeded(true); return; }
           if (currentTurn.current === 0) setNotice(e instanceof Error ? e.message : 'Couldn’t restore your chat. Reload to try again.');
         });
     }
-    return () => { abort.abort(); controller.current?.abort(); recognition.current?.abort(); stopSpeech(); };
-  }, [mock, router]);
+  }, [mock, genieOpen, ready, user, setCart, cartVersion]);
+  useEffect(() => () => { loaded.current = false; restoreController.current?.abort(); controller.current?.abort(); recognition.current?.abort(); stopSpeech(); }, []);
+  useEffect(() => { via.current = 'typed'; }, [prompt]);
   useEffect(() => {
-    if (!busy && activeTurn > 0 && isFollowing()) composerInput.current?.focus({ preventScroll: true });
-  }, [busy, activeTurn, isFollowing]);
+    if (!genieOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButton.current?.focus({ preventScroll: true });
+    const previousOverflow = document.body.style.overflow;
+    const phone = window.matchMedia?.('(max-width: 760px)').matches;
+    if (phone) document.body.style.overflow = 'hidden';
+    return () => {
+      if (phone) document.body.style.overflow = previousOverflow;
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [genieOpen]);
+  useEffect(() => {
+    if (genieOpen && !busy && activeTurn > 0 && isFollowing()) composerInput.current?.focus({ preventScroll: true });
+  }, [busy, activeTurn, isFollowing, genieOpen]);
   useLayoutEffect(() => {
     const input = composerInput.current;
     if (!input) return;
@@ -97,7 +116,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     const limit = 4 * (parseFloat(style.lineHeight) || 24) + (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
     input.style.height = `${Math.max(44, Math.min(input.scrollHeight, limit))}px`;
     input.style.overflowY = input.scrollHeight > limit ? 'auto' : 'hidden';
-  }, [text]);
+  }, [text, ready, genieOpen]);
   useEffect(() => {
     const viewport = window.visualViewport;
     const element = app.current;
@@ -116,14 +135,6 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       viewport.removeEventListener('scroll', resize);
     };
   }, []);
-  useEffect(() => {
-    if (!drawer || !dialog.current) return;
-    const element = dialog.current;
-    const opener = cartButton.current;
-    if (element.showModal) element.showModal(); else element.setAttribute('open', '');
-    closeButton.current?.focus();
-    return () => { element.close?.(); opener?.focus(); };
-  }, [drawer]);
 
   function stopListening() { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }
   async function send(input: Turn) {
@@ -169,8 +180,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             && event.order.total === confirmedPreview.total && event.order.address === confirmedPreview.address
             && event.order.items.length === confirmedPreview.items.length
             && confirmedPreview.items.every(item => event.order.items.some(ordered => ordered.dish_id === item.dish.id && ordered.quantity === item.quantity && ordered.unit_price === item.dish.price && ordered.line_total === item.line_total));
-          updateOrder(event.order); setOrderTurn(turn);
           if (placed) setCart(null);
+          updateOrder(event.order); setOrderTurn(turn);
           confirmedPreview = null;
         }
         else if (event.type === 'mode') setMode(event.mode);
@@ -231,10 +242,6 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     }
     finally { running.current = false; setBusy(false); }
   }
-  function cartAction(action: 'confirm' | 'reject', bill: string) {
-    setDrawer(false);
-    void send({ action, bill, via: 'typed' });
-  }
   const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
   const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
   const latestOptions = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'options' ? message : latest, undefined);
@@ -246,21 +253,29 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     else turns[turns.length - 1]?.replies.push(message);
   }
   const cartCount = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
-  return <Shell active="chat" mock={mock} containerRef={app}>
-    <main id="main" className="chat-layout">
+  return <aside ref={app} className={styles.panel} hidden={!genieOpen} aria-label="Genie" onKeyDown={event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeGenie(); }
+    if (event.key === 'Tab' && window.matchMedia?.('(max-width: 760px)').matches) {
+      const controls = Array.from(app.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), textarea:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? []).filter(element => !element.closest('[hidden]'));
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  }}>
       <section className="chat-room" aria-label="Chat with Genie">
         <header className="chat-heading">
-          <div className="genie-avatar" aria-hidden="true">g<span>✳</span></div>
+          <button ref={closeButton} className="text-button" aria-label="Close Genie" onClick={closeGenie}>Close</button>
           <div><div className="genie-title"><h1>Genie</h1>{mode === 'basic' && <strong className="basic-mode-label">Basic mode</strong>}</div>
-            <p>{mode === 'basic' ? 'Simple matching. Same safety checks.' : mock ? 'Fixture demo · no server actions' : 'A little help. A good meal.'}</p>
+            <p>{mode === 'basic' ? 'Simple matching. Same safety checks.' : mock ? 'Development fixture' : 'Your food assistant'}</p>
           </div>
-          <button className="text-button new-chat" disabled={busy} onClick={newChat}>New chat</button>
+          <button className="text-button new-chat" disabled={busy || (!user && !mock)} onClick={newChat}>New chat</button>
         </header>
-        {notice && <p className="connection-notice" role="status">{notice} {!mock && <Link href="/">Sign in</Link>}</p>}
+        {!ready && !mock ? <p className="notice" role="status">Getting your account…</p> : !user && !mock ? <div className="notice"><p>Sign in to ask Genie for food that fits your preferences and manage your cart.</p><Link className="button primary" href={signInPath()} onClick={closeGenie}>Sign in</Link></div> : <>
+        {notice && <p className="connection-notice" role="status">{notice} {!mock && <Link href={signInPath()}>Sign in</Link>}</p>}
         <div className="conversation">
         <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text" ref={log} {...handlers}>
           <div className="chat-log-content" ref={content}>
-          {messages.length === 0 && <div className="genie-welcome"><span className="eyebrow">HELLO, HUNGRY FRIEND</span><h2>Good food.<br /><span>Less figuring out.</span></h2><p>Tell me what you’re craving.<br />A dish, a budget, or just a mood.</p><div className="starter-list">{starters.map(starter => <button key={starter} disabled={busy} onClick={() => send({ text: starter, via: 'typed' })}>{starter}</button>)}</div><p className="welcome-footnote">Your diet and allergies stay with every order.</p></div>}
+          {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <button key={starter} disabled={busy} onClick={() => send({ text: starter, via: 'typed' })}>{starter}</button>)}</div><p className="welcome-footnote">Your diet and allergies stay with every order.</p></div>}
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>
@@ -273,9 +288,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         </div>
         {hasNewMessages && <button className="new-messages button secondary" onClick={scrollToNewest}>New messages</button>}
         </div>
-        <button ref={cartButton} className="mobile-cart-button" disabled={busy} aria-label={`Open cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`} onClick={() => setDrawer(true)}><span>Your cart <b>{cartCount}</b></span><span>{rupees(cart?.total ?? 0)} · View cart</span></button>
+        <Link className="cart-line" href="/cart" onClick={() => { if (window.matchMedia?.('(max-width: 760px)').matches) closeGenie(); }} aria-label={`View cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}>Cart · {cartCount} {cartCount === 1 ? 'item' : 'items'} · <Price value={cart?.total ?? 0} /> · View cart</Link>
         <div className="composer-area"><ErrorNotice message={error} />
-          {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href="/?signin=1" target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
+          {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}
           {(listening || speaking) && <p className="activity" role="status">{listening ? 'Listening… say what sounds good.' : 'Genie is speaking · microphone off'}</p>}
           <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
@@ -285,10 +300,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           </form>
           <div className="composer-meta"><span>{text.length}/500 · Enter to send</span><div>{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></div>
         </div>
+        </>}
       </section>
-      <aside className="desktop-cart" aria-label="Live cart"><Cart cart={cart} confirmation={confirmation} disabled={busy} onAction={cartAction} /></aside>
-    </main>
-    {drawer && <dialog ref={dialog} className="cart-drawer" aria-label="Your cart" aria-modal="true" onCancel={e => { e.preventDefault(); setDrawer(false); }} onKeyDown={e => { if (e.key === 'Escape') setDrawer(false); }}><button ref={closeButton} className="drawer-close button secondary" onClick={() => setDrawer(false)} aria-label="Close cart">Close <span aria-hidden="true">×</span></button><Cart cart={cart} confirmation={confirmation} disabled={busy} onAction={cartAction} /></dialog>}
-  </Shell>;
+  </aside>;
 }
 function MicIcon() { return <svg width="21" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" /></svg>; }

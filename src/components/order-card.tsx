@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { OrderOut } from '@/core/schemas';
 import { api, requiresSignIn, rupees, statusLabel } from '@/lib/chat-client';
-import { ErrorNotice } from './shell';
+import { ErrorNotice } from './ui';
+import styles from './order-card.module.css';
 
 export function useOrderTracking(orderId: string | undefined, onOrder: (order: OrderOut) => void, enabled = true, onSignInRequired?: () => void) {
   const router = useRouter();
@@ -16,7 +17,7 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
     function signIn() {
       stopped = true; source.close();
       setConnection('Order updates are paused until you sign in.');
-      if (onSignInRequired) onSignInRequired(); else router.replace('/?signin=1');
+      if (onSignInRequired) onSignInRequired(); else router.replace('/signin?next=%2Forders');
     }
     function update(order: OrderOut) {
       if (stopped) return;
@@ -60,15 +61,15 @@ export default function OrderCard({ order, onChange, disabled = false, track = t
     setBusy(true); setError('');
     try { onChange(await api<OrderOut>(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' })); }
     catch (e) {
-      if (requiresSignIn(e)) { if (onSignInRequired) onSignInRequired(); else router.replace('/?signin=1'); return; }
+      if (requiresSignIn(e)) { if (onSignInRequired) onSignInRequired(); else router.replace('/signin?next=%2Forders'); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t cancel. Refresh the order status.');
     }
     finally { setBusy(false); }
   }
   const orderLabel = `Order #${order.id.slice(0, 6)}`;
-  return <article className="order-card" aria-label={orderLabel}>
+  return <article className={`order-card ${styles.card}`} aria-label={orderLabel}>
     <div className="section-line"><span className="eyebrow" title={order.id}>{orderLabel}</span><strong className="status-badge">{statusLabel(order.status)}</strong></div>
-    <h3>Your food’s journey</h3><p className="muted">Sped-up demo · Realistic ETA {order.eta_minutes} min</p>
+    <h3>Your food’s journey</h3><p className="muted">Estimated arrival {order.eta_minutes} min</p>
     <ol className="timeline">{order.timeline.map(step => <li key={step.status}><span className="timeline-dot" /><span>{statusLabel(step.status)}</span><time dateTime={step.at}>{new Date(step.at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</time></li>)}</ol>
     <ul className="plain-list">{order.items.map(item => <li key={item.dish_id}><span>{item.quantity} × {item.name}</span><strong>{rupees(item.line_total)}</strong></li>)}</ul>
     <p className="total-line"><span>Total</span><strong>{rupees(order.total)}</strong></p><p className="address-line">To: {order.address}</p>

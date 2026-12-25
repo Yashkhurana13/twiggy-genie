@@ -22,18 +22,25 @@ const eventSchema = z.discriminatedUnion('type', [
 type TokenRow = typeof accessTokens.$inferSelect;
 export type McpToken = Pick<TokenRow, 'id' | 'label'> & { expires_at: string; revoked_at: string | null };
 export class ApiError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public code?: string) { super(message); }
 }
 export const requiresSignIn = (error: unknown) => error instanceof ApiError && error.status === 401;
 async function responseError(response: Response, fallback: string): Promise<ApiError> {
   const body = await response.json().catch(() => null);
   const message = typeof body?.error?.message === 'string' ? body.error.message : '';
   const next = typeof body?.error?.next_step === 'string' ? body.error.next_step : '';
-  return new ApiError(message ? [message, next].filter(Boolean).join(' ') : fallback, response.status);
+  return new ApiError(message ? [message, next].filter(Boolean).join(' ') : fallback, response.status, typeof body?.error?.code === 'string' ? body.error.code : undefined);
 }
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } });
   if (!response.ok) throw await responseError(response, "Couldn't complete that request. Try again.");
+  if (typeof window !== 'undefined' && init?.method && ((path.startsWith('/api/auth/') || path === '/api/demo') || (path === '/api/me' && init.method === 'PATCH'))) {
+    window.dispatchEvent(new Event('twiggy:identity'));
+    if (typeof window.BroadcastChannel === 'function') {
+      const channel = new window.BroadcastChannel('twiggy:identity');
+      channel.postMessage(null); channel.close();
+    }
+  }
   return response.status === 204 ? undefined as T : response.json();
 }
 

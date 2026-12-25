@@ -1,0 +1,5 @@
+.fields { display:grid; gap:18px; margin-bottom:22px; }
+.fields :global(.field-pair) { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.fields :global(.allergen-fields legend) { margin-bottom:8px; }
+.fields :global(.allergen-grid) { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+.fields :global(.allergen-grid label) { flex-direction:row; align-items:center; min-height:44px; font-weight:400; text-transform:capitalize; }
