@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react
 import Link from 'next/link';
 import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
-import { api, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
+import { api, ApiError, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import type { VoiceTurnResult } from '@/lib/voice-loop';
 import useVoice from './use-voice';
 import VoiceBar, { VoiceNote } from './voice-bar';
@@ -22,6 +22,15 @@ const starters = [
   { text: 'Light and healthy lunch', food: 'Quinoa Salad' },
   { text: 'Sweet after dinner', food: 'Gulab Jamun' },
 ];
+function waitForReset(ms: number, signal: AbortSignal, finished?: Promise<void>) {
+  return new Promise<void>(resolve => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+    void finished?.then(done);
+    if (signal.aborted) done();
+  });
+}
 export default function Chat({ mock = false }: { mock?: boolean }) {
   const { user, ready, cart, setCart, refreshCart, genieOpen, closeGenie, signInPath } = useStore();
   const { prompt, cartVersion } = useGenieSession();
@@ -33,6 +42,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const [order, setOrder] = useState<OrderOut | null>(null);
   const [orderTurn, setOrderTurn] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [finishingOrder, setFinishingOrder] = useState(false);
   const [error, setError] = useState('');
   const [signInNeeded, setSignInNeeded] = useState(false);
   const [unavailableDishes, setUnavailableDishes] = useState<string[]>([]);
@@ -46,6 +57,15 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const nextId = useRef(0);
   const running = useRef(false);
   const controller = useRef<AbortController | null>(null);
+  const resetController = useRef<AbortController | null>(null);
+  const pendingTurn = useRef<{ mayConfirm: boolean; finished: Promise<void> } | null>(null);
+  const cancelReset = useCallback(() => {
+    if (!resetController.current) return;
+    resetController.current.abort(); resetController.current = null;
+    controller.current?.abort(); controller.current = null;
+    pendingTurn.current = null;
+    running.current = false; setBusy(false); setResetting(false); setFinishingOrder(false);
+  }, []);
   const app = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const wasVoiceActive = useRef(false);
@@ -100,16 +120,18 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     }
   }, [mock, genieOpen, ready, user, setCart, cartVersion]);
   useEffect(() => () => {
-    loaded.current = false; restoreController.current?.abort(); controller.current?.abort();
-  }, []);
+    loaded.current = false; restoreController.current?.abort(); controller.current?.abort(); cancelReset();
+  }, [cancelReset]);
+  useEffect(() => { if (!genieOpen) cancelReset(); }, [genieOpen, cancelReset]);
   useEffect(() => {
     const cancel = () => {
+      cancelReset();
       controller.current?.abort(); controller.current = null;
       running.current = false; setBusy(false);
     };
     window.addEventListener('twiggy:identity', cancel);
     return () => { window.removeEventListener('twiggy:identity', cancel); cancel(); };
-  }, [user?.userId]);
+  }, [user?.userId, cancelReset]);
   const stopVoice = voice.stop;
   useEffect(() => { via.current = 'typed'; stopVoice(); }, [prompt, stopVoice]);
   useLayoutEffect(() => {
@@ -183,6 +205,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     const userMessage = { id: nextId.current++, turn, user: label };
     setMessages(previous => [...previous, userMessage]);
     const abort = new AbortController(); controller.current = abort;
+    let finish!: () => void;
+    const pending = { mayConfirm: input.action === 'confirm' || (!input.action && readAnswer(input.text ?? '') === 'yes'), finished: new Promise<void>(resolve => { finish = resolve; }) };
+    pendingTurn.current = pending;
     // Once sent, the turn belongs to Chat. Ending voice only drops its audio
     // continuation; an order result must still reach the conversation.
     const result: VoiceTurnResult = { done: false };
@@ -237,26 +262,58 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         throw e;
       }
     } finally {
-      if (controller.current === abort) { controller.current = null; running.current = false; setBusy(false); }
+      finish();
+      if (pendingTurn.current === pending) pendingTurn.current = null;
+      if (controller.current === abort) {
+        controller.current = null;
+        if (!resetController.current) { running.current = false; setBusy(false); }
+      }
     }
     if (result.done && !abort.signal.aborted && readTicket !== undefined) voice.readReply(readTicket);
     return result;
   }
   async function newChat() {
+    if (resetController.current) return;
     voice.stop();
-    if (running.current && !controller.current) return;
-    controller.current?.abort(); controller.current = null;
-    running.current = true; setBusy(true);
-    setActiveTurn(++currentTurn.current);
+    restoreController.current?.abort();
+    const pending = controller.current ? pendingTurn.current : null;
+    const abort = new AbortController(); resetController.current = abort;
+    running.current = true; setBusy(true); setResetting(true);
+    ++currentTurn.current;
     followReply();
     try {
-      if (!mock) await api('/api/chat', { method: 'DELETE' });
+      if (pending?.mayConfirm) {
+        setFinishingOrder(true);
+        await waitForReset(20_000, abort.signal, pending.finished);
+        if (abort.signal.aborted) return;
+        setFinishingOrder(false);
+      }
+      controller.current?.abort(); controller.current = null;
+      const deadline = Date.now() + 15_000;
+      let delay = 400;
+      if (!mock) while (true) {
+        try { await api('/api/chat', { method: 'DELETE', signal: abort.signal }); break; }
+        catch (e) {
+          if (abort.signal.aborted) return;
+          if (!(e instanceof ApiError) || e.status !== 409 || Date.now() + delay > deadline) throw e;
+          await waitForReset(delay, abort.signal);
+          if (abort.signal.aborted) return;
+          delay = delay === 400 ? 800 : 1500;
+        }
+      }
+      if (abort.signal.aborted) return;
+      setActiveTurn(currentTurn.current);
       setMessages([]); setOrder(null); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
     } catch (e) {
+      if (abort.signal.aborted) return;
       if (requiresSignIn(e)) { setActiveTurn(activeTurn); showSignIn(); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t start a new chat. Try again.');
     }
-    finally { running.current = false; setBusy(false); }
+    finally {
+      if (resetController.current === abort) {
+        resetController.current = null; running.current = false; setBusy(false); setResetting(false); setFinishingOrder(false);
+      }
+    }
   }
   const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
   const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
@@ -286,7 +343,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             <p>Helps you choose and order</p>
             {(mode === 'basic' || mock) && <p className="mode-note">{mode === 'basic' ? 'Simple matching. Same safety checks.' : 'Development fixture'}</p>}
           </div>
-          <Button variant="text" className="icon-button new-chat" aria-label="New chat" title="New chat" disabled={!user && !mock} onClick={newChat}><Icon name="plus" /></Button>
+          <Button variant="text" className="icon-button new-chat" aria-label="New chat" title="New chat" disabled={resetting || (!user && !mock)} onClick={newChat}><Icon name="plus" /></Button>
         </header>
         {!ready && !mock ? <div className="account-loading"><Skeleton label="Getting your account…" /></div> : !user && !mock ? <div className="notice"><p>Sign in to ask Genie for food that fits your preferences and manage your cart.</p><Link className="button primary" href={signInPath()} onClick={closeGenie}>Sign in</Link></div> : <>
         {notice && <p className="connection-notice" role="status">{notice} {!mock && <Link href={signInPath()}>Sign in</Link>}</p>}
@@ -308,6 +365,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         </div>
         {cartCount > 0 && <Link className="cart-line" href="/cart" onClick={() => { if (window.matchMedia?.('(max-width: 760px)').matches) closeGenie(); }} aria-label={`View cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}>Cart · {cartCount} {cartCount === 1 ? 'item' : 'items'} · <Price value={cart?.total ?? 0} /> · View cart</Link>}
         <div className="composer-area"><ErrorNotice message={error} />
+          {finishingOrder && <p className="activity" role="status">Finishing your order first…</p>}
           {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {voice.message && <p className="activity" role="status">{voice.message}</p>}
           {voice.consent && <VoiceNote onStart={voice.accept} onDecline={voice.decline} />}
