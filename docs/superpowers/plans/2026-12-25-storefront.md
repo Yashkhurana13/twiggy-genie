@@ -35,7 +35,7 @@
 - [x] **2. Look, page frame, shared state, Genie panel, sign-in** (independent)
 - [x] **3. Home and restaurant pages** (after 1 and 2)
 - [x] **4. Cart, checkout, orders and account pages** (after 2, alongside 3)
-- [ ] **5. Full tests, Codex review, phone and computer check, deploy**
+- [x] **5. Full tests, Codex review, phone and computer check, deploy**
 
 ## Things people will hit
 
