@@ -94,8 +94,6 @@
 .panel :global(.composer textarea) { flex:1; min-width:0; min-height:var(--touch-target); resize:none; font:var(--type-body); padding:var(--s2); border:0; border-radius:var(--r-md); background:transparent; }
 .panel :global(.composer textarea:focus-visible) { outline:0; }
 .panel :global(.mic-button) { color:var(--ink-2); }
-.panel :global(.listening) { color:var(--danger); background:var(--danger-soft); outline:2px solid var(--danger); }
-.panel :global(.composer-listening .composer-field) { border-color:var(--danger); }
 .panel :global(.composer-meta) { text-align:right; font:var(--type-small); color:var(--ink-2); margin-top:var(--s1); font-variant-numeric:tabular-nums; }
 .panel :global(.voice-settings) { flex-shrink:0; font:var(--type-small); }
 .panel :global(.voice-settings summary) { display:grid; place-items:center; width:var(--touch-target); min-height:var(--touch-target); padding:var(--s2); border-radius:var(--r-full); color:var(--ink-2); cursor:pointer; list-style:none; }
@@ -106,7 +104,6 @@
 .panel :global(.speech-toggle) { flex-direction:row; align-items:center; font:var(--type-small); min-height:var(--touch-target); }
 .panel :global(.heard-text),.panel :global(.activity) { font:var(--type-small); margin:0 0 var(--s2); }
 .panel :global(.activity) { color:var(--brand); }
-.panel :global(.composer-listening) { color:var(--danger); }
 .panel :global(.notice),.panel :global(.connection-notice),.panel :global(.account-loading) { margin:var(--s4); }
 @media (hover:hover) and (pointer:fine) {
   .panel :global(.starter-list button:hover:not(:disabled)),.panel :global(.icon-button.text:hover:not(:disabled)),.panel :global(.voice-settings summary:hover) { background:var(--brand-soft); }
