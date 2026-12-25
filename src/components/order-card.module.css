@@ -1,0 +1,8 @@
+.card { border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; background:var(--white); min-width:0; }
+.card :global(.section-line) { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; margin-bottom:20px; }
+.card :global(.status-badge) { color:var(--leaf); font-size:13px; }
+.card :global(.timeline) { list-style:none; padding:0; display:grid; gap:14px; }
+.card :global(.timeline li) { display:flex; align-items:center; gap:8px; font-size:14px; }
+.card :global(.timeline time) { margin-left:auto; color:var(--muted); }
+.card :global(.timeline-dot) { width:8px; height:8px; background:var(--aubergine); border-radius:50%; flex-shrink:0; }
+.card :global(p[role=status]:empty) { display:none; }

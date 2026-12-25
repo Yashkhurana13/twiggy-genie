@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { GenieEvent } from '@/genie/events';
 import { rupees, statusLabel, type Turn } from '@/lib/chat-client';
+import { VegMark, Price } from './ui';
 import { ConfirmationActions, ConfirmationNotice } from './confirmation';
 
 export type Message = { id: number; turn: number; user?: string; event?: GenieEvent };
@@ -58,16 +59,14 @@ export default function ChatMessage({ message, disabled, previous = false, offer
         onClick={() => onSend({ choose_dish_id: dish.id, via: 'typed' })}
       >
         <div className="option-top">
-          <span className={`food-type ${dish.veg_type === 'veg' ? 'veg' : 'nonveg'}`}>
-            {dish.jain_friendly ? 'JAIN' : dish.veg_type === 'veg' ? 'VEG' : dish.veg_type === 'egg' ? 'EGG' : 'NON-VEG'}
-          </span>
+          <VegMark type={dish.veg_type} />{dish.jain_friendly && <span className="chip">Jain</span>}
           <span>{dish.rating} ★</span>
         </div>
         <h3>{dish.name}</h3>
         <p className="restaurant-name">{restaurant.name}</p>
         <p className="option-reason">{reason}</p>
         <p className="option-allergens">{dish.allergens.length ? `Contains ${dish.allergens.map(a => a.replace('_', ' ')).join(', ')}` : 'No listed allergens'}</p>
-        <div className="option-bottom"><strong>{rupees(dish.price)}</strong><span>{eta_minutes} min</span><span className="option-choose">Choose</span></div>
+        <div className="option-bottom"><Price value={dish.price} /><span>{eta_minutes} min</span><span className="option-choose">Choose</span></div>
       </button>)}
     </div>}
     {event.type === 'question' && <div className="question">
@@ -93,7 +92,7 @@ function Preview({ event, disabled, onAction }: {
     return () => clearTimeout(timer);
   }, [preview.expires_at]);
   return <section className={`preview-card ${stage === 'second' ? 'preview-second' : ''}`} aria-label="Check your order">
-    <span className="eyebrow">{stage === 'second' ? 'ONE MORE CHECK' : 'READY WHEN YOU ARE'}</span>
+    <span className="chip">{stage === 'second' ? 'One more check' : 'Check your order'}</span>
     <h3>{stage === 'second' ? `One more yes for ${rupees(preview.total)}` : 'Shall we make it happen?'}</h3>
     <ul className="plain-list">{preview.items.map(item => <li key={item.dish.id}><span>{item.quantity} × {item.dish.name}</span><strong>{rupees(item.line_total)}</strong></li>)}</ul>
     <p className="total-line"><span>Total · {preview.eta_minutes} min</span><strong>{rupees(preview.total)}</strong></p>
@@ -102,6 +101,6 @@ function Preview({ event, disabled, onAction }: {
     <ConfirmationNotice event={event} />
     {expired && <p role="status">This preview has expired. Confirm to get a fresh preview and check it again.</p>}
     <ConfirmationActions event={event} disabled={disabled} onAction={onAction} />
-    <p className="fine-print">Demo only. No real food is delivered.</p>
+    <p className="fine-print">Preview release. Payments and deliveries are simulated.</p>
   </section>;
 }

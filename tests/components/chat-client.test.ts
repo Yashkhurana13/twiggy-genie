@@ -27,6 +27,10 @@ describe('chat transport', () => {
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: { message: 'Session expired.', next_step: 'Sign in again.' } }), { status: 401 }));
     await expect(api('/api/me')).rejects.toThrow('Session expired. Sign in again.');
   });
+  it('preserves the server error code for cart replacement decisions', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'CART_HAS_OTHER_RESTAURANT', message: 'Replace your cart?', next_step: 'Choose whether to replace it.' } }, { status: 409 }));
+    await expect(api('/api/cart/items', { method: 'POST', body: '{}' })).rejects.toMatchObject({ status: 409, code: 'CART_HAS_OTHER_RESTAURANT', message: 'Replace your cart? Choose whether to replace it.' });
+  });
   it('never uses the mock stream outside development', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     const fetcher = vi.fn(async () => new Response('data: {"type":"done"}\n\n'));

@@ -19,21 +19,21 @@ export async function* mockTurn(input: Turn, signal?: AbortSignal): AsyncGenerat
   const answering = input.action || (input.text && pending);
   if (answering && (!pending || input.bill !== pending.bill)) {
     if (pending) { pending = { ...pending, bill: `fixture-bill-${++nextBill}` }; yield pending; }
-    yield { type: 'text', text: 'Please check the latest demo bill before confirming.' };
+    yield { type: 'text', text: 'Please check the latest bill before confirming.' };
     yield { type: 'done' }; return;
   }
   if (input.action === 'reject' || (pending && readAnswer(input.text ?? '') === 'no')) { pending = null; yield { type: 'text', text: 'No problem. What else sounds good?' }; }
   else if (input.action === 'confirm' || (pending && readAnswer(input.text ?? '') === 'yes')) {
     pending = null;
     yield { type: 'order', order: { id: `fixture-order-${++nextOrder}`, status: 'PLACED', items: [{ dish_id: selected.id, name: selected.name, unit_price: selected.price, quantity: 1, line_total: selected.price }], total: selected.price, address: 'Sample address, Bengaluru', eta_minutes: 25, placed_at: new Date().toISOString(), timeline: [{ status: 'PLACED', at: new Date().toISOString() }], can_cancel: false } };
-    yield { type: 'text', text: 'That’s the demo journey. No real order was sent.' };
+    yield { type: 'text', text: 'That’s the sample journey. No real order was sent.' };
   } else if (input.choose_dish_id) {
     pending = null;
     selected = dishes.find(d => d.id === input.choose_dish_id) ?? dishes[0];
     const cart: CartOut = { restaurant, items: [{ dish: selected, quantity: 1, line_total: selected.price }], total: selected.price, eta_minutes: 25, rules: { diets: ['veg'], allergens: ['peanut'], max_total: null }, warnings: [] };
-    yield { type: 'tool_start', id: 'cart', label: 'Putting your pick in the demo cart' }; await pause();
+    yield { type: 'tool_start', id: 'cart', label: 'Putting your pick in the cart' }; await pause();
     yield { type: 'cart', cart };
-    yield { type: 'tool_end', id: 'cart', label: 'Your demo cart is ready', ok: true, detail: { total: cart.total } };
+    yield { type: 'tool_end', id: 'cart', label: 'Your cart is ready', ok: true, detail: { total: cart.total } };
     yield { type: 'text', text: 'Good pick. Have a look at the bill before you say yes.' };
     pending = { type: 'preview', bill: `fixture-bill-${++nextBill}`, stage: 'first', preview: { ...cart, address: 'Sample address, Bengaluru', confirmation_id: 'fixture-only', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } };
     yield pending;
