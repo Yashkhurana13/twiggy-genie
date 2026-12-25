@@ -1,10 +1,35 @@
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vitest';
-import { foodName, variantName, foodSlug, foodPhoto, restaurantPhoto } from '@/lib/food';
+import { foodName, variantName, foodSlug, foodPhoto, restaurantPhoto, groupFoods, recommendedFoods } from '@/lib/food';
+import { dish } from '../components/fixtures';
 import restaurants from '../../data/restaurants.json';
 import dishes from '../../data/dishes.json';
 import photos from '@/lib/restaurant-photos.json';
+
+it('groups all sizes once, preserving distinct foods and each variant', () => {
+  const dishes = [{ ...dish, id: 'small', name: 'Masala Dosa (Regular)' }, { ...dish, id: 'large', name: 'Masala Dosa (Large)' }, { ...dish, id: 'idli', name: 'Idli Sambar' }];
+  expect(groupFoods(dishes).map(group => [group.name, group.dishes.map(dish => dish.id)])).toEqual([
+    ['Masala Dosa', ['small', 'large']], ['Idli Sambar', ['idli']],
+  ]);
+});
+
+it('keeps a descriptive food name when grouping its regular and special sizes', () => {
+  const dishes = ['Veg Thali (Coastal)', 'Veg Thali (Coastal) (Regular)', 'Veg Thali (Coastal) (Special)'].map((name, i) => ({ ...dish, id: String(i), name }));
+  expect(foodName(dishes[0].name)).toBe('Veg Thali (Coastal)');
+  expect(variantName(dishes[0].name)).toBeNull();
+  expect(groupFoods(dishes)).toEqual([{ name: 'Veg Thali (Coastal)', dishes }]);
+  expect(recommendedFoods(dishes)).toHaveLength(1);
+  expect(foodPhoto(dishes[0].name)).toEqual(foodPhoto(dishes[1].name));
+  expect(foodPhoto(dishes[0].name).src).toBe('/food/veg-thali-coastal-800.webp');
+});
+
+it('recommends the best rated variant of at most six different foods', () => {
+  const dishes = Array.from({ length: 8 }, (_, i) => ({ ...dish, id: String(i), name: `Food ${i}`, rating: 4 - i / 10 }));
+  dishes.push({ ...dish, id: 'best', name: 'Food 0 (Large)', rating: 4.9 });
+  expect(recommendedFoods(dishes).map(dish => dish.id)).toEqual(['best', '1', '2', '3', '4', '5']);
+  expect(recommendedFoods([])).toEqual([]);
+});
 
 it('normalises menu variants into one photo without losing the variant label', () => {
   expect(foodName('  Masala Dosa (Large) ')).toBe('Masala Dosa');

@@ -5,7 +5,9 @@ import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
 import { api, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
-import { ErrorNotice, Price } from './ui';
+import { Button, ErrorNotice, Price, Skeleton } from './ui';
+import { Icon } from './icons';
+import { FoodPhoto } from './food-photo';
 import { announceOrderChange, useStore, useGenieSession } from './store';
 import styles from './chat.module.css';
 import OrderCard from './order-card';
@@ -14,7 +16,12 @@ import ChatMessage, { type Message } from './chat-message';
 import useChatScroll from './use-chat-scroll';
 const subscribeCapabilities = () => () => {};
 const unavailableOnServer = () => false;
-const starters = ['Something spicy under ₹300', 'Quick South Indian breakfast', 'Help me pick dinner'];
+const starters = [
+  { text: 'Something spicy under ₹300', food: 'Mysore Masala Dosa' },
+  { text: 'Quick South Indian breakfast', food: 'Idli Sambar' },
+  { text: 'Light and healthy lunch', food: 'Quinoa Salad' },
+  { text: 'Sweet after dinner', food: 'Gulab Jamun' },
+];
 export default function Chat({ mock = false }: { mock?: boolean }) {
   const { user, ready, cart, setCart, refreshCart, genieOpen, closeGenie, signInPath } = useStore();
   const { prompt, cartVersion } = useGenieSession();
@@ -109,6 +116,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     };
   }, [stopVoice]);
   useEffect(() => { via.current = 'typed'; }, [prompt]);
+  useLayoutEffect(() => {
+    if (genieOpen && app.current) app.current.dataset.keyboardOpen = String(document.activeElement?.matches(':focus-visible') ?? false);
+  }, [genieOpen]);
   useEffect(() => {
     if (!genieOpen) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -280,24 +290,26 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }}>
       <section className="chat-room" aria-label="Chat with Genie">
         <header className="chat-heading">
-          <button ref={closeButton} className="text-button" aria-label="Close Genie" onClick={closeGenie}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
-          <div className="chat-heading-title"><div className="genie-title"><svg className="genie-spark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" fill="currentColor" /></svg><h1>Genie</h1>{mode === 'basic' && <strong className="basic-mode-label">Basic mode</strong>}</div>
-            <p>{mode === 'basic' ? 'Simple matching. Same safety checks.' : mock ? 'Development fixture' : 'Your food assistant'}</p>
+          <button ref={closeButton} className="text-button icon-button" aria-label="Close Genie" title="Close Genie" onClick={closeGenie}><Icon name="close" /></button>
+          <span className="genie-badge"><Icon name="spark" /></span>
+          <div className="chat-heading-title"><div className="genie-title"><h1>Genie</h1>{mode === 'basic' && <strong className="basic-mode-label">Basic mode</strong>}</div>
+            <p>Helps you choose and order</p>
+            {(mode === 'basic' || mock) && <p className="mode-note">{mode === 'basic' ? 'Simple matching. Same safety checks.' : 'Development fixture'}</p>}
           </div>
-          <button className="text-button new-chat" disabled={busy || (!user && !mock)} onClick={newChat}>New chat</button>
+          <Button variant="text" className="icon-button new-chat" aria-label="New chat" title="New chat" disabled={busy || (!user && !mock)} onClick={newChat}><Icon name="plus" /></Button>
         </header>
-        {!ready && !mock ? <p className="notice" role="status">Getting your account…</p> : !user && !mock ? <div className="notice"><p>Sign in to ask Genie for food that fits your preferences and manage your cart.</p><Link className="button primary" href={signInPath()} onClick={closeGenie}>Sign in</Link></div> : <>
+        {!ready && !mock ? <div className="account-loading"><Skeleton label="Getting your account…" /></div> : !user && !mock ? <div className="notice"><p>Sign in to ask Genie for food that fits your preferences and manage your cart.</p><Link className="button primary" href={signInPath()} onClick={closeGenie}>Sign in</Link></div> : <>
         {notice && <p className="connection-notice" role="status">{notice} {!mock && <Link href={signInPath()}>Sign in</Link>}</p>}
         <div className="conversation">
         <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text" ref={log} {...handlers}>
           <div className="chat-log-content" ref={content}>
-          {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <button key={starter} disabled={busy} onClick={() => send({ text: starter, via: 'typed' })}>{starter}</button>)}</div><p className="welcome-footnote">Your diet and allergies stay with every order.</p></div>}
+          {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>
               {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id) || (message.event?.type === 'preview' && message.id !== latestPreview?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
               {order && orderTurn === turn.id && <OrderCard order={order} onChange={updateOrder} disabled={busy || mock} track={!mock && !signInNeeded} onSignInRequired={showSignIn} />}
-              {busy && turn.id === activeTurn && <div className="waiting-message" role="status"><span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span><span>Genie is on it…</span></div>}
+              {busy && turn.id === activeTurn && <div className="waiting-message" role="status"><span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span><span className="sr-only">Genie is looking…</span></div>}
             </div>
           </div>)}
           </div>
@@ -309,11 +321,13 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}
           {(listening || speaking) && <p className="activity" role="status">{listening ? 'Listening… say what sounds good.' : 'Genie is speaking · microphone off'}</p>}
-          <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
-            {(micAvailable || outputAvailable) && <details className="voice-settings"><summary tabIndex={0}>Voice settings</summary><div className="voice-options">{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></details>}
+          <form className={`composer${listening ? ' composer-listening' : ''}`} onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
+            {(micAvailable || outputAvailable) && <details className="voice-settings"><summary tabIndex={0} title="Voice settings"><Icon name="sliders" /><span className="sr-only">Voice settings</span></summary><div className="voice-options">{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></details>}
+            <div className="composer-field">
             <label className="sr-only" htmlFor="message">Message Genie</label><textarea ref={composerInput} id="message" rows={1} maxLength={500} placeholder="Ask Genie…" value={text} disabled={busy} onChange={e => { setText(e.target.value); via.current = 'typed'; }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-            {micAvailable && <button type="button" className={`mic-button ${listening ? 'listening' : ''}`} disabled={busy || speaking} onClick={startListening} aria-label={listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={listening}><MicIcon /></button>}
-            <button className="send-button" disabled={busy || !text.trim()} aria-label="Send message"><span aria-hidden="true">↑</span></button>
+            {micAvailable && <Button variant="text" className={`icon-button mic-button ${listening ? 'listening' : ''}`} disabled={busy || speaking} onClick={startListening} aria-label={listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={listening}><Icon name="mic" /></Button>}
+            <Button type="submit" className="icon-button send-button" disabled={busy || !text.trim()} aria-label="Send message"><Icon name="send" /></Button>
+            </div>
           </form>
           {text.length >= 400 && <div className="composer-meta"><span>{text.length}/500</span></div>}
         </div>
@@ -321,4 +335,3 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       </section>
   </aside>;
 }
-function MicIcon() { return <svg width="21" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" /></svg>; }
