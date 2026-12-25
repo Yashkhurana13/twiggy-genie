@@ -220,10 +220,11 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   let buffer = '';
   let structured = false;
   let blockedQuestion = false;
-  const sentence = async (text: string) => {
+  const proseBlocks: string[] = [];
+  const sentence = async (text: string, block: string) => {
     if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
     tools.modelOutput = true;
-    text = tools.checked(text, '');
+    text = tools.checked(text, '', block);
     if (!text) return;
     if (!tools.cart.items.length && isEmptyCartText(text)) return;
     if (isConfirmation(text)) {
@@ -236,22 +237,35 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
       if (tools.state.clarifyStreak) { blockedQuestion = true; return; }
       tools.askUser({ question: text, choices: [] }); return;
     }
-    tools.say(text);
+    tools.say(text, block);
   };
   const prose = async (text: string) => {
-    for (const part of replySentences(text)) await sentence(/[.!?।]$/u.test(part) ? part : `${part}.`);
+    for (const part of replySentences(text)) await sentence(/[.!?।]$/u.test(part) ? part : `${part}.`, text);
   };
   const flush = async () => {
-    structured = await readReplyText(buffer, prose, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
+    if (tools.rejectBlock(buffer, false)) { buffer = ''; return; }
+    structured = await readReplyText(buffer, async text => { if (text.trim()) proseBlocks.push(text); }, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
     buffer = '';
   };
   for await (const part of result.fullStream) {
     if (part.type === 'error') throw part.error;
-    if (part.type === 'text-delta' && !tools.ended) buffer += part.text;
+    if (part.type === 'text-delta' && !tools.ended) { tools.modelOutput = true; buffer += part.text; }
     if (part.type === 'text-end') await flush();
   }
   signal.throwIfAborted();
   if (buffer && !tools.ended) await flush();
+  const safeBlocks = proseBlocks.filter(block => !tools.rejectBlock(block));
+  const text = safeBlocks.join(' ');
+  if (!tools.ended) await tools.recoverUnavailable(text);
+  if (!tools.ended && !tools.itemsChanged && !/[?？]/u.test(text)) {
+    const named = tools.turnDishes.map(row => ({ row, index: text.toLowerCase().indexOf(row.dish.name.toLowerCase()) }))
+      .filter(pick => pick.index >= 0).sort((a, b) => a.index - b.index).slice(0, 3);
+    if (named.length) await tools.showOptions({
+      message: { english: 'Choose one of these options.', hinglish: 'Inmein se ek chunein.', hindi: 'इनमें से एक चुनें।' }[tools.state.language],
+      options: named.map(({ row }) => ({ dish_id: row.dish.id, reason: tools.lines.reason })),
+    });
+  }
+  if (!tools.ended) for (const block of safeBlocks) await prose(block);
   if (tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !tools.state.pending) await showSearchOptions(tools, []);
   if (structured && !tools.ended && !tools.cartChanged && !tools.state.pending) {
     if (tools.turnDishes.length) await showSearchOptions(tools, tools.turnDishes);

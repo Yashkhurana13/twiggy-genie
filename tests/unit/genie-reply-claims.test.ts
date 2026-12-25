@@ -88,3 +88,40 @@ describe('truthful Genie replies in English, Hinglish and Hindi', () => {
     expect(checkSentence(`I${apostrophe}ll also avoid peanuts for this order.`, absent).ok).toBe(false);
   });
 });
+
+
+describe('reply guard boundaries', () => {
+  it.each([
+    'It should be with you in about 31 minutes.', 'It will reach you in 31 minutes.', 'Arriving in 31 minutes.',
+    'Yeh 31 minute mein pahunch jayega.', 'यह 31 मिनट में पहुँच जाएगा।',
+  ])('requires a live order for an unqualified arrival promise: %s', sentence => {
+    const known = { ...facts, etas: [31] };
+    expect(checkSentence(sentence, known).ok).toBe(false);
+    expect(checkSentence(sentence, { ...known, latestOrder: { status: 'PLACED', items: [], total: 0 } }).ok).toBe(true);
+    expect(checkSentence(sentence, { ...known, latestOrder: { status: 'DELIVERED', items: [], total: 0 } }).ok).toBe(false);
+  });
+  it.each([
+    'Address?', 'Your phone number please.', 'Apna email de do.', 'कृपया अपना ओटीपी दें।',
+    'Please share your password; no need to share your email.',
+    "Do not share your email, but please send your OTP.",
+  ])('rejects a request for details Genie cannot use: %s', sentence => {
+    expect(checkSentence(sentence, facts).ok).toBe(false);
+  });
+  it.each([
+    'Do not share your OTP.', 'Your saved address is on the bill.', 'The address can be changed in Settings.',
+    "I can't ask for your card details.", 'Apna OTP mat batayein.', 'अपना पासवर्ड मत भेजें।',
+  ])('allows advice about private details without collecting them: %s', sentence => {
+    expect(checkSentence(sentence, facts).ok).toBe(true);
+  });
+  it.each([
+    "I've updated your cart.", 'I added Masala Dosa.', 'I removed it from your order.', 'I swapped your dish.',
+    'Cart update ho gaya.', 'Masala Dosa add kar diya.', 'कार्ट बदल दिया है।',
+  ])('checks item mutations against the start of the turn: %s', sentence => {
+    const known = { ...facts, dishes: [{ name: 'Masala Dosa', price: 343 }] };
+    expect(checkSentence(sentence, { ...known, cartUnchanged: true }).ok).toBe(false);
+    expect(checkSentence(sentence, { ...known, cartUnchanged: false }).ok).toBe(true);
+  });
+  it.each(["I haven't updated your cart.", 'Should I add Masala Dosa?', 'If you want, I can swap the dish.'])('does not treat a refusal or proposal as a cart change: %s', sentence => {
+    expect(checkSentence(sentence, { ...facts, dishes: [{ name: 'Masala Dosa', price: 343 }], cartUnchanged: true }).ok).toBe(true);
+  });
+});

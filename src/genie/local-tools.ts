@@ -10,14 +10,15 @@ import { addMessage, mergeToolRules, trimDishes, userSaidNumber, type Conversati
 import type { GenieEvent } from './events';
 import { modelSchema, type McpConnection } from './mcp-client';
 import { basicParse } from './basic-parse';
+import { showSearchOptions } from './basic-mode';
 import { cancellationQuestion, keptDecision, repeatQuestion, replacementQuestion, sameDecision, type PendingQuestion } from './questions';
 import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
-import { isConfirmation, isEmptyCartText, replySentences } from './reply-text';
+import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './reply-text';
 import { dropInventedFilters } from './search-evidence';
-import { claimReasons, liveOrder } from './reply-claims';
-import { safeSearchFeedback, withoutSearchEcho } from './search-reply';
-import { containsName, knownSearchName, words } from './food-names';
+import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
+import { requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
+import { containsName, knownSearchName, normalName, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
@@ -57,7 +58,9 @@ export class TurnTools {
   private approvedCancellation: string | null = null;
   private readonly previousQuestion: PendingQuestion | null;
   private keptQuestion: PendingQuestion | null = null;
-  private blockedReply: 'profile' | 'order' | null = null;
+  private blockedReply: 'profile' | 'order' | 'address' | 'cart' | null = null;
+  private readonly initialItems: string;
+  private searchedNames = new Map<string, SavedDish[]>();
   private blockedOrderClaim = false;
   private orderClaimCorrected = false;
   private quantity: number;
@@ -71,6 +74,7 @@ export class TurnTools {
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
     this.cart = settings.cart;
+    this.initialItems = this.itemSignature();
     this.previousQuestion = settings.state.pendingQuestion;
     this.userMessages = settings.state.messages.filter(message => message.role === 'user');
     trimDishes(settings.state, this.cart);
@@ -89,8 +93,38 @@ export class TurnTools {
   get lines() { return copy[this.state.language]; }
   get turnDishes() { return this.state.dishes.filter(row => this.turnDishIds.has(row.dish.id)); }
 
+  private itemSignature(): string {
+    return JSON.stringify(this.cart.items.map(item => [item.dish.id, item.quantity]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+  }
+  get itemsChanged(): boolean { return this.itemSignature() !== this.initialItems; }
+  private searchResults(name: string): SavedDish[] | undefined {
+    return [...this.searchedNames].find(([query]) => containsName(query, name))?.[1];
+  }
+  async recoverUnavailable(text: string): Promise<boolean> {
+    if (!saysUnavailable(text)) return false;
+    const name = requestedSearchName(this.settings.text);
+    if (!name) return false;
+    const found = this.searchResults(name);
+    if (found !== undefined && !found.length) return false;
+    if (found === undefined) await this.call('search_restaurants', { query: name }, 'basic');
+    await showSearchOptions(this, found ?? this.lastSearch);
+    this.ended = true;
+    return true;
+  }
+  rejectBlock(text: string, checkCart = true): boolean {
+    const reason = falseClaim(text, this.state.latestOrder);
+    if ([claimReasons.order, claimReasons.status, claimReasons.cancelled].some(value => value === reason)
+      || asksForPrivateDetails(text) || (checkCart && !reason && !this.itemsChanged && claimsCartChange(text))) {
+      this.checked(text, '');
+      if (reason === claimReasons.order || reason === claimReasons.status || reason === claimReasons.cancelled) { this.blockedOrderClaim = true; this.blockedReply = 'order'; }
+      else this.blockedReply = asksForPrivateDetails(text) ? 'address' : 'cart';
+      return true;
+    }
+    return false;
+  }
   facts(): KnownFacts {
     return {
+      cartUnchanged: !this.itemsChanged,
       rules: this.state.rules, profile: this.settings.profile,
       dishes: [...this.state.dishes, ...this.additionalFacts].map(({ dish }) => dish), restaurants: [...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant),
       cart: this.cart, latestOrder: this.state.latestOrder,
@@ -103,22 +137,34 @@ export class TurnTools {
     const total = this.cart.total;
     return this.state.language === 'hindi' ? `कार्ट का कुल ₹${total} है।` : this.state.language === 'hinglish' ? `Cart ka total ₹${total} hai.` : `Your cart total is ₹${total}.`;
   }
-  checked(text: string, fallback: string): string {
+  checked(text: string, fallback: string, block?: string): string {
+    text = plainReply(text);
     text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language);
-    const check = checkSentence(text, this.facts());
+    const check = checkSentence(text, { ...this.facts(), replyBlock: block });
     if (check.ok) {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
       return text;
     }
     console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
+    if (check.reason === claimReasons.privateDetails) this.blockedReply = 'address';
+    if (check.reason === claimReasons.cart) this.blockedReply = 'cart';
     if (check.reason === claimReasons.profile) this.blockedReply = 'profile';
-    if ([claimReasons.order, claimReasons.status].some(reason => reason === check.reason)) {
+    if ([claimReasons.order, claimReasons.status, claimReasons.cancelled].some(reason => reason === check.reason)) {
       this.blockedOrderClaim = true;
       if (this.blockedReply !== 'profile') this.blockedReply = 'order';
     }
     return fallback;
   }
   private recoveryLine(): string {
+    if (this.blockedReply === 'address') return {
+      english: 'The address can be changed in Settings.', hinglish: 'Address Settings mein badal sakte hain.', hindi: 'पता Settings में बदल सकते हैं।',
+    }[this.state.language];
+    if (this.blockedReply === 'cart') {
+      if (!this.cart.items.length) return this.lines.empty;
+      const items = this.cart.items.map(item => `${item.quantity} × ${item.dish.name}`).join(', ');
+      return this.state.language === 'hindi' ? `कार्ट में अभी भी ${items} है।`
+        : this.state.language === 'hinglish' ? `Cart mein abhi bhi ${items} hai.` : `Your cart still has ${items}.`;
+    }
     if (this.blockedReply === 'profile') return {
       english: 'Allergies, diet and address can only be changed in Settings. I’ll keep following them.',
       hinglish: 'Allergies, diet aur address sirf Settings mein badal sakte hain. Main unhe follow karta rahunga.',
@@ -132,8 +178,13 @@ export class TurnTools {
     return this.factualLine();
   }
   async finishReply(): Promise<void> {
+    if (this.blockedReply === 'address' || this.blockedReply === 'cart') {
+      if (!this.spoken) this.say(this.recoveryLine());
+      this.confirmationSpoken = true;
+      if (this.cart.items.length && !this.previewFresh) await this.preview();
+    }
     if (this.blockedOrderClaim && !this.orderClaimCorrected) {
-      this.orderClaimCorrected = true;
+      this.orderClaimCorrected = true; this.confirmationSpoken = true;
       if (!this.spoken && this.blockedReply === 'profile') this.say(this.recoveryLine());
       this.say(this.state.latestOrder
         ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
@@ -152,9 +203,9 @@ export class TurnTools {
     const filtered = this.previewFresh ? replySentences(text).filter(line => !isConfirmation(line)).join(' ') : text;
     return this.checked(filtered || fallback, fallback);
   }
-  say(text: string): void {
+  say(text: string, block?: string): void {
     if (this.spoken && !this.cart.items.length && isEmptyCartText(text)) return;
-    const safe = this.checked(text, '') || this.recoveryLine();
+    const safe = this.checked(text, '', block) || this.recoveryLine();
     this.settings.emit({ type: 'text', text: safe }); this.output = true; this.spoken = true;
     addMessage(this.state, { role: 'assistant', text: safe });
     this.replies.push(safe);
@@ -300,6 +351,7 @@ export class TurnTools {
         this.remember([...rows.slice(12), ...rows.slice(0, 12)]);
         if (name === 'search_restaurants') {
           this.lastSearch = rows;
+          if (typeof args.query === 'string') this.searchedNames.set(normalName(args.query), rows);
           if (!rows.length) { this.nothingFound = true; this.state.nothingFound = true; }
           const signature = JSON.stringify(rows.map(row => row.dish.id).sort());
           const searches = source === 'basic' ? this.basicSearches : this.searches;
@@ -345,6 +397,9 @@ export class TurnTools {
         return result;
       }
       this.settings.emit({ type: 'tool_end', id, label: 'Couldn’t finish that. Please try another choice.', ok: false, detail: { code: error instanceof AppError ? error.code : 'UNAVAILABLE' } });
+      if (name === 'get_menu' && error instanceof AppError && error.code === 'NOT_FOUND') {
+        throw new AppError('NOT_FOUND', "That menu id was not found. Use search_restaurants with the restaurant's name.");
+      }
       throw error;
     }
   }
@@ -394,6 +449,10 @@ export class TurnTools {
   }
   async showOptions(input: z.infer<typeof showSchema>): Promise<unknown> {
     const parsed = showSchema.parse(input);
+    if (this.rejectBlock([parsed.message, ...parsed.options.map(option => option.reason)].join(' '))) {
+      this.ended = true; return { shown: 0 };
+    }
+    if (await this.recoverUnavailable(parsed.message)) return { shown: this.state.options.length };
     const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const used = new Set<string>();
     let rows = picks.map(pick => {
@@ -424,6 +483,9 @@ export class TurnTools {
     if (this.lastAlternatives.length) throw new AppError('INVALID_INPUT', 'I found some other dishes you can eat.', 'Take a look at those dishes first.');
     if (this.state.clarifyStreak > 0 || this.asked) throw new AppError('INVALID_INPUT', 'I have enough to try a search.', 'Choose from the food options.');
     const parsed = askSchema.parse(input);
+    if (this.rejectBlock([parsed.question, ...parsed.choices].join(' '))) {
+      this.ended = true; return { asked: false };
+    }
     if (this.previewFresh && isConfirmation(parsed.question)) { this.confirm(); this.ended = true; return { asked: false }; }
     const question = this.checked(parsed.question, this.lines.question);
     const choices = parsed.choices.map(choice => this.checked(choice, this.lines.reason));
@@ -439,7 +501,8 @@ export class TurnTools {
     // Reuse the same lane, schemas, dish checks and question limit as actual tools.
     await this.modelAction(signal, async () => {
       if (name === 'show_options') return this.showOptions(showSchema.parse(parsed.data));
-      return this.askUser(askSchema.parse(parsed.data));
+      const question = askSchema.parse(parsed.data);
+      if (!await this.recoverUnavailable(question.question)) return this.askUser(question);
     }).catch(error => { if (signal.aborted || !(error instanceof AppError)) throw error; });
   }
   modelTools(names: string[], signal: AbortSignal): ToolSet {
@@ -455,7 +518,11 @@ export class TurnTools {
       }) });
     }
     if (names.includes('show_options')) output.show_options = dynamicTool({ description: 'Show one to three previously returned dishes; ends this turn. Put the above-card line in message.', inputSchema: showSchema, execute: input => this.modelAction(signal, () => this.showOptions(showSchema.parse(input))) });
-    if (names.includes('ask_user')) output.ask_user = dynamicTool({ description: 'Ask one short question only if food signals are missing; ends this turn.', inputSchema: askSchema, execute: input => this.modelAction(signal, async () => this.askUser(askSchema.parse(input))) });
+    if (names.includes('ask_user')) output.ask_user = dynamicTool({ description: 'Ask one short question only if food signals are missing; ends this turn.', inputSchema: askSchema, execute: input => this.modelAction(signal, async () => {
+      const question = askSchema.parse(input);
+      if (!await this.recoverUnavailable(question.question)) return this.askUser(question);
+      return { asked: false };
+    }) });
     return output;
   }
 }
