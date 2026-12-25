@@ -24,7 +24,7 @@ class Recorder {
   ondataavailable: ((e: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  constructor(_stream: unknown, options: { mimeType: string }) { this.mimeType = options.mimeType; Recorder.latest = this; }
+  constructor(_stream: unknown, public options: { mimeType: string; audioBitsPerSecond?: number }) { this.mimeType = options.mimeType; Recorder.latest = this; }
   start() { this.state = 'recording'; }
   stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(['audio'], { type: this.mimeType }) }); this.onstop?.(); }
 }
@@ -108,6 +108,11 @@ it('returns recorded audio on manual finish even when the detector heard nothing
   expect(value.kind).toBe('audio');
   expect(value.kind === 'audio' && value.audio.size).toBeGreaterThan(0);
   expect(vi.getTimerCount()).toBe(0);
+});
+it('requests 32 kbps recording to bound upload size', async () => {
+  const recorder = createVoiceRecorder(); const result = recorder.record({}); await calibrated();
+  expect(Recorder.latest.options.audioBitsPerSecond).toBe(32000);
+  recorder.finish(); expect((await result).kind).toBe('audio');
 });
 it('caps continuous speech at 20 seconds', async () => {
   const result = createVoiceRecorder().record({}); await calibrated(); amplitude = .2;

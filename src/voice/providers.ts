@@ -1,4 +1,5 @@
 import { errorFields, log, modelFields } from '@/lib/log';
+import { AppError } from '@/core/errors';
 
 export type VoiceEnvironment = {
   signal?: AbortSignal;
@@ -8,6 +9,10 @@ export type VoiceEnvironment = {
 };
 
 const resting = new Map<string, number>();
+
+export class RecordingTooLong extends AppError {
+  constructor(public duration: number) { super('INVALID_INPUT', 'The recording is too long.', 'Keep each message under 20 seconds.'); }
+}
 
 export class ProviderError extends Error {
   constructor(public status: number, public retryAfter: string | null = null) { super('Voice provider failed.'); }
