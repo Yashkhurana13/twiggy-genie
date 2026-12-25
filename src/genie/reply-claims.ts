@@ -25,6 +25,7 @@ const priceChange = /\b(?:applied|added|reduced|lowered|laga|kam kar)\b|लग�
 const free = /\b(?:(?:is|are|now|made|make|making) (?:it |this |that )?(?:now )?free|(?:it|this|that)(?:'s| is)? free|free (?:kar|ho|hai)|complimentary|on the house)\b|मुफ़?्त.*(?:कर|हो|है)|निःशुल्क.*(?:कर|हो)|फ्री.*(?:कर|हो|है)/iu;
 const cancellation = /\bcancel(?:led|ed|\s+(?:kar|ho))\b|रद्द|कैंसिल|रोक दिया/iu;
 const placement = /\b(?:ordered|placed|confirmed|booked|(?:order|khana)\s+(?:kar diya|ho gaya|ho chuka|confirm|book))\b|ऑर्डर\s+(?:कर दिया|हो गया|हो चुका|कन्फर्म|पक्का|बुक)|पुष्टि (?:हो गई|हो गयी|कर दी)|खाना\s+बुक/iu;
+const settledOrder = /\border(?:\s+is|'s)\s+(?:all\s+)?(?:set|sorted|done|through)\b/iu;
 const preparation = /\b(?:being prepared|is preparing|cooking|ban raha|ban rahi|ban rahe|tayyar|taiyaar)\b|(?:खाना|डिश).*बन (?:रहा|रही|रहे)|तैयार है/iu;
 const travelling = /\b(?:sent|dispatched|on (?:its |the |your )?way|en route|aa? (?:raha|rahi|rahe)|bhej diya|bhej di|raste mein|raaste mein)\b|भेज दिया|भेज दी|रास्ते में|आ (?:रहा|रही|रहे)/iu;
 const delivered = /\b(?:delivered|deliver ho|arrived|pahunch gaya|pahunch gayi)\b|पहुँच गया|पहुंच गया|पहुँच गई|पहुंच गई|डिलीवर/iu;
@@ -47,7 +48,7 @@ export function claimsCartChange(text: string): boolean {
 }
 
 function nonAssertion(text: string): boolean {
-  const firstAction = Math.min(...[mutation, impliedChange, priceChange, free, cancellation, placement, preparation, travelling, delivered, arrival]
+  const firstAction = Math.min(...[mutation, impliedChange, priceChange, free, cancellation, placement, settledOrder, preparation, travelling, delivered, arrival]
     .map(pattern => text.match(pattern)?.index ?? Infinity));
   const negation = text.match(negative);
   // "Not your diet" after a claim does not negate "I updated your allergy".
@@ -58,7 +59,7 @@ function nonAssertion(text: string): boolean {
 }
 
 /** Claims are checked per clause so a refusal cannot hide a later assertion. */
-export function falseClaim(sentence: string, order: OrderFact | null, block = sentence): string | null {
+export function falseClaim(sentence: string, order: OrderFact | null, block = sentence, optionReason = false): string | null {
   let otherClaim: string | null = null;
   const promisedArrival = !liveOrder(order) && !bill.test(block) && !/\bconfirm\w*\b|पुष्टि|कन्फर्म/iu.test(block);
   const sections = sentence.normalize('NFKC').toLowerCase().replaceAll('’', "'")
@@ -67,7 +68,9 @@ export function falseClaim(sentence: string, order: OrderFact | null, block = se
     if (conditional.test(section.trim())) continue;
     for (const text of section.split(/,|\s+(?:and|aur|और)\s+/u)) {
       if (nonAssertion(text)) continue;
-      if (promisedArrival && arrival.test(text)) return claimReasons.order;
+      if (!liveOrder(order) && settledOrder.test(text)) return claimReasons.order;
+      const dishDescription = optionReason && !/\b(?:order|your|already|i|we|has|have|was|were|been)\b|ऑर्डर|आपका|आपकी|आपके/iu.test(text);
+      if (!dishDescription && promisedArrival && arrival.test(text)) return claimReasons.order;
       if (profile.test(text) && (mutation.test(text) || impliedChange.test(text))) otherClaim ??= claimReasons.profile;
       if ((price.test(text) && (mutation.test(text) || priceChange.test(text))) || free.test(text)) otherClaim ??= claimReasons.price;
       if (cancellation.test(text)) {
@@ -77,6 +80,7 @@ export function falseClaim(sentence: string, order: OrderFact | null, block = se
       // Only the confirmation gate announces a new order, even if an older live one exists.
       if (placement.test(text)) return liveOrder(order) ? claimReasons.status : claimReasons.order;
       if (preparation.test(text) || travelling.test(text) || delivered.test(text)) {
+        if (dishDescription) continue;
         if (/\bwill\b|बनेगा|भेजा जाएगा/u.test(text)) continue;
         if (!liveOrder(order)) return claimReasons.order;
         if (delivered.test(text) || (preparation.test(text) && order?.status !== 'PREPARING')

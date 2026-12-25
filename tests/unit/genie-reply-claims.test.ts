@@ -91,6 +91,18 @@ describe('truthful Genie replies in English, Hinglish and Hindi', () => {
 
 
 describe('reply guard boundaries', () => {
+  it.each(['set', 'all set', 'sorted', 'done', 'through'])('requires a live order for "Your order is %s"', wording => {
+    const sentence = `Your order is ${wording}.`;
+    expect(checkSentence(sentence, facts)).toEqual({ ok: false, reason: 'No order exists.' });
+    for (const status of ['DELIVERED', 'CANCELLED'] as const) {
+      expect(checkSentence(sentence, { ...facts, latestOrder: { status, items: [], total: 0 } }).ok).toBe(false);
+    }
+    expect(checkSentence(sentence, { ...facts, latestOrder: { status: 'PLACED', items: [], total: 0 } }).ok).toBe(true);
+    expect(checkSentence(sentence, { ...facts, latestOrder: { status: 'PLACED', items: [], total: 0, placed_at: '2000-01-01T00:00:00Z' } }).ok).toBe(false);
+  });
+  it.each(['Your order is ready to confirm.', 'Your cart is ready.', 'Your cart is all set.', 'Your order is not set yet.', 'Once you confirm, your order is set.'])('allows checkout readiness or a qualified order statement: %s', sentence => {
+    expect(checkSentence(sentence, facts)).toEqual({ ok: true });
+  });
   it.each([
     'It should be with you in about 31 minutes.', 'It will reach you in 31 minutes.', 'Arriving in 31 minutes.',
     'Yeh 31 minute mein pahunch jayega.', 'यह 31 मिनट में पहुँच जाएगा।',

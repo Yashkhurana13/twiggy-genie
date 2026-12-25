@@ -243,7 +243,6 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     for (const part of replySentences(text)) await sentence(/[.!?।]$/u.test(part) ? part : `${part}.`, text);
   };
   const flush = async () => {
-    if (tools.rejectBlock(buffer, false)) { buffer = ''; return; }
     structured = await readReplyText(buffer, async text => { if (text.trim()) proseBlocks.push(text); }, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
     buffer = '';
   };

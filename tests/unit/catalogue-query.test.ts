@@ -26,6 +26,35 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+it.each('office party home house team family friends kids guests tonight today now ghar daftar dosto'.split(' '))(
+  'ignores occasion or people word %s without claiming an exact food is missing', async word => {
+    const result = await searchRestaurants(p, { query: `order 10 paneer biryanis for the ${word}` });
+    expect(result.restaurants[0]?.dishes.map(d => d.name)).toEqual(['Paneer Biryani']);
+    expect(result.reason).toBeNull();
+  },
+);
+
+it('omits occasion words from a genuinely unavailable dish explanation in Pune', async () => {
+  rows = [row('Masala Dosa', 'dosa', { ...junction, city: 'Pune' })];
+  const result = await searchRestaurants({ ...p, city: 'Pune' }, { query: 'order 10 paneer biryanis for the office' });
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).toBe('No paneer biryanis is sold in Pune. Ask the user whether to try a different dish.');
+});
+
+it.each(['Spice House 7', 'Family Kitchen', 'Office Party', 'Team Home', 'Friends and Kids', 'Ghar Daftar Dosto'])('keeps occasion words in a matched restaurant name: %s', async name => {
+  rows = [row('Paneer Biryani', 'named', { ...junction, name }), row('Paneer Biryani', 'other', { ...junction, id: 'other', name: 'Other Shop', rating: 5 })];
+  const result = await searchRestaurants(p, { query: `order 10 paneer biryanis from ${name}` });
+  expect(result.restaurants.map(entry => entry.restaurant.name)).toEqual([name]);
+  expect(result.reason).toBeNull();
+});
+
+it.each(['House Biryani', 'Family Biryani', 'Party Paneer', 'Home Dosa'])('keeps occasion words in a matched dish name: %s', async name => {
+  rows = [row(name), row('Unrelated Dish')];
+  const result = await searchRestaurants(p, { query: `order 10 ${name}` });
+  expect(result.restaurants[0]?.dishes.map(d => d.name)).toEqual([name]);
+  expect(result.reason).toBeNull();
+});
+
 it.each([
   'Rasmalai Dosa Junction 7', 'Dosa Junction 7 Rasmalai', 'dosa junction-7 rasmalai',
   'Rasmalai from Dosa Junction 7', 'Rasmalai at Dosa Junction 7',

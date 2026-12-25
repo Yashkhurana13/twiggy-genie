@@ -12,6 +12,7 @@ type DishFact = Pick<DishOut, 'name' | 'price'>;
 export type KnownFacts = {
   cartUnchanged?: boolean;
   replyBlock?: string;
+  optionReason?: boolean;
   rules?: OrderRules;
   profile?: Pick<Profile, 'diet' | 'allergens'>;
   dishes: readonly DishFact[];
@@ -116,7 +117,7 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
     return { ok: false, reason: 'Text copied from a skill.' };
   }
   if (asksForPrivateDetails(sentence)) return { ok: false, reason: claimReasons.privateDetails };
-  const claim = falseClaim(sentence, facts.latestOrder, facts.replyBlock);
+  const claim = falseClaim(sentence, facts.latestOrder, facts.replyBlock, facts.optionReason);
   if (claim) return { ok: false, reason: claim };
   if (facts.cartUnchanged && claimsCartChange(sentence)) return { ok: false, reason: claimReasons.cart };
   if (facts.rules && /\b(?:this order|is order)\b|इस ऑर्डर/u.test(sentence) && /\b(?:i'll|i will|main)\b|मैं/iu.test(sentence)) {

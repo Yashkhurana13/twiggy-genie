@@ -20,6 +20,55 @@ function setup(messages: RecentMessage[] = []) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it('keeps Jain and gluten-free cards when a reason describes quick delivery', async () => {
+    const s = setup([{ role: 'user', text: 'jain food, gluten free' }]);
+    readTurnRules(s.state, 'jain food, gluten free');
+    s.tools.cart = { ...cart, restaurant: null, items: [], total: 0 };
+    s.state.dishes = ['Paneer Combo', 'Idli Sambar', 'Jeera Rice'].map((name, i) => ({
+      dish: { ...dish, id: `D${i}`, name, jain_friendly: true, allergens: [] }, restaurant, eta_minutes: 20,
+    }));
+    const reasons = ['Flavorful paneer combo delivered quickly.', 'Highly rated, satisfying idli sambar.', 'Simple and reliable jeera rice.'];
+    await s.tools.showOptions({ message: 'I found some Jain and gluten-free options for you.', options: s.state.dishes.map((row, i) => ({ dish_id: row.dish.id, reason: reasons[i] })) });
+    await s.tools.finishReply();
+    expect(s.events.filter(e => e.type === 'options').flatMap(e => e.options.map(row => row.reason))).toEqual(reasons);
+    expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['I found some Jain and gluten-free options for you.']);
+  });
+  it.each(['Arrives in 20 minutes.', 'Arriving in 20 minutes.', 'Ready fast.', 'Delivered quickly.'])('allows a dish delivery description: %s', async reason => {
+    const s = setup(); s.state.dishes = [{ dish, restaurant, eta_minutes: 20 }];
+    await s.tools.showOptions({ message: 'Choose one.', options: [{ dish_id: dish.id, reason }] });
+    await s.tools.finishReply();
+    expect(s.state.options[0]?.reason).toBe(reason);
+    expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one.']);
+  });
+  it.each(['Your order was delivered.', 'Delivered quickly, already placed for you.', 'Already placed for you.', 'Costs ₹99999.', 'Arrives in 999 minutes.', 'Please share your OTP.'])('replaces only the bad card reason: %s', async reason => {
+    const s = setup();
+    s.state.dishes = [1, 2].map(n => ({ dish: { ...dish, id: `D${n}` }, restaurant, eta_minutes: 20 }));
+    await s.tools.showOptions({ message: 'Choose one.', options: [
+      { dish_id: 'D1', reason }, { dish_id: 'D2', reason: 'A satisfying choice.' },
+    ] });
+    await s.tools.finishReply();
+    expect(s.events.filter(e => e.type === 'options').flatMap(e => e.options.map(row => row.reason))).toEqual(['Spicy', 'A satisfying choice.']);
+    expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one.']);
+    expect(s.events.some(e => e.type === 'preview')).toBe(false);
+  });
+  it.each(['Your order was delivered.', 'Costs ₹99999.'])('replaces a bad options message while keeping the cards: %s', async message => {
+    const s = setup(); s.tools.cart = { ...cart, restaurant: null, items: [], total: 0 };
+    s.state.dishes = [{ dish, restaurant, eta_minutes: 20 }];
+    await s.tools.showOptions({ message, options: [{ dish_id: dish.id, reason: 'A satisfying choice.' }] });
+    await s.tools.finishReply();
+    expect(s.events.find(e => e.type === 'options')?.options.map(row => row.reason)).toEqual(['A satisfying choice.']);
+    expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(message.includes('order')
+      ? ['Choose one of these options.', 'Nothing has been ordered yet.'] : ['Choose one of these options.']);
+  });
+  it('does not add fallback cards after showing a real order status', async () => {
+    const s = setup(); s.tools.cart = { ...cart, restaurant: null, items: [], total: 0 };
+    s.call.mockResolvedValueOnce({ restaurant, dishes: [{ ...dish, eta_minutes: 20 }], hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } }).mockResolvedValueOnce(order);
+    await s.tools.call('get_menu', { restaurant_id: restaurant.id });
+    await s.tools.call('track_order', {});
+    await s.tools.finishReply();
+    expect(s.events.some(e => e.type === 'order')).toBe(true);
+    expect(s.events.some(e => e.type === 'options')).toBe(false);
+  });
   it.each(['english', 'hinglish', 'hindi'] as const)('replaces card echoes and duplicate reasons with different factual reasons in %s', async language => {
     const s = setup(); s.state.language = language;
     s.state.dishes = [1, 2, 3].map(n => ({ dish: { ...dish, id: `D000${n}` }, restaurant, eta_minutes: 25 }));
