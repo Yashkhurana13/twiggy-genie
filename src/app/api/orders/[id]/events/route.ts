@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import { TOKEN_KINDS } from '@/core/types';
 import { trackOrder } from '@/core/orders';
 import { acquireOrderStream, ORDER_STREAM_LIFETIME_MS } from '@/core/rate-limit';
@@ -14,6 +15,9 @@ export const GET = route(async (req, context) => {
   const { order_id } = CancelArgs.parse({ order_id: (await context?.params)?.id });
   const initial = OrderOut.parse(await trackOrder(profile, order_id));
   const release = await acquireOrderStream(profile.userId);
+  let finish!: () => void;
+  // Register during the request so Vercel keeps lease cleanup alive after disconnect.
+  after(new Promise<void>((resolve) => { finish = resolve; }));
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +35,7 @@ export const GET = route(async (req, context) => {
     req.signal.removeEventListener('abort', abort);
     cleanup = release().catch(() => { console.error('Order stream lease release failed.'); }).finally(() => {
       if (closeStream) controller.close();
-    });
+    }).finally(finish);
     return cleanup;
   }
   const stream = new ReadableStream<Uint8Array>({
