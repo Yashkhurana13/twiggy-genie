@@ -1,6 +1,6 @@
 # Architecture
 
-Twiggy is a food-ordering demo. Genie is the assistant that shops for you by chat or voice. Any other AI can also shop through the same MCP server.
+Twiggy is a food-ordering website. Genie is the assistant inside it that shops for you by chat or voice. The website works fully without Genie. Any other AI can also shop through the same MCP server.
 
 **The one idea behind the design: the AI suggests, our code checks, the user decides.**
 
@@ -10,7 +10,7 @@ A language model can misread a message, make up a price, or be talked into somet
 
 ```mermaid
 flowchart LR
-  User([User: chat or voice]) --> Web[Web app]
+  User([User: taps, chat or voice]) --> Web[Website with Genie panel]
   Web --> Chat["/api/chat<br/>Genie engine"]
   Web --> Rest[REST routes]
   Other([Claude Desktop, MCP Inspector,<br/>any MCP client]) --> Mcp["/mcp<br/>MCP server"]
@@ -25,6 +25,9 @@ It is one Next.js app and one Postgres database.
 
 - **`src/core`** holds every rule. It is the only code that changes carts and orders.
 - **`/mcp` and the REST routes** are thin. They check who is calling, then call `src/core`.
+- **The website's pages use the REST routes.** Search, menus, cart and checkout never call an AI model, so ordering still works when every model is down.
+- **Anyone can browse; ordering needs sign-in.** `/api/browse` shows a guest the full menu. For a signed-in user, code hides dishes that break their saved diet or allergies.
+- **One cart.** The website and Genie read and change the same cart in the database, so a dish added on a menu page is there when Genie is asked about it.
 - **Genie uses `/mcp` over HTTP**, exactly like an outside AI. It has no private shortcut, so the MCP server is tested by our own product on every message.
 
 ## One order, step by step
@@ -127,7 +130,7 @@ Tokens are random, stored only as SHA-256 hashes, and expire. Passwords use scry
 | `eval` | Tests, from `POST /api/eval/token` | Yes | Yes | No |
 | `internal` | Genie calling `/mcp`. Lasts 5 minutes and is revoked after each message | Yes | No | No |
 
-Login attempts, demo sign-ins, requests and daily AI messages all have limits. They are counted in Postgres, because server memory isn't shared on Vercel.
+Login attempts, ready-made profile sign-ins, requests and daily AI messages all have limits. They are counted in Postgres, because server memory isn't shared on Vercel.
 
 ## Data
 
@@ -177,7 +180,7 @@ An outside assistant may order without asking again if its user already said som
 
 ## Known limits
 
-- This is a demo. No food is delivered and no money is taken.
+- Payments and deliveries are simulated. No food is delivered and no money is taken.
 - The free Gemini tier allows about 15 requests a minute per model. Heavy use falls back to other models, then to Basic mode.
 - An allergy mentioned in chat in very unusual words can be missed. Allergies saved in Settings are always enforced, so that is the place for them.
 - Vegan isn't in the data. Genie treats it as vegetarian without dairy or egg, and says that honey and similar ingredients can't be checked.

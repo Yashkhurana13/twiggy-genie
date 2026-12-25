@@ -1,6 +1,8 @@
 # Twiggy Genie
 
-Order food by chatting. Genie understands English, Hinglish and Hindi, by typing or by voice. It suggests three dishes that fit your diet, allergies and budget, shows you the bill, and orders only after you say yes.
+Twiggy is a food-ordering website. You can search for dishes, open menus, fill a cart, check out and track orders without any AI.
+
+Genie is the assistant inside it. Open **Ask Genie** on any page and say what you want in English, Hinglish or Hindi, by typing or by voice. Genie suggests three dishes that fit your diet, allergies and budget, shows you the bill, and orders only after you say yes. Genie and the website share the same cart.
 
 **The AI suggests, our code checks, the user decides.**
 
@@ -11,7 +13,7 @@ Order food by chatting. Genie understands English, Hinglish and Hindi, by typing
 > You: *haan*
 > Genie: *Order ho gaya.*
 
-This is a demo built for India AI Open Round 2. No food is delivered and no money is taken.
+This project was built for India AI Open Round 2. Payments and deliveries are simulated: no food is delivered and no money is taken.
 
 - Live app: https://twiggy-genie-five-theta.vercel.app
 - MCP address: `https://twiggy-genie-five-theta.vercel.app/mcp`
@@ -20,9 +22,9 @@ This is a demo built for India AI Open Round 2. No food is delivered and no mone
 
 ## Try it
 
-The home page has three one-tap demo logins. No password is needed, and each tap creates a fresh demo user in Bengaluru.
+You can browse restaurants and menus without signing in. To order, open **Sign in**. It has three ready-made profiles that need no password, and each tap creates a new user in Bengaluru.
 
-| Demo login | Diet | Allergy |
+| Profile | Diet | Allergy |
 |---|---|---|
 | Vegetarian | Vegetarian | Peanut |
 | Jain | Jain | None |
@@ -30,9 +32,14 @@ The home page has three one-tap demo logins. No password is needed, and each tap
 
 You can also sign up with your own email and password.
 
+Two ways to order the same meal:
+
+- **On the website:** search for "masala dosa", press **Add**, open the cart, press **Review order**, then **Confirm order**.
+- **With Genie:** press **Ask Genie**, type "kuch teekha, 300 ke andar", pick a dish, then say "haan" when you see the bill.
+
 ### Connect your own AI assistant
 
-1. Sign in and open **Settings**.
+1. Sign in and open **Account**.
 2. Create an access token. It is shown once.
 3. Add `<app address>/mcp` to your MCP client, with the header `Authorization: Bearer <token>`.
 
@@ -132,10 +139,10 @@ In the third run, replies that needed an AI model took about 2.4 seconds (median
 
 | Feature | Status |
 |---|---|
-| Restaurants, menus, cart, bill, orders, tracking, cancelling | Done |
+| Website: search, menus, cart, checkout, orders, tracking, cancelling, account | Done |
 | MCP server with the eight required tools, plus `update_cart_item` | Done |
 | Sign-up, login, and separate access tokens for each user | Done |
-| Genie chat with live replies | Done |
+| Genie panel on every page, with live replies and the same cart | Done |
 | Diet, allergy and budget checks in code | Done |
 | Confirmation before every order, and a second one above ₹2,000 | Done |
 | Protection against prompt injection | Done |
@@ -147,7 +154,7 @@ In the third run, replies that needed an AI model took about 2.4 seconds (median
 ## Known limits
 
 - The free AI models allow only a few requests a minute. When they are busy, Genie tries the next model, then Basic mode.
-- An allergy mentioned only in chat, in very unusual words, can be missed. Allergies saved in Settings are always enforced.
+- An allergy mentioned only in chat, in very unusual words, can be missed. Allergies saved in Account are always enforced.
 - Order tracking is a simulation based on time.
 - The menu data has no vegan label. Genie treats vegan as vegetarian without dairy or egg, and says that it can't check for honey.
 
