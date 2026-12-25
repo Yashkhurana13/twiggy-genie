@@ -203,7 +203,7 @@ describe('Genie local tools and checked replies', () => {
     expect(s.tools.cart.rules.diets).toEqual(['veg', 'jain']);
     await s.tools.preview();
     expect(s.state.pending?.preview.rules.diets).toEqual(['veg', 'jain']);
-    await confirmationGate({ state: s.state, language: 'english', call: (name, args) => s.tools.call(name, args), renew: () => s.tools.preview(), emit: event => s.events.push(event) }, { text: 'yes', via: 'typed' });
+    await confirmationGate({ state: s.state, language: 'english', call: (name, args) => s.tools.call(name, args), renew: () => s.tools.preview(), emit: event => s.events.push(event) }, { text: 'yes', bill: s.state.pending!.bill, via: 'typed' });
     expect(placedRules).toEqual([['veg', 'jain']]);
     expect(s.state.latestOrder?.id).toBe(order.id);
   });
