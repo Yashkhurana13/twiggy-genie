@@ -54,18 +54,37 @@ export function restaurantOut(p: Profile, r: Restaurant): RestaurantOut {
   return RestaurantOut.parse({ ...r, summary: `${r.cuisine} food in ${r.city}.`, deliverable: r.city === p.city });
 }
 
+function queryWords(text: string): string[] {
+  return text.replace(/['’]s\b/gi, '').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+const aliases: Record<string, string> = { biriyani: 'biryani', briyani: 'biryani', panner: 'paneer' };
+function normaliseWord(text: string): string {
+  let word = text.toLowerCase();
+  if (word.endsWith('ies')) word = `${word.slice(0, -3)}y`;
+  else if (/(ches|shes|xes|zes|sses)$/.test(word)) word = word.slice(0, -2);
+  else if (word !== 'ras' && word.endsWith('s') && !word.endsWith('ss')) word = word.slice(0, -1);
+  return aliases[word] ?? word;
+}
+
 function words(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((word) => {
-    if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
-    if (/(ches|shes|xes|zes|sses)$/.test(word)) return word.slice(0, -2);
-    if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
-    return word;
-  });
+  return queryWords(text).map(normaliseWord);
 }
 
 function hasWords(text: string, query: string): boolean {
-  const tokens = new Set(words(text));
-  return words(query).every((word) => tokens.has(word));
+  const named = words(text);
+  const tokens = new Set(named);
+  const pairs = new Set(named.slice(1).map((word, i) => normaliseWord(named[i] + word)));
+  const requested = words(query);
+  for (let i = 0; i < requested.length; i++) {
+    if (tokens.has(requested[i]) || pairs.has(requested[i])) continue;
+    if (i + 1 < requested.length && tokens.has(normaliseWord(requested[i] + requested[i + 1]))) {
+      i++;
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 function restaurantMatches(name: string, query: string): boolean {
@@ -76,7 +95,8 @@ function restaurantMatches(name: string, query: string): boolean {
     && requested.filter((word) => /^\d+$/.test(word)).every((word) => numbers.includes(Number(word)));
 }
 
-const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha'));
+const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha from at an of by any want get restaurant place option options se ka ki ke wala wali mein से का की के वाला वाली में'));
+const exclusionEnds = new Set(words('from at in by near se mein से में with'));
 const spicyWords = new Set(['spicy', 'teekha', 'tikha', 'masaledar']);
 const dessertWords = new Set(['sweet', 'dessert', 'meetha', 'mithai']);
 const vegWords = new Set(['veg', 'vegetarian', 'shakahari']);
@@ -84,16 +104,32 @@ const modifiers = new Set([...spicyWords, ...dessertWords, 'mild', 'jain']);
 type Catalogue = Awaited<ReturnType<typeof readCatalogue>>;
 
 function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean } {
-  const query = f.query ?? '';
+  // Unsupported ingredient exclusions must never become positive search terms.
+  let excluding = false;
+  const positive = queryWords(f.query ?? '').filter((word) => {
+    const normalised = normaliseWord(word);
+    if (normalised === 'without' || normalised === 'no') {
+      excluding = true;
+      return false;
+    }
+    if (exclusionEnds.has(normalised)) excluding = false;
+    return !excluding;
+  });
+  const query = positive.join(' ');
   const named = new Set(rows.filter(({ restaurant }) => restaurantMatches(restaurant.name, query))
     .flatMap(({ restaurant }) => words(restaurant.name)));
-  const tokens = words(query).filter((word) => !genericWords.has(word) || named.has(word));
+  const dishWords = new Set(rows.filter(({ dish }) => hasWords(query, dish.name)).flatMap(({ dish }) => words(dish.name)));
+  const surface = positive.filter((word) => !genericWords.has(normaliseWord(word)) || named.has(normaliseWord(word)) || dishWords.has(normaliseWord(word)));
+  const tokens = surface.map(normaliseWord);
   const hints = tokens.filter((word) => !named.has(word));
   const food = tokens.filter((word) => !modifiers.has(word) || named.has(word));
-  const vegDish = food.includes('veg') && food.length > 1 && rows.some(({ dish }) => hasWords(dish.name, food.join(' ')));
+  const dishFood = food.filter((word) => !named.has(word));
+  const vegDish = dishFood.includes('veg') && dishFood.length > 1 && rows.some(({ dish }) => hasWords(dish.name, dishFood.join(' ')));
   const veg = !vegDish && hints.some((word) => vegWords.has(word));
-  const remaining = tokens.filter((word) => named.has(word)
-    || (!modifiers.has(word) && !(veg && vegWords.has(word))));
+  const remaining = surface.filter((word) => {
+    const normalised = normaliseWord(word);
+    return named.has(normalised) || (!modifiers.has(normalised) && !(veg && vegWords.has(normalised)));
+  });
   return {
     filters: {
       ...f, query: remaining.join(' ') || undefined,
