@@ -131,7 +131,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     if (input.choose_dish_id) {
       const option = state.options.find(row => row.dish.id === input.choose_dish_id);
       if (!option) throw new AppError('INVALID_INPUT', 'That dish was not offered in this chat.', 'Choose one of the shown options.');
-      await tools.call('add_to_cart', { dish_id: option.dish.id, quantity: 1 });
+      await tools.call('add_to_cart', { dish_id: option.dish.id });
       if (tools.ended) return;
       await tools.preview(); tools.confirm(); state.clarifyStreak = 0; return;
     }

@@ -20,6 +20,42 @@ function setup(messages: RecentMessage[] = []) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it.each(['english', 'hinglish', 'hindi'] as const)('replaces card echoes and duplicate reasons with different factual reasons in %s', async language => {
+    const s = setup(); s.state.language = language;
+    s.state.dishes = [1, 2, 3].map(n => ({ dish: { ...dish, id: `D000${n}` }, restaurant, eta_minutes: 25 }));
+    const echo = `${dish.name} - ${restaurant.name} (₹343), ${restaurant.city}`;
+    await s.tools.showOptions({ message: 'Choose one.', options: s.state.dishes.map(row => ({ dish_id: row.dish.id, reason: echo })) });
+    const reasons = s.state.options.map(row => row.reason);
+    expect(new Set(reasons).size).toBe(3); expect(reasons).not.toContain(echo);
+    expect(reasons.join(' ')).toMatch(language === 'hindi' ? /तीख|मिनट|रेटिंग/ : language === 'hinglish' ? /teekh|minute|rating/ : /spic|minute|rated/i);
+  });
+  it('keeps a useful factual reason but replaces a repeated one', async () => {
+    const s = setup();
+    s.state.dishes = [1, 2, 3].map(n => ({ dish: { ...dish, id: `D000${n}` }, restaurant, eta_minutes: 25 }));
+    await s.tools.showOptions({ message: 'Choose one.', options: s.state.dishes.map(row => ({ dish_id: row.dish.id, reason: 'Spicy, about 25 minutes.' })) });
+    expect(s.state.options[0].reason).toBe('Spicy, about 25 minutes.');
+    expect(new Set(s.state.options.map(row => row.reason)).size).toBe(3);
+  });
+  it('counts quantity times price when offering dishes under the budget', async () => {
+    const s = setup([{ role: 'user', text: '2 plates under 500' }]); s.state.rules.maxTotal = 500;
+    const tools = new TurnTools({ ...s.tools.settings, cart: { ...cart, restaurant: null, items: [], total: 0 }, text: '2 plates under 500' });
+    s.state.dishes = [200, 300].map((price, i) => ({ dish: { ...dish, id: `D000${i + 1}`, price }, restaurant, eta_minutes: 25 }));
+    await tools.showOptions({ message: 'Choose one.', options: s.state.dishes.map(row => ({ dish_id: row.dish.id, reason: 'Spicy.' })) });
+    expect(s.state.options.map(row => row.dish.price)).toEqual([200]);
+  });
+  it('includes the existing cart when comparing option quantities with the budget', async () => {
+    const s = setup([{ role: 'user', text: '2 plates under 800' }]); s.state.rules.maxTotal = 800;
+    const tools = new TurnTools({ ...s.tools.settings, text: '2 plates under 800' });
+    s.state.dishes = [200, 300].map((price, i) => ({ dish: { ...dish, id: `D000${i + 2}`, price }, restaurant, eta_minutes: 25 }));
+    await tools.showOptions({ message: 'Choose one.', options: s.state.dishes.map(row => ({ dish_id: row.dish.id, reason: 'Spicy.' })) });
+    expect(s.state.options.map(row => row.dish.price)).toEqual([200]); // 343 + 2 × 200 = 743; 343 + 2 × 300 = 943.
+  });
+  it('allows a meal wish only for a real live order', () => {
+    const s = setup();
+    expect(s.tools.checked('Enjoy your meal!', '')).toBe('');
+    s.state.latestOrder = { ...order, placed_at: new Date().toISOString() };
+    expect(s.tools.checked('Enjoy your meal!', '')).toBe('Enjoy your meal!');
+  });
   it.each([
     ['min_spice', 3, 'spicy food', 'nice cake'], ['max_spice', 1, 'something mild', 'mildly hungry'],
     ['min_spice', 3, 'kuch teekha', 'teekhapanless'], ['max_spice', 1, 'kuch halka', 'halkafoo'],

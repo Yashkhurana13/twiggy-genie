@@ -16,6 +16,18 @@ function setup(text = 'second one') {
 }
 
 describe('Basic mode uses the same commerce lane', () => {
+  it('uses a saved portion count for a numbered choice', async () => {
+    const s = setup('first one');
+    s.state.options = s.state.options.map(row => ({ ...row, quantity: 3 }));
+    await basicMode(new TurnTools({ ...s.tools.settings, text: 'first one' }), 'first one');
+    expect(s.call).toHaveBeenCalledWith('add_to_cart', expect.objectContaining({ quantity: 3 }));
+  });
+  it('keeps a numbered option separate from a portion count', async () => {
+    const s = setup('2');
+    s.state.options = [1, 2].map(n => ({ dish: { ...dish, id: `D000${n}` }, restaurant, eta_minutes: 25, reason: 'Spicy', quantity: 3 })); s.state.dishes = s.state.options;
+    await basicMode(new TurnTools({ ...s.tools.settings, text: '2' }), '2');
+    expect(s.call).toHaveBeenCalledWith('add_to_cart', expect.objectContaining({ dish_id: 'D0002', quantity: 3 }));
+  });
   it('keeps greetings warm without searching or asking two questions in a row', async () => {
     const s = setup('hello'); await basicMode(s.tools, 'hello');
     expect(s.events.filter(event => event.type === 'question')).toHaveLength(1);

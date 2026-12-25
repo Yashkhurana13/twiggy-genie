@@ -56,7 +56,7 @@ describe('model router', () => {
     expect(router.lastUsed()).toBe('first');
   });
 
-  it('skips a 15-second stall even when the provider ignores abort', async () => {
+  it('skips the first stalled model after seven seconds even if it ignores abort', async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
     const router = createRouter([
@@ -64,7 +64,10 @@ describe('model router', () => {
       candidate('second'),
     ]);
     const result = router.doGenerate(call);
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(6999);
+    expect(router.lastUsed()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(router.lastUsed()).toBe('second');
     expect(await result).toEqual(answer);
     expect(signal?.aborted).toBe(true);
     expect(router.lastUsed()).toBe('second');
@@ -92,7 +95,7 @@ describe('model router', () => {
   it.each<[number | 'network' | 'timeout' | 'empty', number]>([
     [400, 0], [413, 0], [422, 0], [401, 600_000], [403, 600_000], [404, 600_000],
     [408, 60_000], [409, 60_000], [429, 60_000], [500, 60_000], [502, 15_000], [503, 15_000], [504, 15_000],
-    ['network', 60_000], ['timeout', 60_000], ['empty', 60_000],
+    ['network', 60_000], ['timeout', 30_000], ['empty', 60_000],
   ])('rests %s for exactly %s ms', async (kind, restMs) => {
     let time = 0;
     const generate = vi.fn().mockImplementationOnce(async () => {
@@ -350,21 +353,52 @@ describe('model router', () => {
     expect(cancelled).toHaveBeenCalledTimes(1);
   });
 
-  it('cools a stream that stalls after output without replaying it', async () => {
+  it('lets a stream that already started wait for its next output without ending or replaying it', async () => {
     vi.useFakeTimers();
+    const cancelled = vi.fn();
     const router = createRouter([
       candidate('stalled', { doStream: { stream: new ReadableStream<Part>({
-        start(c) { c.enqueue({ type: 'text-delta', id: 't', delta: 'Dosa' }); },
+        start(c) {
+          c.enqueue({ type: 'text-delta', id: 't', delta: 'Dosa' });
+          setTimeout(() => { c.enqueue({ type: 'text-delta', id: 't', delta: ' is available.' }); c.close(); }, 25_000);
+        }, cancel: cancelled,
       }) } }), candidate('next'),
     ], () => 0);
     const { stream } = await router.doStream(call);
     const reader = stream.getReader();
     await reader.read();
-    const assertion = expect(reader.read()).rejects.toMatchObject({ name: 'TimeoutError' });
-    await vi.advanceTimersByTimeAsync(15_000);
-    await assertion;
-    await router.doGenerate(call);
-    expect(router.lastUsed()).toBe('next');
+    const received = reader.read().then(part => ({ part }), error => ({ error }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(cancelled).not.toHaveBeenCalled(); expect(router.lastUsed()).toBe('stalled');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await received).toEqual({ part: { value: { type: 'text-delta', id: 't', delta: ' is available.' }, done: false } });
+    expect((await reader.read()).done).toBe(true);
+  });
+  it('waits ten seconds for later models, including when the first model is resting', async () => {
+    vi.useFakeTimers();
+    const stalled = vi.fn(() => new Promise<never>(() => {}));
+    const router = createRouter([candidate('first', { doGenerate: async () => { throw failure(401); } }), candidate('later', { doGenerate: stalled }), candidate('last')]);
+    for (let turn = 0; turn < 2; turn++) {
+      if (turn) await vi.advanceTimersByTimeAsync(30_000);
+      const result = router.doGenerate(call);
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(router.lastUsed()).toBe(turn ? 'last' : null);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(router.lastUsed()).toBe('last');
+      expect(await result).toEqual(answer); expect(router.lastUsed()).toBe('last');
+    }
+    expect(stalled).toHaveBeenCalledTimes(2);
+  });
+  it('rests a timed-out model for thirty seconds before trying it again', async () => {
+    vi.useFakeTimers();
+    const generate = vi.fn().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(answer);
+    const router = createRouter([candidate('first', { doGenerate: generate }), candidate('next')]);
+    const first = router.doGenerate(call); await vi.advanceTimersByTimeAsync(7000);
+    expect(router.lastUsed()).toBe('next'); await first;
+    await vi.advanceTimersByTimeAsync(29_999); await router.doGenerate(call);
+    expect(generate).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); await router.doGenerate(call);
+    expect(generate).toHaveBeenCalledTimes(2); expect(router.lastUsed()).toBe('first');
   });
 });
 

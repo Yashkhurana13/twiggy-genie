@@ -12,7 +12,7 @@ import type { PendingQuestion } from './questions';
 import type { ReplyLanguage } from './prompt';
 
 export type SavedDish = { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number };
-export type Option = SavedDish & { reason: string };
+export type Option = SavedDish & { reason: string; quantity?: number };
 export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string };
 export type Pending = { preview: PreviewOut; stage: 'first' | 'second'; bill: string };
 export type Conversation = {

@@ -52,6 +52,7 @@ function bodyReset(value: unknown, time: number, depth = 0): number | null {
 }
 
 function restUntil(error: unknown, time: number): number {
+  if (error instanceof Error && error.name === 'TimeoutError') return time + 30_000;
   const api = APICallError.isInstance(error) ? error : undefined;
   const headers = Object.fromEntries(Object.entries(api?.responseHeaders ?? {}).map(([key, value]) => [key.toLowerCase(), value]));
   const retry = resetTime(headers['retry-after'], time);
@@ -81,7 +82,7 @@ function hasOutput(part: Part | Awaited<ReturnType<Model['doGenerate']>>['conten
   return ['tool-input-start', 'tool-call', 'tool-result', 'tool-approval-request', 'file'].includes(part.type);
 }
 
-async function deadline<T>(work: (signal: AbortSignal) => PromiseLike<T>, parent?: AbortSignal): Promise<T> {
+async function deadline<T>(work: (signal: AbortSignal) => PromiseLike<T>, parent: AbortSignal | undefined, waitMs: number): Promise<T> {
   parent?.throwIfAborted();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,7 +94,7 @@ async function deadline<T>(work: (signal: AbortSignal) => PromiseLike<T>, parent
       const error = new ModelTimeout();
       reject(error);
       controller.abort(error);
-    }, 15_000);
+    }, waitMs);
   });
   try { return await Promise.race([work(controller.signal), stopped]); }
   finally {
@@ -152,7 +153,7 @@ async function prepareStream(model: Model, options: Call, parent: AbortSignal | 
       try {
         parent?.throwIfAborted();
         if (buffered.length) { controller.enqueue(buffered.shift()!); return; }
-        const part = await deadline(() => reader.read(), parent);
+        const part = await reader.read();
         parent?.throwIfAborted();
         if (part.done) { cleanup(); controller.close(); return; }
         if (part.value.type === 'error') throw part.value.error;
@@ -172,7 +173,7 @@ export function createRouter(candidates: Candidate[], now: () => number = Date.n
   async function run<T>(options: Call, invoke: (model: Model, input: Call, failed: (error: unknown) => void) => PromiseLike<T>): Promise<T> {
     options.abortSignal?.throwIfAborted();
     const origin = lastUsed ?? models[0]?.id;
-    for (const candidate of models) {
+    for (const [index, candidate] of models.entries()) {
       if (candidate.readyAt > now()) continue;
       const input = portableCall(options, candidate.model, origin !== candidate.id);
       for (const [provider, defaults] of Object.entries(candidate.providerOptions ?? {})) {
@@ -183,7 +184,7 @@ export function createRouter(candidates: Candidate[], now: () => number = Date.n
         candidate.readyAt = restUntil(error, now());
       };
       try {
-        const result = await deadline((signal) => invoke(candidate.model, { ...input, abortSignal: signal }, failed), options.abortSignal);
+        const result = await deadline((signal) => invoke(candidate.model, { ...input, abortSignal: signal }, failed), options.abortSignal, index === 0 ? 7000 : 10_000);
         lastUsed = candidate.id;
         return result;
       } catch (error) {
