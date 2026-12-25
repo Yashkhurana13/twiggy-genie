@@ -6,9 +6,9 @@ import type { GenieEvent } from '@/genie/events';
 import { dish, restaurant, cart, profile } from '../components/fixtures';
 
 const reason = 'No chicken biryani is sold in Delhi. Ask the user whether to try a different dish.';
-function setup(match: (args: Record<string, unknown>) => boolean) {
+function setup(match: (args: Record<string, unknown>) => boolean, text = 'chicken biryani, budget 500, 450 per plate, within 30 minutes, no peanuts') {
   const state = freshConversation();
-  state.messages = [{ role: 'user', text: 'chicken biryani, budget 500, 450 per plate, within 30 minutes, no peanuts' }];
+  state.messages = [{ role: 'user', text }];
   readTurnRules(state, state.messages[0].text);
   const events: GenieEvent[] = [];
   const call = vi.fn(async (_name: string, args: Record<string, unknown>) => ({
@@ -70,9 +70,9 @@ describe('empty-search alternatives', () => {
     expect(JSON.stringify(result)).not.toContain('D20');
   });
   it('also widens a cuisine-only empty search, but never retries an unqualified search', async () => {
-    const s = setup(args => !args.cuisine);
+    const s = setup(args => !args.cuisine, 'Seafood');
     await s.tools.call('search_restaurants', { cuisine: 'Seafood' }); expect(s.call).toHaveBeenCalledTimes(2);
-    const empty = setup(() => false); await empty.tools.call('search_restaurants', {}); expect(empty.call).toHaveBeenCalledTimes(1);
+    const empty = setup(() => false, ''); await empty.tools.call('search_restaurants', {}); expect(empty.call).toHaveBeenCalledTimes(1);
   });
   it.each(['english', 'hinglish', 'hindi'] as const)('Basic mode has its own search allowance and explains alternatives in %s without adding them', async language => {
     const s = setup(args => !args.query && !args.cuisine); s.state.language = language; s.tools.searchFailures = 2;

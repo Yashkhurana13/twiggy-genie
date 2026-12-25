@@ -26,6 +26,12 @@ export function partialSearchReply(feedback: Feedback | null, city: string, lang
     : language === 'hinglish' ? `${city} mein ${safe ?? 'woh'} nahi mila. Yeh sabse nazdeeki options hain.`
       : `I couldn't find ${safe ?? 'that one'} in ${city}. These are the closest matches.`;
 }
+export function unmatchedCardsReply(name: string, city: string, language: ReplyLanguage): string {
+  const safe = ordinaryName(name) ? name : 'that one';
+  return language === 'hindi' ? `${city} में इन डिश में ${safe} नहीं मिला। ये कुछ दूसरी डिश हैं।`
+    : language === 'hinglish' ? `${city} mein in dishes mein ${safe} nahi mila. Yeh kuch aur dishes hain.`
+      : `I couldn't find ${safe} among these dishes in ${city}. Here are some other dishes.`;
+}
 export function alternativeSearchReply(feedback: Feedback | null, city: string, language: ReplyLanguage, request = '', alternatives = true): string | null {
   const missing = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
   const blocked = /^(.+) is sold in [^.]+, but (?:it doesn't fit the user's diet or allergies|([a-z_]+) removes it)\./.exec(feedback?.reason ?? '');

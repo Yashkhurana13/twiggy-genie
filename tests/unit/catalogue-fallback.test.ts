@@ -250,6 +250,12 @@ it.each([
   rows = [row('Chicken Biryani')];
   const result = await searchRestaurants(p, { query: 'chicken biryani', ...filter });
   const name = Object.keys(filter)[0];
+  if (name === 'cuisine') {
+    expect(result.restaurants[0]?.dishes[0].name).toBe('Chicken Biryani');
+    expect(result.reason).toBe("Ignored cuisine 'Desserts' because it hid chicken biryani.");
+    expect(result.relax_filter).toBeNull();
+    return;
+  }
   expect(result.restaurants).toEqual([]);
   expect(result.reason).toBe(`Chicken biryani is sold in Bengaluru, but ${name} removes it.`);
   expect(result.relax_filter).toBe(name);
@@ -305,4 +311,42 @@ it('lets Genie retain dishes and a reason without treating the result as empty',
   expect(output).toMatchObject({ dishes: [expect.objectContaining({ name: 'Paneer Tikka' })], reason: result.reason, alternatives: [] });
   expect(genie.searchFailures).toBe(0);
   expect(genie.nothingFound).toBe(false);
+});
+
+
+it.each(['Dosa', 'Chaat', 'Mysore'])('ignores only cuisine %s when it hides a sold named dish', async cuisine => {
+  rows = [row('Mysore Masala Dosa')];
+  const result = await searchRestaurants(p, { query: 'Mysore Masala Dosa', cuisine });
+  expect(result.restaurants[0]?.dishes.map(d => d.name)).toEqual(['Mysore Masala Dosa']);
+  expect(result.reason).toBe(`Ignored cuisine '${cuisine}' because it hid Mysore Masala Dosa.`);
+  expect(result.relax_filter).toBeNull();
+});
+
+it('ignores a conflicting cuisine for a named restaurant, but keeps cuisine-only searches strict', async () => {
+  rows = [row('Masala Dosa')];
+  const result = await searchRestaurants(p, { query: 'Dosa Junction 7', cuisine: 'Dosa' });
+  expect(result.restaurants[0]?.restaurant.name).toBe('Dosa Junction 7');
+  expect(result.reason).toBe("Ignored cuisine 'Dosa' because it hid Dosa Junction 7.");
+  expect(result.relax_filter).toBeNull();
+  expect((await searchRestaurants(p, { cuisine: 'Dosa' })).restaurants).toEqual([]);
+  expect((await searchRestaurants(p, { query: 'South Indian', cuisine: 'Dosa' })).restaurants).toEqual([]);
+});
+
+it.each([
+  { max_price: 0 }, { max_total: 0 }, { min_spice: 5 }, { max_spice: 0 },
+  { min_rating: 5 }, { max_eta_minutes: 0 }, { exclude_allergens: ['gluten'] }, { diet: 'jain' },
+])('does not ignore other filters while repairing cuisine: %j', async filter => {
+  rows = [row('Mysore Masala Dosa')];
+  const result = await searchRestaurants(p, { query: 'Mysore Masala Dosa', cuisine: 'Dosa', ...filter });
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).not.toMatch(/^Ignored cuisine/);
+});
+
+it('does not repair cuisine across city, closure, profile diet or profile allergy boundaries', async () => {
+  rows = [row('Mysore Masala Dosa')];
+  for (const customer of [{ ...p, city: 'Delhi' as const }, { ...p, allergens: ['gluten' as const] }, { ...p, diet: 'jain' as const }]) {
+    expect((await searchRestaurants(customer, { query: 'Mysore Masala Dosa', cuisine: 'Dosa' })).restaurants).toEqual([]);
+  }
+  rows[0].restaurant = { ...junction, is_open: false };
+  expect((await searchRestaurants(p, { query: 'Mysore Masala Dosa', cuisine: 'Dosa' })).restaurants).toEqual([]);
 });

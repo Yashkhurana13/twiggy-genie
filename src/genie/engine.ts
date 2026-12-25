@@ -279,6 +279,7 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
       options: named.map(({ row }) => ({ dish_id: row.dish.id, reason: tools.lines.reason })),
     });
   }
+  await tools.showRequestedOptions();
   if (!tools.ended) for (const block of safeBlocks) await prose(block);
   if (tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !tools.state.pending) await showSearchOptions(tools, []);
   if (structured && !tools.ended && !tools.cartChanged && !tools.state.pending) {
