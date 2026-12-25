@@ -3,6 +3,10 @@ import { runTurn } from '@/genie/engine';
 import { AppError } from '@/core/errors';
 import { searchRestaurants } from '@/core/catalogue';
 import { db } from '@/db/client';
+import { DishOut, RestaurantOut } from '@/core/schemas';
+import type { Profile } from '@/core/types';
+import restaurantData from '../../data/restaurants.json';
+import dishData from '../../data/dishes.json';
 import { freshConversation, type Conversation } from '@/genie/conversation';
 import { AllModelsBusy } from '@/genie/model-router';
 import type { GenieEvent } from '@/genie/events';
@@ -56,6 +60,91 @@ beforeEach(() => {
   mocks.open.mockResolvedValue(connection);
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+describe('Genie searches through the real catalogue', () => {
+  it('names missing Delhi chicken biryani when all models are busy', async () => {
+    const p: Profile = { ...profile, city: 'Delhi', diet: 'nonveg', allergens: [], defaultBudget: null };
+    const rows = dishData.map(d => {
+      const owner = restaurantData.find(r => r.id === d.restaurant_id)!;
+      return { dish: { ...DishOut.parse(d), extra_allergens: [] }, restaurant: { ...owner, city: RestaurantOut.parse({ ...owner, summary: '', deliverable: true }).city } };
+    });
+    vi.spyOn(db, 'select').mockReturnValue({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: async () => rows }) }) }) } as unknown as ReturnType<typeof db.select>);
+    const searches: unknown[] = [];
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.call = async (name: string, args: Record<string, unknown>) => {
+      if (name !== 'search_restaurants') return actual(name, args);
+      const result = await searchRestaurants(p, args);
+      searches.push({ args, reason: result.reason, count: result.restaurants.length });
+      return result;
+    };
+    const events: GenieEvent[] = [];
+    for await (const event of runTurn(p, { text: 'chicken biryani', via: 'typed' }, { origin: 'http://127.0.0.1:3000', model: scriptedModel([{ fail: new AllModelsBusy() }]).model })) events.push(event);
+    expect(events.filter(e => e.type === 'text').map(e => e.text).join(' '), JSON.stringify(searches)).toBe("I couldn't find chicken biryani in Delhi. These are the closest matches.");
+    expect(events.some(e => e.type === 'options')).toBe(true);
+    expect(realCart.items).toEqual([]);
+  });
+
+  describe.each(['ai', 'basic'] as const)('%s mode', mode => {
+    describe.each(['english', 'hinglish', 'hindi'] as const)('%s replies', language => {
+      it.each([
+        ['unrelated', false, 'none', 'chicken biryani'],
+        ['missing with budget', false, 'budget', 'chicken biryani'],
+        ['missing with diet', false, 'diet', 'chicken biryani'],
+        ['missing with allergy', false, 'allergy', 'chicken biryani'],
+        ['missing restaurant with budget', false, 'budget', 'Spice House 7'],
+        ['sold but over budget', true, 'budget', 'chicken biryani'],
+        ['sold but diet blocked', true, 'diet', 'chicken biryani'],
+        ['sold but allergy blocked', true, 'allergy', 'chicken biryani'],
+        ['sold but blocked with partial options', true, 'partial', 'chicken biryani'],
+      ] as const)('names the request honestly: %s', async (_case, sold, limit, name) => {
+        state.language = language;
+        const p: Profile = { ...profile, city: 'Delhi', diet: limit === 'diet' || limit === 'partial' ? 'veg' : 'nonveg', allergens: limit === 'allergy' ? ['egg'] : [], defaultBudget: null };
+        const owner = { ...restaurant, city: 'Delhi' as const, lat: p.lat, lng: p.lng };
+        const rows = [
+          { dish: { ...dish, id: 'safe', name: 'Plain Dosa', price: 50, allergens: [], extra_allergens: [] }, restaurant: owner },
+          ...(_case === 'unrelated' || name === 'Spice House 7' ? [] : [{ dish: { ...dish, id: 'chicken', name: sold ? 'Chicken Biryani' : 'Butter Chicken', veg_type: 'nonveg', price: 300, allergens: ['egg'], extra_allergens: [] }, restaurant: owner }]),
+          ...(limit === 'partial' ? [{ dish: { ...dish, id: 'partial', name: 'Veg Biryani', price: 50, allergens: [], extra_allergens: [] }, restaurant: owner }] : []),
+        ];
+        vi.spyOn(db, 'select').mockReturnValue({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: async () => rows }) }) }) } as unknown as ReturnType<typeof db.select>);
+        realCart = { ...cart, restaurant: null, items: [], total: 0, rules: { diets: [], allergens: [], max_total: null } };
+        const connection = await mocks.open(); const actual = connection.call;
+        connection.call = async (tool: string, args: Record<string, unknown>) => {
+          if (tool === 'search_restaurants') return searchRestaurants(p, args);
+          return actual(tool, args);
+        };
+        const request = { english: name === 'Spice House 7' ? `Order from ${name}` : name, hinglish: `mujhe ${name} chahiye`, hindi: `मुझे ${name} चाहिए` }[language];
+        const text = request + (limit === 'budget' ? ', budget 100' : '');
+        const fake = scriptedModel(mode === 'basic' ? [{ fail: new AllModelsBusy() }] : [
+          { calls: [{ name: 'search_restaurants', input: { query: name } }] },
+          sold && limit === 'budget' ? { calls: [{ name: 'add_to_cart', input: { dish_id: 'safe' } }] }
+            : !sold && limit === 'budget' ? { calls: [{ name: 'show_options', input: { message: 'Choose one of these options.', options: [{ dish_id: 'safe', reason: 'A different dish.' }] } }] }
+              : { text: sold ? "I couldn't find that dish. Choose something else." : 'Choose one of these options.' },
+        ]);
+        const events: GenieEvent[] = [];
+        for await (const event of runTurn(p, { text, via: 'typed' }, { origin: 'http://127.0.0.1:3000', model: fake.model })) events.push(event);
+        const spoken = events.filter(e => e.type === 'text').map(e => e.text).join(' ');
+        expect(spoken).toContain(name); expect(spoken).toContain('Delhi');
+        if (sold) {
+          expect(spoken).not.toMatch(/couldn.t find|nahi mila|नहीं मिला/);
+          expect(spoken).toMatch(language === 'hindi' ? /सीमाओं|खानपान|एलर्जी|बजट/ : language === 'hinglish' ? /limit|diet|allerg|budget/ : /limits|diet|allerg|budget/);
+        } else {
+          expect(spoken).toContain(language === 'english' ? `I couldn't find ${name} in Delhi.` : language === 'hinglish' ? `Delhi mein ${name} nahi mila.` : `Delhi में ${name} नहीं मिला।`);
+          expect(spoken).toContain(language === 'english' ? 'Here are some other dishes.' : language === 'hinglish' ? 'Yeh kuch aur dishes hain.' : 'ये कुछ दूसरी डिश हैं।');
+        }
+        const options = events.find(e => e.type === 'options');
+        expect(options?.type === 'options' && options.options.length).toBeGreaterThan(0);
+        if (options?.type === 'options') for (const row of options.options) {
+          expect(row.restaurant.is_open).toBe(true);
+          if (p.diet === 'veg') expect(row.dish.veg_type).toBe('veg');
+          if (p.allergens.length) expect(row.dish.allergens).not.toContain('egg');
+          if (limit === 'budget') expect(row.dish.price).toBeLessThanOrEqual(100);
+        }
+        expect(realCart.items).toEqual([]);
+        expect(events.some(e => e.type === 'error' || e.type === 'preview')).toBe(false);
+      });
+    });
+  });
+});
 
 describe('Genie turn coordinator with the actual AI SDK', () => {
   it.each([

@@ -234,7 +234,7 @@ it('explains price and diet constraints when considering partial matches', async
   expect(priced.relax_filter).toBe('max_price');
   const vegetarian = await searchRestaurants({ ...profile, city: 'Hyderabad' }, { query: 'chicken biryani' });
   expect(vegetarian.restaurants.length).toBeGreaterThan(0);
-  expect(vegetarian.reason).toMatch(/exact match/i);
+  expect(vegetarian.reason).toMatch(/chicken biryani.*blocked by your search limits/i);
   for (const entry of vegetarian.restaurants) for (const found of entry.dishes) {
     expect(found.veg_type).toBe('veg');
     expect(found.allergens).not.toContain('peanut');
