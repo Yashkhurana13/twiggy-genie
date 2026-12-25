@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db, type Db, type Tx } from '../db/client';
 import { dishes, restaurants } from '../db/schema';
 import { AppError } from './errors';
+import { allergenAliases } from './allergens';
 import { cartEta, distanceKm } from './eta';
 import { checkDish, mergeRules } from './guardrails';
 import { CartOut, DishOut, RestaurantOut } from './schemas';
@@ -109,6 +110,11 @@ type Catalogue = Awaited<ReturnType<typeof readCatalogue>>;
 function withoutQuantities(tokens: string[], rows: Catalogue): string[] {
   const protectedIndices = new Set<number>();
   const requested = tokens.map(normaliseWord);
+  for (let i = 1; i < requested.length; i++) {
+    const previous = requested[i - 1];
+    if (/^\d+$/.test(requested[i]) && (protectedIndices.has(i - 1)
+      || (/^[\p{L}\p{M}]+$/u.test(previous) && !genericWords.has(previous) && !quantityWords.has(previous) && !modifiers.has(previous)))) protectedIndices.add(i);
+  }
   for (const name of new Set(rows.map(({ restaurant }) => restaurant.name))) {
     const named = words(name).filter(word => !/^\d+$/.test(word));
     for (let i = 0; i < requested.length; i++) {
@@ -137,12 +143,14 @@ function withoutRestaurant(query: string, name: string): string {
   return surface.join(' ');
 }
 
-function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean; named: Restaurant[] } {
+function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean; named: Restaurant[]; excluded: string[] } {
   // Unsupported ingredient exclusions must never become positive search terms.
   let excluding = false;
-  const positive = withoutQuantities(queryWords(f.query ?? '').filter((word) => {
+  const excluded: string[] = [];
+  const positive = withoutQuantities(queryWords(f.query ?? '').filter((word, i, tokens) => {
     const normalised = normaliseWord(word);
-    if (normalised === 'without' || normalised === 'no') {
+    if (['without', 'no', 'bina', 'बिना'].includes(normalised)) {
+      if (tokens[i + 1]) excluded.push(tokens[i + 1]);
       excluding = true;
       return false;
     }
@@ -175,6 +183,7 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
     },
     jain: hints.includes('jain'),
     named: namedRestaurants,
+    excluded,
   };
 }
 
@@ -270,11 +279,17 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
   f = query.filters;
   const baseRules = mergeRules(NO_RULES, query.jain ? { diet: 'jain' } : {});
   const rules = mergeRules(baseRules, f);
+  const exclusions = query.excluded.map(word => ({
+    word: normaliseWord(word),
+    allergens: Object.hasOwn(allergenAliases, word.toLowerCase()) ? allergenAliases[word.toLowerCase()] : [],
+  }));
+  const excluded = (dish: DishOut) => exclusions.some(({ word, allergens }) => words(dish.name).includes(word)
+    || allergens.some(allergen => dish.allergens.includes(allergen) || (allergen === 'egg' && dish.veg_type === 'egg')));
   const originalQuery = f.query;
   const food = query.named.length ? withoutRestaurant(originalQuery ?? '', query.named[0].name) : originalQuery ?? '';
   let partial = false;
   let reason: string | null = null;
-  const find = () => rows.filter(({ dish, restaurant }) => matches(p, rules, f, dish, restaurant, partial))
+  const find = () => rows.filter(({ dish, restaurant }) => !excluded(dish) && matches(p, rules, f, dish, restaurant, partial))
     .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query, partial), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
   let found = find();
   // Numbers remaining after quantity removal identify a restaurant; don't repair a conflicting id.
@@ -319,6 +334,10 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
     Object.assign(result, explainEmpty(p, f, baseRules, rows, partial));
     if (query.named.length === 1 && food && !rows.some(({ dish, restaurant }) => textRank(dish, restaurant, f.query, partial) > 0)) {
       result.reason = `${query.named[0].name} doesn't sell ${food}.`;
+    }
+    if (rows.some(({ dish, restaurant }) => excluded(dish) && matches(p, rules, f, dish, restaurant, partial))) {
+      result.reason = `No matching dishes are available in ${p.city} after excluding ${query.excluded.join(', ')}.`;
+      result.relax_filter = 'query';
     }
   }
   return result;

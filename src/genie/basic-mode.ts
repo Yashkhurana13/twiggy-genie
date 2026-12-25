@@ -13,7 +13,7 @@ const words = {
 
 async function search(tools: TurnTools, filters: Record<string, unknown>): Promise<SavedDish[]> {
   await tools.call('search_restaurants', { limit: 20, ...filters }, 'basic');
-  return tools.lastSearch;
+  return tools.ended ? [] : tools.lastSearch;
 }
 async function choose(tools: TurnTools, row: SavedDish, quantity: number): Promise<void> {
   await tools.call('add_to_cart', { dish_id: row.dish.id, quantity });
@@ -21,6 +21,7 @@ async function choose(tools: TurnTools, row: SavedDish, quantity: number): Promi
   await tools.preview(); tools.confirm();
 }
 export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Promise<void> {
+  if (tools.ended) return;
   const text = words[tools.state.language];
   if (!rows.length) {
     if (!alreadySaidUnavailable(tools.state.searchFeedback, tools.replies)) tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);

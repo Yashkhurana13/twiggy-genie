@@ -82,6 +82,52 @@ it('keeps positive with ingredients and profile allergens enforced', async () =>
   expect(result.restaurants[0]?.dishes.map(d => d.name)).toEqual(['Masala Dosa']);
 });
 
+it.each(['without', 'no', 'bina', 'बिना'])('excludes named egg dishes, egg types and egg allergens after %s', async marker => {
+  rows = [row('Veg Biryani', 'safe'), row('Egg Biryani (Regular)', 'named'),
+    row('Special Biryani', 'type'), row('House Biryani', 'allergen'), row('Eggplant Biryani', 'word-boundary')];
+  rows[2].dish.veg_type = 'egg';
+  rows[3].dish.allergens = ['egg'];
+  const result = await searchRestaurants(p, { query: `biryani ${marker} egg` });
+  expect(result.restaurants.flatMap(entry => entry.dishes.map(d => d.id))).toEqual(['safe', 'word-boundary']);
+  expect(result.profile_rules).toEqual({ diet: 'nonveg', allergens: [] });
+  expect(result.rules.allergens).toEqual([]);
+  expect(p.allergens).toEqual([]);
+});
+
+it.each([
+  ['peanut', 'peanut'], ['peanuts', 'peanut'], ['milk', 'dairy'], ['gluten', 'gluten'],
+  ['soy', 'soy'], ['fish', 'fish'], ['shellfish', 'shellfish'], ['cashew', 'tree_nut'], ['अंडा', 'egg'],
+] as const)('excludes the known allergen word %s even without it in the dish name', async (word, allergen) => {
+  rows = [row('Plain Biryani', 'safe'), row('Special Biryani', 'blocked')];
+  rows[0].dish.allergens = []; rows[1].dish.allergens = [allergen];
+  const result = await searchRestaurants(p, { query: `biryani without ${word}` });
+  expect(result.restaurants.flatMap(entry => entry.dishes.map(d => d.id))).toEqual(['safe']);
+  expect(result.rules.allergens).toEqual([]);
+});
+
+it('ignores unknown exclusions but enforces known name exclusions through fallback and safety filters', async () => {
+  rows = [row('Veg Biryani', 'safe'), row('Chicken Biryani', 'excluded'), row('Veg Biryani', 'meat'),
+    row('Veg Biryani', 'allergy'), row('Veg Biryani', 'closed', { ...junction, id: 'closed', is_open: false })];
+  rows[2].dish.veg_type = 'nonveg'; rows[3].dish.allergens = ['peanut'];
+  expect(await searchRestaurants(profile, { query: 'biryani without onion' })).toEqual(await searchRestaurants(profile, { query: 'biryani' }));
+  const result = await searchRestaurants(profile, { query: 'biryani sushi without chicken' });
+  expect(result.restaurants.flatMap(entry => entry.dishes.map(d => d.id))).toEqual(['safe']);
+  expect(result.reason).toMatch(/No exact match/);
+});
+
+it('returns an explicit exclusion reason when every matching dish is excluded', async () => {
+  rows = [row('Egg Biryani (Regular)'), row('Masala Dosa')];
+  const result = await searchRestaurants(p, { query: 'biryani without egg' });
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).toMatch(/No matching dishes.*exclud.*egg/i);
+});
+
+it('retains a number after an unknown name instead of treating it as a quantity', async () => {
+  const result = await searchRestaurants(p, { query: 'Order from Spice House 7' });
+  expect(result.restaurants).toEqual([]);
+  expect(result.reason).toBe('No Spice House 7 is sold in Bengaluru. Ask the user whether to try a different dish.');
+});
+
 it.each(['The Place', 'Food for Me', 'House of Dosa', 'से में'])('retains joining words in the restaurant name %s', async (name) => {
   rows = [row('Rasmalai', 'named', { ...junction, name }), row('Rasmalai', 'other', { ...junction, id: 'other', name: 'Other Shop', rating: 5 })];
   const result = await searchRestaurants(p, { query: `Rasmalai from ${name}` });
