@@ -1,4 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/server';
+import { errorFields, log, requestId, withRequestLog } from '@/lib/log';
 import { authenticate } from '@/core/auth';
 import { AppError } from '@/core/errors';
 import { checkUserLimit } from '@/lib/http';
@@ -17,28 +18,38 @@ function cors(response: Response): Response {
   return response;
 }
 
-export async function POST(request: Request): Promise<Response> {
+export function POST(request: Request): Promise<Response> {
+  return withRequestLog(request, () => handlePost(request));
+}
+
+async function handlePost(request: Request): Promise<Response> {
+  const id = requestId(request);
+  const respond = (response: Response) => {
+    response.headers.set('x-request-id', id);
+    if (response.status >= 400 && response.status < 500) log('warn', 'mcp.error', { route: '/mcp', status: response.status }, id);
+    return cors(response);
+  };
   try {
     const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
     const user = token ? await authenticate(token) : null;
     if (!token || !user || !['mcp', 'eval', 'internal'].includes(user.kind)) {
-      return cors(Response.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer token is required.', next_step: 'Create an MCP or eval token.' } }, { status: 401, headers: { 'www-authenticate': 'Bearer' } }));
+      return respond(Response.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer token is required.', next_step: 'Create an MCP or eval token.' } }, { status: 401, headers: { 'www-authenticate': 'Bearer' } }));
     }
     await checkUserLimit(user.profile.userId);
-    const server = createServer(user.profile);
+    const server = createServer(user.profile, id);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
       await server.connect(transport);
-      return cors(await transport.handleRequest(request, { authInfo: { token, clientId: user.profile.userId, scopes: [] } }));
+      return respond(await transport.handleRequest(request, { authInfo: { token, clientId: user.profile.userId, scopes: [] } }));
     } finally {
       await server.close();
     }
   } catch (error) {
     if (error instanceof AppError && error.code === 'RATE_LIMITED') {
-      return cors(Response.json({ error: { code: error.code, message: error.message, next_step: error.nextStep } }, { status: 429, headers: { 'retry-after': String(error.retryAfter ?? 600) } }));
+      return respond(Response.json({ error: { code: error.code, message: error.message, next_step: error.nextStep } }, { status: 429, headers: { 'retry-after': String(error.retryAfter ?? 600) } }));
     }
-    console.error('MCP request failed.');
-    return cors(Response.json({ error: { code: 'INTERNAL_ERROR', message: 'Request could not be completed.', next_step: 'Try again shortly.' } }, { status: 500 }));
+    log('error', 'mcp.error', { route: '/mcp', ...errorFields(error) }, id);
+    return respond(Response.json({ error: { code: 'INTERNAL_ERROR', message: 'Request could not be completed.', next_step: 'Try again shortly.' } }, { status: 500 }));
   }
 }
 

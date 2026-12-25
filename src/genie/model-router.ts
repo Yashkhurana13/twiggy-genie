@@ -1,3 +1,4 @@
+import { errorFields, log, modelFields } from '@/lib/log';
 import { APICallError, type LanguageModel } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createGroq } from '@ai-sdk/groq';
@@ -180,7 +181,7 @@ export function createRouter(candidates: Candidate[], now: () => number = Date.n
         input.providerOptions = { ...input.providerOptions, [provider]: { ...defaults, ...input.providerOptions?.[provider] } };
       }
       const failed = (error: unknown) => {
-        console.warn({ model: candidate.id, status: APICallError.isInstance(error) ? error.statusCode ?? null : null });
+        log('warn', 'model.error', { ...modelFields(candidate.id), ...errorFields(error), ...(APICallError.isInstance(error) && error.statusCode ? { status: error.statusCode } : {}) });
         candidate.readyAt = restUntil(error, now());
       };
       try {

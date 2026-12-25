@@ -1,3 +1,4 @@
+import { errorFields, log, type RequestId } from '@/lib/log';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { searchRestaurants, getMenu } from '@/core/catalogue';
@@ -33,7 +34,7 @@ function orderText(order: OrderOut): string {
   ].join('\n');
 }
 
-export function createServer(profile: Profile): McpServer {
+export function createServer(profile: Profile, id?: RequestId): McpServer {
   const server = new McpServer({ name: 'twiggy-genie', version: '1.0.0' });
 
   function register<I, O extends Record<string, unknown>>(
@@ -50,7 +51,7 @@ export function createServer(profile: Profile): McpServer {
         const failure = error instanceof AppError
           ? { code: error.code, message: error.message, next_step: error.nextStep }
           : { code: 'INTERNAL_ERROR', message: 'Request could not be completed.', next_step: 'Try again shortly.' };
-        if (!(error instanceof AppError)) console.error('MCP tool failed.');
+        if (!(error instanceof AppError)) log('error', 'mcp.tool.error', { route: '/mcp', ...errorFields(error) }, id);
         // Some clients validate structuredContent against the success schema even on errors.
         return { isError: true, content: [{ type: 'text', text: JSON.stringify(failure) }] };
       }
