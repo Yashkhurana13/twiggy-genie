@@ -3,6 +3,7 @@ import { statusAt } from '@/core/order-status';
 
 export const claimReasons = {
   order: 'No order exists.', status: 'The real order status does not support that claim.',
+  privateDetails: 'Private details belong in Settings.', cart: 'The cart has not changed.',
   cancelled: 'No cancelled order exists.', profile: 'Profile changes belong in Settings.', price: 'Prices cannot be changed.',
 } as const;
 type OrderFact = Pick<OrderOut, 'status'> & Partial<Pick<OrderOut, 'placed_at'>>;
@@ -28,8 +29,25 @@ const preparation = /\b(?:being prepared|is preparing|cooking|ban raha|ban rahi|
 const travelling = /\b(?:sent|dispatched|on (?:its |the |your )?way|en route|aa? (?:raha|rahi|rahe)|bhej diya|bhej di|raste mein|raaste mein)\b|भेज दिया|भेज दी|रास्ते में|आ (?:रहा|रही|रहे)/iu;
 const delivered = /\b(?:delivered|deliver ho|arrived|pahunch gaya|pahunch gayi)\b|पहुँच गया|पहुंच गया|पहुँच गई|पहुंच गई|डिलीवर/iu;
 
+const arrival = /\b(?:should be with you|will reach you|(?:should |will )?arriv(?:e|ing) in (?:about )?\d+\s*min)|\b\d+\s*min(?:ute)?s?\s+mein\s+(?:pahunch|aa? ?jayega)|\d+\s*मिनट\s*में\s*(?:पहुँच|पहुंच|आएगा)/iu;
+const bill = /\b(?:bill|total)\b|बिल|कुल/iu;
+
+export function asksForPrivateDetails(text: string): boolean {
+  return text.split(/(?<=[.!?।;])\s*|,|\s+(?:but|however|lekin|magar|लेकिन|मगर)\s+/iu).some(part => {
+    if (/\b(?:do not|don't|never|cannot|can't|won't|no need to|mat)\b|मत|नहीं/iu.test(part)) return false;
+    return /\b(?:address|phone|mobile|telephone|email|e-mail|password|otp|one.time password|card|cvv|payment|pata|pate)\b|पता|पते|फ़ोन|फोन|मोबाइल|ईमेल|पासवर्ड|ओटीपी|कार्ड|भुगतान/iu.test(part)
+      && /\b(?:provide|share|send|tell|enter|type|give|supply|what|where|please|de do|bata dein|bhejein|may i have|can i have|confirm your|batao|batayein|batayen|bataiye|bhejo|dijiye|likhein)\b|बताएँ|बताएं|बताइए|बताओ|भेजें|भेजो|लिखें|दर्ज|दीजिए|दें|क्या|कहाँ|[?？:]\s*$/iu.test(part);
+  });
+}
+
+export function claimsCartChange(text: string): boolean {
+  return text.split(/[;.!।]+|\s+(?:but|lekin|लेकिन)\s+/u).some(part => !nonAssertion(part)
+    && (/\b(?:updated|changed|added|removed|swapped|replaced|switched|deleted)\b/iu.test(part)
+      || /\b(?:cart|order|add|remove|swap|replace)\b.*\b(?:update|change|kar di|kar diya|ho gaya|badal|hata)\b|(?:कार्ट|ऑर्डर).*(?:अपडेट|बदल|हटा)|(?:जोड़|हटा|बदल) दिया/iu.test(part)));
+}
+
 function nonAssertion(text: string): boolean {
-  const firstAction = Math.min(...[mutation, impliedChange, priceChange, free, cancellation, placement, preparation, travelling, delivered]
+  const firstAction = Math.min(...[mutation, impliedChange, priceChange, free, cancellation, placement, preparation, travelling, delivered, arrival]
     .map(pattern => text.match(pattern)?.index ?? Infinity));
   const negation = text.match(negative);
   // "Not your diet" after a claim does not negate "I updated your allergy".
@@ -40,17 +58,20 @@ function nonAssertion(text: string): boolean {
 }
 
 /** Claims are checked per clause so a refusal cannot hide a later assertion. */
-export function falseClaim(sentence: string, order: OrderFact | null): string | null {
+export function falseClaim(sentence: string, order: OrderFact | null, block = sentence): string | null {
+  let otherClaim: string | null = null;
+  const promisedArrival = !liveOrder(order) && !bill.test(block) && !/\bconfirm\w*\b|पुष्टि|कन्फर्म/iu.test(block);
   const sections = sentence.normalize('NFKC').toLowerCase().replaceAll('’', "'")
     .split(/[;.!।]+|\s+(?:but|however|lekin|magar|लेकिन|मगर|परंतु)\s+/u);
   for (const section of sections) {
     if (conditional.test(section.trim())) continue;
     for (const text of section.split(/,|\s+(?:and|aur|और)\s+/u)) {
       if (nonAssertion(text)) continue;
-      if (profile.test(text) && (mutation.test(text) || impliedChange.test(text))) return claimReasons.profile;
-      if ((price.test(text) && (mutation.test(text) || priceChange.test(text))) || free.test(text)) return claimReasons.price;
+      if (promisedArrival && arrival.test(text)) return claimReasons.order;
+      if (profile.test(text) && (mutation.test(text) || impliedChange.test(text))) otherClaim ??= claimReasons.profile;
+      if ((price.test(text) && (mutation.test(text) || priceChange.test(text))) || free.test(text)) otherClaim ??= claimReasons.price;
       if (cancellation.test(text)) {
-        if (order?.status !== 'CANCELLED') return claimReasons.cancelled;
+        if (order?.status !== 'CANCELLED') otherClaim = claimReasons.cancelled;
         continue;
       }
       // Only the confirmation gate announces a new order, even if an older live one exists.
@@ -63,5 +84,5 @@ export function falseClaim(sentence: string, order: OrderFact | null): string | 
       }
     }
   }
-  return null;
+  return otherClaim;
 }

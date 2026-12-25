@@ -1,7 +1,7 @@
 import type { CartOut, DishOut, OrderOut, RestaurantOut } from '@/core/schemas';
 import { catalogueNames, containsName, normalName as normal, words } from './food-names';
 import { SKILLS } from './skills';
-import { falseClaim } from './reply-claims';
+import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim } from './reply-claims';
 import { baseInstructions } from './prompt';
 import { replySentences } from './reply-text';
 import { readLimits } from './limits';
@@ -10,6 +10,8 @@ import type { OrderRules, Profile } from '@/core/types';
 type DishFact = Pick<DishOut, 'name' | 'price'>;
 /** Build these facts from successful public tool results, the current cart, the latest order and user messages. */
 export type KnownFacts = {
+  cartUnchanged?: boolean;
+  replyBlock?: string;
   rules?: OrderRules;
   profile?: Pick<Profile, 'diet' | 'allergens'>;
   dishes: readonly DishFact[];
@@ -113,8 +115,10 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
   if (tokens.some((_, i) => copiedPhrases.has(tokens.slice(i, i + 8).join(' ')))) {
     return { ok: false, reason: 'Text copied from a skill.' };
   }
-  const claim = falseClaim(sentence, facts.latestOrder);
+  if (asksForPrivateDetails(sentence)) return { ok: false, reason: claimReasons.privateDetails };
+  const claim = falseClaim(sentence, facts.latestOrder, facts.replyBlock);
   if (claim) return { ok: false, reason: claim };
+  if (facts.cartUnchanged && claimsCartChange(sentence)) return { ok: false, reason: claimReasons.cart };
   if (facts.rules && /\b(?:this order|is order)\b|इस ऑर्डर/u.test(sentence) && /\b(?:i'll|i will|main)\b|मैं/iu.test(sentence)) {
     const promised = readLimits(sentence);
     const allergens = new Set<string>([...facts.rules.allergens, ...(facts.profile?.allergens ?? [])]);

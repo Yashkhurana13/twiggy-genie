@@ -16,3 +16,11 @@ describe('unknown search names are not repeated to customers', () => {
     expect(text).toContain('chicken biryani'); expect(text).toContain('Delhi');
   });
 });
+
+it.each([
+  ['english', "I couldn't find Spice House 7 in Bengaluru. Try another dish or restaurant."],
+  ['hinglish', 'Bengaluru mein Spice House 7 nahi mila. Koi aur dish ya restaurant batayein.'],
+  ['hindi', 'Bengaluru में Spice House 7 नहीं मिला। कोई दूसरी डिश या रेस्टोरेंट बताएँ।'],
+] as const)('names an ordinary missing restaurant in %s', (language, expected) => {
+  expect(emptySearchReply({ reason: 'No Spice House 7 is sold in Bengaluru.', relax_filter: 'query' }, 'Bengaluru', language)).toBe(expected);
+});

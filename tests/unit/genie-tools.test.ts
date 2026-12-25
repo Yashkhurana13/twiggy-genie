@@ -256,3 +256,16 @@ describe('Genie local tools and checked replies', () => {
     expect(s.call.mock.calls.map(([name]) => name)).not.toContain('place_order');
   });
 });
+
+
+it('does not mistake a no-op write, price change or row reorder for changed dishes', async () => {
+  const s = setup();
+  const second = { ...cart.items[0], dish: { ...dish, id: 'D0002', name: 'Plain Dosa' }, quantity: 2 };
+  const tools = new TurnTools({ ...s.tools.settings, cart: { ...cart, items: [...cart.items, second] } });
+  const unchanged = { ...cart, total: 999, items: [second, ...cart.items] };
+  s.call.mockResolvedValueOnce(unchanged).mockResolvedValue({ ...s.preview, ...unchanged });
+  await tools.call('update_cart_item', { dish_id: dish.id, quantity: 1 });
+  tools.say('Your cart has been updated.'); await tools.finishReply();
+  expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Your cart still has 2 × Plain Dosa, 1 × Mysore Masala Dosa.']);
+  expect(s.events.some(e => e.type === 'preview')).toBe(true);
+});

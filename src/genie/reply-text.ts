@@ -81,3 +81,8 @@ export function isEmptyCartText(text: string): boolean {
 export function replySentences(text: string): string[] {
   return (text.match(/[\s\S]+?(?:[.!?।]+(?=\s|$)|$)/gu) ?? []).map(part => part.trim()).filter(part => /[\p{L}\p{N}]/u.test(part));
 }
+
+/** Chat bubbles are plain text, including text supplied to display tools. */
+export function plainReply(text: string): string {
+  return text.replace(/\*\*/g, '').replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, '').replace(/\n+/g, ' ').trim();
+}
