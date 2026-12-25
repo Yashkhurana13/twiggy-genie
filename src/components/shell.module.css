@@ -19,7 +19,7 @@
   .desktopNav { display:none; }
   .page { padding-bottom:calc(64px + env(safe-area-inset-bottom)); }
   .bottomBar { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); position:fixed; bottom:0; left:0; right:0; background:var(--white); border-top:1px solid var(--line); padding:6px 6px calc(6px + env(safe-area-inset-bottom)); z-index:5; font-size:13px; }
-  .bottomBar button { font-size:13px; padding-inline:4px; }
+  .bottomBar button { background:transparent; border:0; font-size:13px; padding-inline:4px; }
   .footer { padding:20px; }
 }
 @media(min-width:761px) { .withGenie .askGenie { display:none; } }

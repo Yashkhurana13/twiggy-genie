@@ -304,7 +304,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         </div>
         {hasNewMessages && <button className="new-messages button secondary" onClick={scrollToNewest}>New messages</button>}
         </div>
-        <Link className="cart-line" href="/cart" onClick={() => { if (window.matchMedia?.('(max-width: 760px)').matches) closeGenie(); }} aria-label={`View cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}>Cart · {cartCount} {cartCount === 1 ? 'item' : 'items'} · <Price value={cart?.total ?? 0} /> · View cart</Link>
+        {cartCount > 0 && <Link className="cart-line" href="/cart" onClick={() => { if (window.matchMedia?.('(max-width: 760px)').matches) closeGenie(); }} aria-label={`View cart, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}`}>Cart · {cartCount} {cartCount === 1 ? 'item' : 'items'} · <Price value={cart?.total ?? 0} /> · View cart</Link>}
         <div className="composer-area"><ErrorNotice message={error} />
           {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}

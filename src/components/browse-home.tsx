@@ -55,9 +55,9 @@ export default function BrowseHome() {
       <div><h1>{q ? `Results for “${q}”` : `Order food in ${city}`}</h1>{user && <p className="muted">Delivering to {city} · <Link href="/account">Change</Link></p>}</div>
       {ready && !user && <label className={styles.city}>City<select value={city} onChange={event => update('city', event.target.value)}>{CITIES.map(name => <option key={name}>{name}</option>)}</select></label>}
     </div>
-    <div className={styles.cuisines} role="group" aria-label="Cuisines">{cuisines.map(name => <button key={name} className={styles.chip} aria-pressed={cuisine === name} onClick={() => update('cuisine', cuisine === name ? null : name)}>{name}</button>)}</div>
+    <div className={styles.cuisines} tabIndex={0} role="group" aria-label="Cuisines">{cuisines.map(name => <button key={name} className={styles.chip} aria-pressed={cuisine === name} onClick={() => update('cuisine', cuisine === name ? null : name)}>{name}</button>)}</div>
     {!q && <button className={styles.banner} aria-label="Ask Genie" onClick={() => openGenie('something spicy under ₹300')}><span><strong>Can&apos;t decide? Ask Genie</strong><span className={styles.bannerDescription}>Try “something spicy under ₹300”.</span></span><span aria-hidden="true">↗</span></button>}
-    <div className={styles.filters} role="group" aria-label="Restaurant filters">{[
+    <div className={styles.filters} tabIndex={0} role="group" aria-label="Restaurant filters">{[
       ['veg_only', 'true', 'Pure veg dishes'], ['min_rating', '4', 'Rating 4 or higher'], ['max_eta_minutes', '30', 'Under 30 minutes'],
     ].map(([key, value, label]) => <button key={key} className={styles.chip} aria-pressed={query.get(key) === value} onClick={() => update(key, query.get(key) === value ? null : value)}>{label}</button>)}</div>
     {resource.loading ? <Skeleton label="Loading restaurants" /> : resource.error ? <div><ErrorNotice message="Restaurants couldn't load. Check your connection and try again." /><button className="button secondary" onClick={resource.retry}>Try again</button></div> : <>

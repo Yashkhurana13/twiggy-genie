@@ -4,7 +4,8 @@
 .heading h1 { margin-bottom:6px; }
 .heading p { margin:0; font-size:14px; }
 .city { min-width:155px; }
-.cuisines,.filters { display:flex; flex-wrap:nowrap; gap:8px; overflow-x:auto; overscroll-behavior-x:contain; scroll-padding-inline:4px; padding:4px; margin:0 -4px 12px; scrollbar-width:thin; }
+.cuisines,.filters { display:flex; flex-wrap:nowrap; gap:8px; overflow-x:auto; overscroll-behavior-x:contain; scroll-padding-inline:4px; padding:4px; margin:0 -4px 12px; scrollbar-width:none; }
+.cuisines::-webkit-scrollbar,.filters::-webkit-scrollbar { display:none; }
 .chip { flex:none; min-height:44px; padding:8px 14px; border:1px solid var(--line); background:var(--white); border-radius:24px; white-space:nowrap; }
 .chip:hover { border-color:var(--aubergine); }
 .chip[aria-pressed=true] { color:var(--white); background:var(--aubergine); border-color:var(--aubergine); }

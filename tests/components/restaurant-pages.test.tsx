@@ -249,7 +249,7 @@ it.each([
   expect(header.querySelector('p')?.textContent?.replace('20 minutes', '')).toContain(`South Indian · ★ 4.5 · 20 min · ${expected}`);
   expect(header.querySelectorAll('p')).toHaveLength(1);
   expect(within(header).getByText('20 minutes', { selector: '.sr-only' })).toBeTruthy();
-  expect(document.title).toBe('Dosa stall');
+  expect(document.title).toBe('Dosa stall · Twiggy');
 });
 
 it.each([

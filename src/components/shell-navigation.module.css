@@ -1,4 +1,4 @@
 .navigation nav a[aria-current=page] { color:var(--aubergine); font-weight:700; text-decoration:underline; text-decoration-thickness:2px; text-underline-offset:6px; }
 .navigation .mobileItem { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; padding:4px; min-width:0; }
-.navigation button.mobileItem[aria-pressed=true] { background:var(--mango); color:var(--ink); border-radius:8px; }
+.navigation button.mobileItem[aria-expanded=true] { color:var(--aubergine); font-weight:700; }
 .navigation button svg { flex-shrink:0; }
