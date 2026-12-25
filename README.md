@@ -36,6 +36,12 @@ Two ways to order the same meal:
 - **On the website:** search for "masala dosa", press **Add**, open the cart, press **Review order**, then **Place order**.
 - **With Genie:** press **Ask Genie**, type "kuch teekha, 300 ke andar", pick a dish, then say "haan" when you see the bill.
 
+### Talk to Genie
+
+Open **Ask Genie**, tap the mic once and speak. Genie answers aloud, shows the dishes, then listens again by itself. Tap while Genie is speaking to interrupt. Your words and the answer also appear as text.
+
+The first time, a short note says where your voice goes: Groq or Google turns it into text. Twiggy doesn't save recordings. Orders above ₹2,000 always need a tap, even in a voice chat.
+
 ### Connect your own AI assistant
 
 1. Sign in and open **Account**.
@@ -149,12 +155,13 @@ We also gave an outside AI only the MCP address and a token, and asked it to sho
 | Protection against prompt injection | Done |
 | Tests with real AI models | Done |
 | Bonus: Hinglish and Hindi | Done |
-| Bonus: voice input | Done, in browsers that support speech recognition |
+| Bonus: voice to voice | Done. Speech to text, Genie, then text to speech, all on free services |
 | Bonus: group orders | Not built |
 
 ## Known limits
 
 - The free AI models allow only a few requests a minute. When they are busy, Genie tries the next model, then Basic mode.
+- Google's free voices allow three replies a minute for each of the three voice models. After that, the browser's own voice reads the reply, and it sounds plainer.
 - An allergy mentioned only in chat, in very unusual words, can be missed. Allergies saved in Account are always enforced.
 - Order tracking is a simulation based on time.
 - The menu data has no vegan label. Genie treats vegan as vegetarian without dairy or egg, and says that it can't check for honey.
@@ -168,6 +175,6 @@ AI tools wrote most of this project.
 | Yash | Chose the direction: one app, free services only, three options instead of one, a Genie that talks like a person, and a strong focus on prompt injection |
 | Claude (Claude Code) | Read the problem statement with Yash, wrote the design, plan and documents, ran the tests, read the results and decided what to fix |
 | Codex | Wrote the application code and tests from those plans |
-| Gemini, and models on Groq | Power Genie while the app is running |
+| Gemini, and models on Groq | Power Genie and the voice chat while the app is running |
 
 Commits written with these tools name them as co-authors.

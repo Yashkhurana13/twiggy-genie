@@ -104,6 +104,33 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 
 **Models:** Gemini 3.5 Flash-Lite, Gemini 3.1 Flash-Lite, then three Groq models. If one is busy or fails before it has said anything, the next one takes over. If all are busy, **Basic mode** answers with ordinary code, so ordering never stops.
 
+## Voice to voice
+
+Voice is a layer around the chat. Spoken words become an ordinary chat message, so every check above applies to them too.
+
+```mermaid
+flowchart LR
+  Mic([User speaks]) --> Stt["/api/voice/transcribe<br/>speech to text"]
+  Stt --> Chat["/api/chat<br/>Genie engine, all checks"]
+  Chat --> Cards[Cards and text on screen]
+  Chat --> Tts["/api/voice/speak<br/>text to speech"]
+  Tts --> Ear([User hears the reply])
+  Ear -.->|mic opens again| Mic
+```
+
+| Step | First choice | If it is busy or fails |
+|---|---|---|
+| Speech to text | Whisper large v3 on Groq | Whisper large v3 turbo, then Gemini, then the browser's own speech recognition |
+| Text to speech | Gemini 3.8 Flash-Lite TTS | Gemini 3.8 Flash TTS, Gemini 3.1 Flash TTS, then the browser's own voice |
+
+Some choices that keep it safe and natural:
+
+- **The speech endpoint accepts no text.** It reads only the user's own latest reply from Genie, which has already passed the reply checks. Nobody can use it to make Genie say something else, or as a free voice service.
+- **Silence is not a message.** Whisper can invent words when nobody speaks. We use its own "no speech" score to drop those.
+- **A spoken yes can't complete a large order.** Above ₹2,000 the user must tap.
+- **Recordings are not saved.** Audio is held in memory, sent to Groq or Google, and dropped. The size limit is 2 MB and the first bytes must match the file type.
+- **Limits:** 80 recordings and 80 spoken replies a day for each user, and 12 a minute.
+
 ## Guardrails
 
 | Risk | What stops it | Where |
@@ -117,7 +144,9 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 | Claims that aren't true, such as "I've updated your allergies" | The sentence is blocked, and code says what really happened | `genie/reply-claims.ts` |
 | Made-up prices, times or dishes | Each sentence is compared with real tool results before it is shown | `genie/reply-check.ts` |
 | Another user's data | Every query is limited to the signed-in user | `src/core` |
-| Another website showing ours in a frame | Browser security headers | `next.config.ts` |
+| Another website showing ours in a frame | Browser security headers | `next.config.ts`, `src/proxy.ts` |
+| Injected scripts | Each page load gets a new code, and the browser runs only scripts that carry it | `src/proxy.ts` |
+| Private data in logs | The logger accepts only a fixed list of fields and values. Messages, names, addresses and keys have no field | `src/lib/log.ts` |
 
 ## Sign-in and tokens
 
@@ -184,4 +213,4 @@ An outside assistant may order without asking again if its user already said som
 - The free Gemini tier allows about 15 requests a minute per model. Heavy use falls back to other models, then to Basic mode.
 - An allergy mentioned in chat in very unusual words can be missed. Allergies saved in Settings are always enforced, so that is the place for them.
 - Vegan isn't in the data. Genie treats it as vegetarian without dairy or egg, and says that honey and similar ingredients can't be checked.
-- Voice input depends on the browser's speech recognition. Typing always works.
+- Google's free voices allow three replies a minute per model. After that the browser's own voice takes over. Typing always works.
