@@ -17,7 +17,7 @@ import { DELETE as clear } from '@/app/api/cart/route';
 
 const context = { params: Promise.resolve({ id: '550e8400-e29b-41d4-a716-446655440000' }) };
 const profile = { userId: 'test-user', name: 'Test', diet: 'nonveg' as const, allergens: [], defaultBudget: null, city: 'Bengaluru' as const, lat: 12.97, lng: 77.59, addressText: 'Home' };
-const cancelled: OrderOut = { id: '550e8400-e29b-41d4-a716-446655440000', status: 'CANCELLED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'CANCELLED', at: '2026-12-25T00:00:01.000Z' }], can_cancel: false };
+const cancelled: OrderOut = { restaurant: { id: 'R001', name: 'Chaat Hub 1' }, id: '550e8400-e29b-41d4-a716-446655440000', status: 'CANCELLED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'CANCELLED', at: '2026-12-25T00:00:01.000Z' }], can_cancel: false };
 
 afterEach(() => { vi.restoreAllMocks(); });
 

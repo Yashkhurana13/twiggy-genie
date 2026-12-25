@@ -1,6 +1,5 @@
 'use client';
 import { useEffect, useId, useRef, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/chat-client';
 import { Button, ErrorNotice, toast } from './ui';
@@ -50,8 +49,8 @@ export default function Landing({ pleaseSignIn = false, next, demoAccount }: { p
   }
   return <main id="main" className={styles.signin}>
     <div className={styles.hero}>
-      <FoodPhoto food="Mysore Masala Dosa" ratio="1 / 1" sizes="(max-width: 760px) 100vw, 50vw" priority />
-      <div className={styles.heroCopy}><Link href="/" className={`wordmark ${styles.wordmark}`}>twiggy</Link><p>Good food,<br />checked for you.</p></div>
+      <FoodPhoto food="Pav Bhaji" ratio="1 / 1" sizes="(max-width: 760px) 100vw, 50vw" priority />
+      <div className={styles.heroCopy}><p>Good food,<br />checked for you.</p></div>
     </div>
     <div className={styles.formSide}>
       <div className={styles.formContent}>

@@ -25,7 +25,7 @@ export async function* mockTurn(input: Turn, signal?: AbortSignal): AsyncGenerat
   if (input.action === 'reject' || (pending && readAnswer(input.text ?? '') === 'no')) { pending = null; yield { type: 'text', text: 'No problem. What else sounds good?' }; }
   else if (input.action === 'confirm' || (pending && readAnswer(input.text ?? '') === 'yes')) {
     pending = null;
-    yield { type: 'order', order: { id: `fixture-order-${++nextOrder}`, status: 'PLACED', items: [{ dish_id: selected.id, name: selected.name, unit_price: selected.price, quantity: 1, line_total: selected.price }], total: selected.price, address: 'Sample address, Bengaluru', eta_minutes: 25, placed_at: new Date().toISOString(), timeline: [{ status: 'PLACED', at: new Date().toISOString() }], can_cancel: false } };
+    yield { type: 'order', order: { restaurant: { id: restaurant.id, name: restaurant.name }, id: `fixture-order-${++nextOrder}`, status: 'PLACED', items: [{ dish_id: selected.id, name: selected.name, unit_price: selected.price, quantity: 1, line_total: selected.price }], total: selected.price, address: 'Sample address, Bengaluru', eta_minutes: 25, placed_at: new Date().toISOString(), timeline: [{ status: 'PLACED', at: new Date().toISOString() }], can_cancel: false } };
     yield { type: 'text', text: 'That’s the sample journey. No real order was sent.' };
   } else if (input.choose_dish_id) {
     pending = null;

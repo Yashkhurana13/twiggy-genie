@@ -7,10 +7,9 @@ import type { OrderOut } from '@/core/schemas';
 import { api, requiresSignIn } from '@/lib/chat-client';
 import { Button, EmptyState, ErrorNotice, Skeleton } from './ui';
 import { useOrderChanges, useStore } from './store';
-import type { OrderCatalogue } from './order-card.catalogue';
 import styles from './orders.module.css';
 import OrderCard, { PastOrderCard } from './order-card';
-export default function Orders({ catalogue }: { catalogue?: OrderCatalogue } = {}) {
+export default function Orders() {
   const router = useRouter();
   const { signInPath } = useStore();
   const [orders, setOrders] = useState<OrderOut[]>([]);
@@ -46,10 +45,10 @@ export default function Orders({ catalogue }: { catalogue?: OrderCatalogue } = {
     {loading ? <Skeleton variant="dish-card" label="Getting your orders…" /> : (!error || orders.length > 0) && <>
       {!orders.length ? <EmptyState title="No orders yet" action={<Link className="button primary" href="/">Browse restaurants</Link>} /> : <>
         <section aria-labelledby="current-orders"><h2 id="current-orders">Current orders</h2>
-          {current.length ? <div className="orders-grid">{current.map(order => <OrderCard key={order.id} order={order} catalogue={catalogue} onChange={update} expanded onSignInRequired={signIn} />)}</div> : <p className="muted">You have no current orders.</p>}
+          {current.length ? <div className="orders-grid">{current.map(order => <OrderCard key={order.id} order={order} onChange={update} expanded summary onSignInRequired={signIn} />)}</div> : <p className="muted">You have no current orders.</p>}
         </section>
         <section aria-labelledby="past-orders"><h2 id="past-orders">Past orders</h2>
-          {past.length ? <div className={styles.history}>{past.map(order => <PastOrderCard key={order.id} order={order} catalogue={catalogue} onSignInRequired={signIn} />)}</div> : <p className="muted">Your past orders will appear here.</p>}
+          {past.length ? <div className={styles.history}>{past.map(order => <PastOrderCard key={order.id} order={order} onSignInRequired={signIn} />)}</div> : <p className="muted">Your past orders will appear here.</p>}
         </section>
       </>}
     </>}

@@ -27,7 +27,7 @@ function cartText(cart: CartOut): string {
 }
 
 function orderText(order: OrderOut): string {
-  return [`Order ${order.id}: ${order.status}. Total ₹${order.total}; ETA ${order.eta_minutes} minutes.`,
+  return [`Restaurant: ${order.restaurant.name} (${order.restaurant.id}).`, `Order ${order.id}: ${order.status}. Total ₹${order.total}; ETA ${order.eta_minutes} minutes.`,
     ...order.items.map((item) => `${item.quantity} × ${item.name} (${item.dish_id}): ₹${item.line_total}`),
     `Address: ${order.address}. ${order.can_cancel ? 'Cancellation is available if requested.' : 'Cancellation is unavailable.'}`,
   ].join('\n');

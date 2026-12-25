@@ -4,14 +4,14 @@
 .left { display:grid; gap:var(--s5); min-width:0; }
 .items,.bill,.address,.empty { border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--s5); background:var(--surface); min-width:0; }
 .restaurant { display:flex; align-items:center; gap:var(--s4); padding-bottom:var(--s5); }
-.restaurantPhoto { flex:0 0 var(--s8); width:var(--s8); border-radius:var(--r-md); }
+.restaurantPhoto { flex:0 0 var(--s8); width:var(--s8); border-radius:var(--r-sm); }
 .restaurant p { font:var(--type-small); color:var(--ink-2); margin:0 0 var(--s1); }
 .restaurant h2 { margin:0; font:var(--type-heading); }
 .restaurant h2 a { text-decoration:none; }
 .addMore { display:inline-flex; align-items:center; gap:var(--s1); min-height:var(--touch-target); color:var(--brand); font:var(--type-label); text-decoration:none; }
 .list { list-style:none; margin:0; padding:0; }
 .list > li { display:grid; grid-template-columns:calc(var(--s7) + var(--s2)) minmax(0,1fr) auto; align-items:start; gap:var(--s4); padding:var(--s5) 0; border-top:1px solid var(--line); }
-.dishPhoto { width:calc(var(--s7) + var(--s2)); border-radius:var(--r-md); }
+.dishPhoto { width:calc(var(--s7) + var(--s2)); border-radius:var(--r-sm); }
 .dishName { display:flex; align-items:baseline; gap:var(--s2); }
 .dish h3 { font:var(--type-label); margin:0; }
 .dish p { font:var(--type-small); color:var(--ink-2); margin:var(--s2) 0; }
@@ -52,7 +52,7 @@
   .checkoutAction { position:fixed; z-index:35; bottom:calc(var(--bottom-bar-height) + env(safe-area-inset-bottom)); inset-inline:0; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:var(--s2) var(--s4); padding:var(--s3) var(--s4); border-top:1px solid var(--line); background:var(--surface); box-shadow:var(--shadow-2); }
   .actionTotal { display:grid; font:var(--type-small); }
   .actionTotal strong { font:var(--type-heading); font-variant-numeric:tabular-nums; }
-  .release { grid-column:1 / -1; margin:0; }
+  .release { grid-column:1 / -1; margin:0; font:var(--type-micro); white-space:nowrap; }
   .mainAction :global(.button) { padding-inline:var(--s3); }
 }
 @media(max-width:360px) { .lineTotal { grid-column:2 / -1; justify-self:end; } .list > li { grid-template-columns:calc(var(--s7) + var(--s2)) minmax(0,1fr); } }

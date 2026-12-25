@@ -72,7 +72,7 @@ export function buildPrompt(skill: SkillName, s: PromptState): string {
   const usual = s.usualOrders?.slice(0, 3).map(({ dish, restaurant, times }) => ({
     id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times,
   })) ?? [];
-  const latestOrder = s.latestOrder ? { id: s.latestOrder.id, status: s.latestOrder.status, total: s.latestOrder.total, eta_minutes: s.latestOrder.eta_minutes } : null;
+  const latestOrder = s.latestOrder ? { id: s.latestOrder.id, restaurant: s.latestOrder.restaurant, status: s.latestOrder.status, total: s.latestOrder.total, eta_minutes: s.latestOrder.eta_minutes } : null;
   const render = () => instructions + '\n\n' + [
     ['PROFILE DATA', profile], ['ORDER RULES DATA', rules], ['CART DATA', cart],
     ['OPTIONS DATA', options], ['LATEST ORDER DATA', latestOrder], ['USUAL ORDERS DATA', usual],

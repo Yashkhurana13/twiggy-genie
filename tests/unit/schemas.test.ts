@@ -39,11 +39,15 @@ it('supports empty carts and preview acknowledgement reasons', () => {
 
 it('represents immutable order lines and status timestamps', () => {
   const order = {
-    id: 'order-id', status: 'PLACED', total: 686, address: 'Profile address', eta_minutes: 20,
+    restaurant: { id: 'R001', name: 'Chaat Hub 1' }, id: 'order-id', status: 'PLACED', total: 686, address: 'Profile address', eta_minutes: 20,
     items: [{ dish_id: 'D0001', name: 'Mysore Masala Dosa', unit_price: 343, quantity: 2, line_total: 686 }],
     placed_at: '2026-12-25T10:00:00.000Z',
     timeline: [{ status: 'PLACED', at: '2026-12-25T10:00:00.000Z' }], can_cancel: true,
   };
-  expect(OrderOut.safeParse(order).success).toBe(true);
+  expect(OrderOut.parse(order)).toEqual(order);
+  const legacy: Partial<typeof order> = { ...order };
+  delete legacy.restaurant;
+  expect(OrderOut.safeParse(legacy).success).toBe(false);
+  expect(OrderOut.safeParse({ ...order, restaurant: { id: 'R001' } }).success).toBe(false);
   expect(OrderOut.safeParse({ ...order, status: 'SHIPPED' }).success).toBe(false);
 });
