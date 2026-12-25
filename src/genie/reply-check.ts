@@ -1,11 +1,17 @@
 import type { CartOut, DishOut, OrderOut, RestaurantOut } from '@/core/schemas';
-import dishData from '../../data/dishes.json';
-import restaurantData from '../../data/restaurants.json';
+import { catalogueNames, containsName, normalName as normal, words } from './food-names';
 import { SKILLS } from './skills';
+import { falseClaim } from './reply-claims';
+import { baseInstructions } from './prompt';
+import { replySentences } from './reply-text';
+import { readLimits } from './limits';
+import type { OrderRules, Profile } from '@/core/types';
 
 type DishFact = Pick<DishOut, 'name' | 'price'>;
 /** Build these facts from successful public tool results, the current cart, the latest order and user messages. */
 export type KnownFacts = {
+  rules?: OrderRules;
+  profile?: Pick<Profile, 'diet' | 'allergens'>;
   dishes: readonly DishFact[];
   restaurants: readonly Pick<RestaurantOut, 'name'>[];
   cart: {
@@ -15,6 +21,7 @@ export type KnownFacts = {
   } | null;
   latestOrder: {
     status: OrderOut['status'];
+    placed_at?: OrderOut['placed_at'];
     items: readonly Pick<OrderOut['items'][number], 'name' | 'unit_price' | 'quantity' | 'line_total'>[];
     total: OrderOut['total'];
   } | null;
@@ -22,26 +29,13 @@ export type KnownFacts = {
   userWords: readonly string[];
 };
 
-function words(text: string): string[] {
-  return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-}
-function nameWords(text: string): string[] {
-  return words(text).map(word => word.length > 3 && /[a-z]s$/.test(word) && !word.endsWith('ss') ? word.slice(0, -1) : word);
-}
-function normal(text: string): string { return ` ${nameWords(text).join(' ')} `; }
-
-function containsName(full: string, short: string): boolean {
-  const wanted = nameWords(short);
-  let index = 0;
-  for (const word of nameWords(full)) if (word === wanted[index]) index++;
-  return index === wanted.length;
-}
-
-// Only names are used as an index. Descriptions and other catalogue fields never enter a prompt or log.
-const catalogueNames = [...new Set([...dishData, ...restaurantData].map(({ name }) => normal(name)))]
-  .sort((a, b) => b.length - a.length);
-const copiedPhrases = new Set(Object.values(SKILLS).flatMap((text) => {
-  const tokens = words(text.split(/\n(?:## Examples\b|User:)/u)[0]);
+const instructions = [
+  ...Object.values(SKILLS).map(text => text.split(/\n(?:## Examples\b|User:)/u)[0].replace(/^#.*$/gm, '')),
+  baseInstructions.data, baseInstructions.replyScope, ...Object.values(baseInstructions.languages),
+];
+const copiedSentences = new Set(instructions.flatMap(replySentences).map(words).filter(tokens => tokens.length >= 3).map(tokens => tokens.join(' ')));
+const copiedPhrases = new Set(instructions.flatMap((text) => {
+  const tokens = words(text);
   return tokens.slice(0, -7).map((_, i) => tokens.slice(i, i + 8).join(' '));
 }));
 
@@ -88,22 +82,6 @@ function mentionsLimit(text: string): boolean {
   return /\b(?:under|below|within|up\s+to|budget|limit|max(?:imum)?|andar|tak|se\s+kam|over|above)\b/i.test(text);
 }
 
-function cancelledClaim(text: string): boolean {
-  return [...text.matchAll(/\bcancel(?:led|ed|\s+kar\s+diya|\s+ho\s+gaya)\b/gi)].some((match) =>
-    !/\b(?:not|never|isn't|wasn't|hasn't|haven't)(?:\s+been)?\s*$/i.test(text.slice(0, match.index)),
-  );
-}
-
-function placedClaim(text: string): boolean {
-  return /\b(?:order\s+(?:(?:has|been|is|was|now|successfully|already)\s+)*(?:placed|confirmed|booked)|placed\s+(?:(?:your|the|an)\s+)?order|order\s+(?:kar\s+diya|ho\s+gaya))\b/i.test(text)
-    || /ऑर्डर\s+(?:हो\s+गया|कर\s+दिया|कन्फर्म)/u.test(text);
-}
-
-function placeAction(text: string): boolean {
-  // A restaurant name can contain "Place" without proposing an order.
-  return /\b(?:order\s+place|place\s+(?:(?:your|the|an|another|this|my)\s+)?(?:order|it)|place\s+(?:karein|karen|karun|karna|karo))\b/i.test(text);
-}
-
 const unavailableAfterName = [
   /^(?:(?:is|are) (?:not (?:available|sold|served)|unavailable)|(?:isn t|aren t) (?:available|sold|served))(?:\s|$)/u,
   /^(?:(?:abhi )?(?:available nahi|nahi (?:milta|milti|milte|hai|hain))|(?:milta|milti|milte) nahi)(?:\s|$)/u,
@@ -124,20 +102,26 @@ function unavailableRequest(sentence: string, name: string, userWords: string[])
 }
 
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
-  sentence = sentence.normalize('NFKC');
+  sentence = sentence.normalize('NFKC').replaceAll('’', "'");
   if (/\b[DR]\d+\b|`|<\||<\/?tool_call\b|\{[^{}]*["'“‘][^"'”’]+["'”’]\s*:|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|=>|\b[a-z][a-z\d]*_[a-z\d_]+\b/iu.test(sentence)) {
     return { ok: false, reason: 'Internal tool syntax.' };
   }
   const tokens = words(sentence);
+  if (replySentences(sentence).some(part => copiedSentences.has(words(part).join(' ')))) {
+    return { ok: false, reason: 'Text copied from instructions.' };
+  }
   if (tokens.some((_, i) => copiedPhrases.has(tokens.slice(i, i + 8).join(' ')))) {
     return { ok: false, reason: 'Text copied from a skill.' };
   }
-  if (!facts.latestOrder && placedClaim(sentence)) return { ok: false, reason: 'No order exists.' };
-  if (placeAction(sentence) || (!facts.latestOrder && /\bplaced\b/i.test(sentence))) {
-    return { ok: false, reason: 'Ask for confirmation without place wording.' };
-  }
-  if (facts.latestOrder?.status !== 'CANCELLED' && cancelledClaim(sentence)) {
-    return { ok: false, reason: 'No cancelled order exists.' };
+  const claim = falseClaim(sentence, facts.latestOrder);
+  if (claim) return { ok: false, reason: claim };
+  if (facts.rules && /\b(?:this order|is order)\b|इस ऑर्डर/u.test(sentence) && /\b(?:i'll|i will|main)\b|मैं/iu.test(sentence)) {
+    const promised = readLimits(sentence);
+    const allergens = new Set<string>([...facts.rules.allergens, ...(facts.profile?.allergens ?? [])]);
+    if ((promised.max_total !== undefined && (facts.rules.maxTotal === null || facts.rules.maxTotal > promised.max_total))
+      || promised.exclude_allergens?.some(allergen => !allergens.has(allergen))) {
+      return { ok: false, reason: 'The order does not hold that rule.' };
+    }
   }
 
   const knownPrices = new Set<number>();

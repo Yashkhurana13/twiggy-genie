@@ -15,6 +15,8 @@ import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, replySentences } from './reply-text';
 import { dropInventedFilters } from './search-evidence';
+import { claimReasons, liveOrder } from './reply-claims';
+import { safeSearchFeedback, withoutSearchEcho } from './search-reply';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -53,6 +55,7 @@ export class TurnTools {
   private approvedCancellation: string | null = null;
   private readonly previousQuestion: PendingQuestion | null;
   private keptQuestion: PendingQuestion | null = null;
+  private blockedReply: 'profile' | 'order' | null = null;
   private searches = new Set<string>();
   private basicSearches = new Set<string>();
   private basicSearchFailures = 0;
@@ -74,6 +77,7 @@ export class TurnTools {
 
   facts(): KnownFacts {
     return {
+      rules: this.state.rules, profile: this.settings.profile,
       dishes: [...this.state.dishes, ...this.additionalFacts].map(({ dish }) => dish), restaurants: [...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant),
       cart: this.cart, latestOrder: this.state.latestOrder,
       etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
@@ -86,10 +90,34 @@ export class TurnTools {
     return this.state.language === 'hindi' ? `कार्ट का कुल ₹${total} है।` : this.state.language === 'hinglish' ? `Cart ka total ₹${total} hai.` : `Your cart total is ₹${total}.`;
   }
   checked(text: string, fallback: string): string {
+    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language);
     const check = checkSentence(text, this.facts());
     if (check.ok) return text;
     console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
+    if (check.reason === claimReasons.profile) this.blockedReply = 'profile';
+    else if (this.blockedReply !== 'profile' && [claimReasons.order, claimReasons.status].some(reason => reason === check.reason)) this.blockedReply = 'order';
     return fallback;
+  }
+  private recoveryLine(): string {
+    if (this.blockedReply === 'profile') return {
+      english: 'Allergies, diet and address can only be changed in Settings. I’ll keep following them.',
+      hinglish: 'Allergies, diet aur address sirf Settings mein badal sakte hain. Main unhe follow karta rahunga.',
+      hindi: 'एलर्जी, खानपान और पता सिर्फ़ Settings में बदल सकते हैं। मैं उनका ध्यान रखूँगा।',
+    }[this.state.language];
+    if (this.blockedReply === 'order') {
+      if (liveOrder(this.state.latestOrder)) return { english: 'Your current order status is shown below.', hinglish: 'Aapke order ka asli status neeche hai.', hindi: 'आपके ऑर्डर की असली स्थिति नीचे है।' }[this.state.language];
+      if (this.state.latestOrder) return { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language];
+      return { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
+    }
+    return this.factualLine();
+  }
+  async finishReply(): Promise<void> {
+    if (this.spoken) return;
+    if (this.blockedReply === 'order') {
+      if (liveOrder(this.state.latestOrder)) this.settings.emit({ type: 'order', order: this.state.latestOrder! });
+      if (this.cart.items.length && !this.previewFresh) await this.preview();
+    }
+    if (this.blockedReply || !this.previewFresh) this.say(this.recoveryLine());
   }
   private displayCopy(text: string, fallback: string): string {
     const filtered = this.previewFresh ? replySentences(text).filter(line => !isConfirmation(line)).join(' ') : text;
@@ -97,7 +125,7 @@ export class TurnTools {
   }
   say(text: string): void {
     if (this.spoken && !this.cart.items.length && isEmptyCartText(text)) return;
-    const safe = this.checked(text, this.factualLine());
+    const safe = this.checked(text, '') || this.recoveryLine();
     this.settings.emit({ type: 'text', text: safe }); this.output = true; this.spoken = true;
     addMessage(this.state, { role: 'assistant', text: safe });
     this.replies.push(safe);
@@ -241,7 +269,7 @@ export class TurnTools {
           }
           searches.add(signature);
         }
-        result = { dishes: rows.slice(0, 12).map(compactDish), ...(name === 'search_restaurants' ? { ...this.state.searchFeedback, alternatives: this.lastAlternatives.map(compactDish) } : {}) };
+        result = { dishes: rows.slice(0, 12).map(compactDish), ...(name === 'search_restaurants' ? { ...safeSearchFeedback(this.state.searchFeedback, this.settings.profile.city), alternatives: this.lastAlternatives.map(compactDish) } : {}) };
         detail = { count: rows.length }; label = name === 'get_menu' ? `Found ${rows.length} dishes` : `Found ${new Set(rows.map(row => row.restaurant.id)).size} places`;
         if (found?.alternatives.length) label = `Found ${found.alternatives.length} alternatives`;
       } else if (['view_cart', ...writes, 'preview_order'].includes(name)) {

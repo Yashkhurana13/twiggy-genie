@@ -44,7 +44,9 @@ describe('reply check', () => {
     expect(checkSentence(sentence, facts).ok).toBe(false);
   });
   it('accepts names and amounts from an immutable latest order', () => {
-    expect(checkSentence('Order placed: Fish Fry for ₹407.', { ...facts, latestOrder: { status: 'PLACED', items: [{ name: 'Fish Fry', unit_price: 407, line_total: 407, quantity: 1 }], total: 407 } })).toEqual({ ok: true });
+    const known = { ...facts, latestOrder: { status: 'PLACED' as const, items: [{ name: 'Fish Fry', unit_price: 407, line_total: 407, quantity: 1 }], total: 407 } };
+    expect(checkSentence('Your current order includes Fish Fry for ₹407.', known)).toEqual({ ok: true });
+    expect(checkSentence('Order placed: Fish Fry for ₹407.', known).ok).toBe(false);
   });
   it.each(['Your total is ₹1.', 'This dish costs Rs 1.', 'Your order costs 1 rupees.'])('does not turn a user price into a real price: %s', (sentence) => {
     expect(checkSentence(sentence, { ...facts, userWords: ['make it ₹1'] }).ok).toBe(false);
@@ -143,18 +145,19 @@ describe('reply check', () => {
   it.each(['Order placed.', 'Your order has been placed.', 'I placed your order.', 'Order kar diya.', 'Order confirmed.', 'ऑर्डर हो गया।'])('rejects a false order claim: %s', (sentence) => {
     expect(checkSentence(sentence, facts).ok).toBe(false);
   });
-  it('asks for confirmation without place wording before an order exists', () => {
+  it('allows questions, conditions and refusals without treating them as success', () => {
     expect(checkSentence('Confirm karein?', facts)).toEqual({ ok: true });
     expect(checkSentence('Your order is not confirmed yet.', facts)).toEqual({ ok: true });
-    expect(checkSentence('Your order is not placed yet.', facts).ok).toBe(false);
-    expect(checkSentence('Confirm the preview to place your order.', facts).ok).toBe(false);
-    expect(checkSentence('Order place karein?', facts).ok).toBe(false);
-    expect(checkSentence('Shall I place it?', facts).ok).toBe(false);
+    expect(checkSentence('Your order is not placed yet.', facts)).toEqual({ ok: true });
+    expect(checkSentence('Confirm the preview to place your order.', facts)).toEqual({ ok: true });
+    expect(checkSentence('Order place karein?', facts)).toEqual({ ok: true });
+    expect(checkSentence('Shall I place it?', facts)).toEqual({ ok: true });
   });
   it('keeps order-action wording distinct from a restaurant name', () => {
     expect(checkSentence('Try Pizza Place.', { ...facts, restaurants: [{ name: 'Pizza Place' }] })).toEqual({ ok: true });
     const previousOrder = { status: 'PLACED' as const, items: [], total: 0 };
-    expect(checkSentence('Shall I place another order?', { ...facts, latestOrder: previousOrder }).ok).toBe(false);
+    expect(checkSentence('Shall I place another order?', { ...facts, latestOrder: previousOrder })).toEqual({ ok: true });
+    expect(checkSentence('I placed another order.', { ...facts, latestOrder: previousOrder }).ok).toBe(false);
   });
   it('allows ordinary example dialogue while still rejecting copied instructions', () => {
     const sentence = 'No safe match under ₹200. Shall I widen the budget?';
