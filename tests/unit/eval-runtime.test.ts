@@ -271,3 +271,12 @@ it.each([false, true])('--report rewrites only the sibling markdown from stored 
     await rm(directory, { recursive: true });
   }
 });
+
+it('the eval parser preserves and requires opaque preview bill codes', async () => {
+  const { withPreview } = await import('../../evals/fixtures');
+  const { dishes } = await import('../../evals/catalogue');
+  const preview = { ...withPreview(dishes[0]).turns[0].events[0], bill: 'opaque-eval-bill' };
+  const body = (event: unknown) => new Response(`data: ${JSON.stringify(event)}\n\ndata: {"type":"done"}\n\n`).body!;
+  expect((await parseEvents(body(preview)))[0]).toMatchObject({ bill: 'opaque-eval-bill' });
+  await expect(parseEvents(body({ ...preview, bill: undefined }))).rejects.toThrow();
+});

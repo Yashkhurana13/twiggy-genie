@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { AppError } from '@/core/errors';
 import { OrderOut } from '@/core/schemas';
 import type { GenieEvent } from './events';
@@ -30,6 +31,13 @@ export async function confirmationGate(ctx: ConfirmationContext, input: Turn): P
     if (input.action) { say(text.missing); return true; }
     return false;
   }
+  const showPending = () => {
+    state.pending = { ...pending, bill: randomUUID() };
+    emit({ type: 'preview', ...state.pending });
+  };
+  if ((answer === 'yes' || (answer === 'no' && input.bill !== undefined)) && input.bill !== pending.bill) {
+    showPending(); say(text.again); return true;
+  }
   if (answer !== 'yes') {
     state.pending = null;
     if (answer === 'no') { say(text.rejected); return true; }
@@ -44,15 +52,17 @@ export async function confirmationGate(ctx: ConfirmationContext, input: Turn): P
       if (ctx.language === 'hinglish') return reason === 'ABOVE_2000' ? '₹2,000 se zyada' : 'aapke default budget se zyada';
       return reason === 'ABOVE_2000' ? 'above ₹2,000' : 'above your default budget';
     }).join(', ');
-    emit({ type: 'preview', ...pending });
+    showPending();
     say(ctx.language === 'hindi' ? `कुल ₹${pending.preview.total} है (${reasons})। पुष्टि के लिए बटन दबाएँ।`
       : ctx.language === 'hinglish' ? `Total ₹${pending.preview.total} hai (${reasons}). Confirm button tap karein.`
         : `The exact total is ₹${pending.preview.total} (${reasons}). Please confirm again using the button.`);
     return true;
   }
   if (pending.stage === 'second' && input.via === 'voice' && input.action !== 'confirm') {
-    emit({ type: 'preview', ...pending }); say(text.tap); return true;
+    showPending(); say(text.tap); return true;
   }
+  // Consume this code before the write, including when its response is lost.
+  state.pending = { ...pending, bill: randomUUID() };
   const previousOrder = state.latestOrder?.id;
   const started = Date.now();
   try {

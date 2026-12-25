@@ -1,8 +1,27 @@
 import type { SearchOut } from '@/core/catalogue';
 import type { ReplyLanguage } from './prompt';
+import { knownSearchName, normalName } from './food-names';
 
 type Feedback = Pick<SearchOut, 'reason' | 'relax_filter'>;
+function unknownName(feedback: Feedback | null): string | null {
+  const name = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
+  return name && !knownSearchName(name) ? name : null;
+}
+function notFound(city: string, language: ReplyLanguage): string {
+  return language === 'hindi' ? `${city} में वह नहीं मिला। कोई दूसरी डिश या रेस्टोरेंट बताएँ।`
+    : language === 'hinglish' ? `${city} mein woh nahi mila. Koi aur dish ya restaurant batayein.`
+      : `I couldn't find that one in ${city}. Try another dish or restaurant.`;
+}
+export function safeSearchFeedback(feedback: Feedback | null, city: string): Feedback | null {
+  if (!feedback || !unknownName(feedback)) return feedback;
+  return { ...feedback, reason: notFound(city, 'english') };
+}
+export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage): string {
+  const name = unknownName(feedback);
+  return name && normalName(text).includes(normalName(name)) ? notFound(city, language) : text;
+}
 export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
+  if (unknownName(feedback)) return replies.some(text => /couldn.t find that one|woh nahi mila|वह नहीं मिला/iu.test(text));
   const query = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
   if (!query && !/^No matching dishes are available\b/.test(feedback?.reason ?? '')) return false;
   const words: string[] = query?.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
@@ -22,6 +41,7 @@ const filterNames = {
 export function emptySearchReply(feedback: Feedback | null, city: string, language: ReplyLanguage): string | null {
   if (!feedback?.reason) return null;
   const { reason, relax_filter } = feedback;
+  if (unknownName(feedback)) return notFound(city, language);
   if (language === 'english') return reason.replace(/\s*Ask the user[\s\S]*$/, '').trim();
   const unavailable = /^No (.+) is sold in [^.]+\./.exec(reason);
   if (unavailable) return language === 'hindi'

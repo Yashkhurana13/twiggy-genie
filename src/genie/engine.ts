@@ -20,6 +20,7 @@ import { sanitiseMessage } from './sanitise';
 import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, readReplyText, replySentences } from './reply-text';
+import { safeSearchFeedback } from './search-reply';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
@@ -92,6 +93,7 @@ async function reserveAi(userId: string, ip: string) {
 async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
+  const confirmationInput = { ...input };
   env.signal.throwIfAborted();
   const { state, owner } = await takeConversation(profile.userId);
   let tools: TurnTools | undefined;
@@ -99,6 +101,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
   try {
     const secret = state.pending?.preview.confirmation_id;
     if (secret) input.text = input.text.replaceAll(secret, '[confirmation]');
+    for (const bill of [state.pending?.bill, input.bill]) {
+      if (bill) input.text = input.text.replaceAll(bill, '[bill]');
+    }
     const vegan = readTurnRules(state, input.text);
     state.language = detectLanguage(input.text, state.language);
     addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
@@ -118,7 +123,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     if (vegan) tools.say(state.language === 'hindi' ? 'शाकाहारी विकल्पों में दूध और अंडा हटाऊँगा। शहद जैसी चीज़ों की जानकारी उपलब्ध नहीं है।' : state.language === 'hinglish' ? 'Veg mein dairy aur egg hataunga. Honey aur aisi cheezein check karne ki jaankari nahi hai.' : 'I’ll use veg dishes without dairy or egg. I don’t have the ingredient details to check honey and similar things.');
     const hadQuestion = !!state.pendingQuestion;
     if (await answerQuestion(tools, input)) return;
-    if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, input)) {
+    if (await confirmationGate({ state, language: state.language, call: (name, args) => tools!.call(name, args), renew: () => tools!.preview(), emit: checkedEmit }, confirmationInput)) {
       if (tools.previewFresh && state.pending) tools.confirmationSpoken = true;
       if (!state.pending && state.latestOrder) await tools.call('view_cart', {});
       state.clarifyStreak = 0; return;
@@ -153,7 +158,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
           emit({ type: 'mode', mode: 'basic', model: null });
           // Once useful text is visible, a timeout gets a short ending instead of a second answer.
           if (!tools.modelOutput || (error instanceof Error && error.name === 'AllModelsBusy')) await basicMode(tools, input.text);
-          else if (!tools.lastAlternatives.length) tools.say(tools.factualLine());
+          else if (!tools.lastAlternatives.length) await tools.finishReply();
         }
       }
     }
@@ -164,8 +169,10 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         // This also runs after browser cancellation; reload must recover a changed cart’s preview.
         if (tools.cartChanged && !tools.previewFresh && tools.cart.items.length && !state.pendingQuestion) await tools.preview().catch(error => { reportError(error); emit({ type: 'error', message: turnError(error) }); });
         if (!env.signal.aborted && tools.lastAlternatives.length && !tools.ended && !tools.cartChanged && !state.pending) await showSearchOptions(tools, []);
-        if (!env.signal.aborted && tools.previewFresh) tools.confirm();
-        else if (!tools.spoken && !env.signal.aborted) tools.say(tools.factualLine());
+        if (!env.signal.aborted) {
+          await tools.finishReply();
+          if (tools.previewFresh) tools.confirm();
+        }
         trimDishes(state, tools.cart);
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
@@ -182,7 +189,7 @@ async function contextMessages(profile: Profile, tools: TurnTools): Promise<Mode
   tools.additionalFacts = usual;
   const data = {
     cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
-    last_search: tools.state.searchFeedback,
+    last_search: safeSearchFeedback(tools.state.searchFeedback, profile.city),
     latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
     usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
   };
@@ -216,7 +223,8 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   const sentence = async (text: string) => {
     if (tools.ended || !/[\p{L}\p{N}]/u.test(text)) return;
     tools.modelOutput = true;
-    text = tools.checked(text, tools.factualLine());
+    text = tools.checked(text, '');
+    if (!text) return;
     if (!tools.cart.items.length && isEmptyCartText(text)) return;
     if (isConfirmation(text)) {
       if (!tools.cart.items.length) { if (!tools.spoken && !tools.lastAlternatives.length) tools.say(tools.lines.empty); return; }

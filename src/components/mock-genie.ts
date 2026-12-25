@@ -1,3 +1,4 @@
+import { readAnswer } from '@/genie/confirm';
 import type { GenieEvent } from '@/genie/events';
 import type { Turn } from '@/lib/chat-client';
 import type { CartOut, DishOut } from '@/core/schemas';
@@ -8,23 +9,36 @@ const dishes: DishOut[] = [
   { id: 'fixture-uttapam', restaurant_id: restaurant.id, name: 'Onion Uttapam', veg_type: 'veg', jain_friendly: false, spice_level: 2, allergens: [], price: 240, prep_minutes: 20, rating: 4.5 },
 ];
 let selected = dishes[0];
+let pending: Extract<GenieEvent, { type: 'preview' }> | null = null;
+let nextBill = 0;
+let nextOrder = 0;
 export async function* mockTurn(input: Turn, signal?: AbortSignal): AsyncGenerator<GenieEvent> {
   if (process.env.NODE_ENV !== 'development') throw new Error('Fixtures are only available in development.');
   async function pause() { await new Promise(resolve => setTimeout(resolve, 180)); if (signal?.aborted) throw new DOMException('Aborted', 'AbortError'); }
   yield { type: 'mode', mode: 'basic', model: null };
-  if (input.action === 'reject') { yield { type: 'text', text: 'No problem. What else sounds good?' }; }
-  else if (input.action === 'confirm') {
-    yield { type: 'order', order: { id: 'fixture-order', status: 'PLACED', items: [{ dish_id: selected.id, name: selected.name, unit_price: selected.price, quantity: 1, line_total: selected.price }], total: selected.price, address: 'Sample address, Bengaluru', eta_minutes: 25, placed_at: new Date().toISOString(), timeline: [{ status: 'PLACED', at: new Date().toISOString() }], can_cancel: false } };
+  const answering = input.action || (input.text && pending);
+  if (answering && (!pending || input.bill !== pending.bill)) {
+    if (pending) { pending = { ...pending, bill: `fixture-bill-${++nextBill}` }; yield pending; }
+    yield { type: 'text', text: 'Please check the latest demo bill before confirming.' };
+    yield { type: 'done' }; return;
+  }
+  if (input.action === 'reject' || (pending && readAnswer(input.text ?? '') === 'no')) { pending = null; yield { type: 'text', text: 'No problem. What else sounds good?' }; }
+  else if (input.action === 'confirm' || (pending && readAnswer(input.text ?? '') === 'yes')) {
+    pending = null;
+    yield { type: 'order', order: { id: `fixture-order-${++nextOrder}`, status: 'PLACED', items: [{ dish_id: selected.id, name: selected.name, unit_price: selected.price, quantity: 1, line_total: selected.price }], total: selected.price, address: 'Sample address, Bengaluru', eta_minutes: 25, placed_at: new Date().toISOString(), timeline: [{ status: 'PLACED', at: new Date().toISOString() }], can_cancel: false } };
     yield { type: 'text', text: 'That’s the demo journey. No real order was sent.' };
   } else if (input.choose_dish_id) {
+    pending = null;
     selected = dishes.find(d => d.id === input.choose_dish_id) ?? dishes[0];
     const cart: CartOut = { restaurant, items: [{ dish: selected, quantity: 1, line_total: selected.price }], total: selected.price, eta_minutes: 25, rules: { diets: ['veg'], allergens: ['peanut'], max_total: null }, warnings: [] };
     yield { type: 'tool_start', id: 'cart', label: 'Putting your pick in the demo cart' }; await pause();
     yield { type: 'cart', cart };
     yield { type: 'tool_end', id: 'cart', label: 'Your demo cart is ready', ok: true, detail: { total: cart.total } };
     yield { type: 'text', text: 'Good pick. Have a look at the bill before you say yes.' };
-    yield { type: 'preview', stage: 'first', preview: { ...cart, address: 'Sample address, Bengaluru', confirmation_id: 'fixture-only', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } };
+    pending = { type: 'preview', bill: `fixture-bill-${++nextBill}`, stage: 'first', preview: { ...cart, address: 'Sample address, Bengaluru', confirmation_id: 'fixture-only', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } };
+    yield pending;
   } else {
+    pending = null;
     yield { type: 'tool_start', id: 'search', label: 'Looking for a few good picks' }; await pause();
     yield { type: 'tool_end', id: 'search', label: 'Three sample dishes, ready to explore', ok: true, detail: { fixture: true, found: 3 } };
     yield { type: 'text', text: 'Here’s a sample menu to try the chat. Pick one and I’ll show you the bill.' }; await pause();

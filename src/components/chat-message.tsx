@@ -77,14 +77,14 @@ export default function ChatMessage({ message, disabled, previous = false, offer
         onClick={() => onSend({ text: choice, via: 'typed' })}
       >{choice}</button>)}</div>
     </div>}
-    {event.type === 'preview' && <Preview event={event} disabled={disabled || previous} onAction={action => onSend({ action, via: 'typed' })} />}
+    {event.type === 'preview' && <Preview event={event} disabled={disabled || previous} onAction={(action, bill) => onSend({ action, bill, via: 'typed' })} />}
   </div>;
 }
 
 function Preview({ event, disabled, onAction }: {
   event: Extract<GenieEvent, { type: 'preview' }>;
   disabled: boolean;
-  onAction: (action: 'confirm' | 'reject') => void;
+  onAction: (action: 'confirm' | 'reject', bill: string) => void;
 }) {
   const { preview, stage } = event;
   const [expired, setExpired] = useState(() => Date.parse(preview.expires_at) <= Date.now());

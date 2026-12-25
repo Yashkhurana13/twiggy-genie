@@ -17,12 +17,12 @@ export function ConfirmationNotice({ event }: { event: Confirmation }) {
 export function ConfirmationActions({ event, disabled, onAction }: {
   event: Confirmation;
   disabled: boolean;
-  onAction: (action: 'confirm' | 'reject') => void;
+  onAction: (action: 'confirm' | 'reject', bill: string) => void;
 }) {
   return <div className="preview-actions">
-    <button className="button primary" disabled={disabled} onClick={() => onAction('confirm')}>
+    <button className="button primary" disabled={disabled} onClick={() => onAction('confirm', event.bill)}>
       {event.stage === 'second' ? `Yes, order for ${rupees(event.preview.total)}` : 'Confirm order'}
     </button>
-    <button className="button secondary" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject')}>Cancel</button>
+    <button className="button secondary" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject', event.bill)}>Cancel</button>
   </div>;
 }

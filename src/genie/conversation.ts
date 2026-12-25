@@ -14,7 +14,7 @@ import type { ReplyLanguage } from './prompt';
 export type SavedDish = { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number };
 export type Option = SavedDish & { reason: string };
 export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string };
-export type Pending = { preview: PreviewOut; stage: 'first' | 'second' };
+export type Pending = { preview: PreviewOut; stage: 'first' | 'second'; bill: string };
 export type Conversation = {
   pendingQuestion: PendingQuestion | null; lastPlacedOrderId: string | null;
   nothingFound: boolean; searchFeedback: Pick<SearchOut, 'reason' | 'relax_filter'> | null;
@@ -86,12 +86,13 @@ export function visibleConversation(state: Conversation, cart: CartOut): Visible
 
 function fromRow(row: typeof conversations.$inferSelect): Conversation {
   const facts = row.known_facts as { dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null };
+  const pending = row.pending_confirmation as Pending | null;
   return {
     pendingQuestion: facts.pendingQuestion ?? null, lastPlacedOrderId: facts.lastPlacedOrderId ?? null,
     nothingFound: facts.nothingFound ?? false, searchFeedback: facts.searchFeedback ?? null,
     messages: row.messages as RecentMessage[], rules: row.order_rules, language: row.reply_language as ReplyLanguage,
     options: row.options as Option[], dishes: facts.dishes ?? [], latestOrder: facts.latestOrder ?? null,
-    clarifyStreak: row.clarify_streak, pending: row.pending_confirmation as Pending | null,
+    clarifyStreak: row.clarify_streak, pending: typeof pending?.bill === 'string' && pending.bill.length > 0 && pending.bill.length <= 100 ? pending : null,
   };
 }
 

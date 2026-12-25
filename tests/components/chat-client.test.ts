@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { cart } from './fixtures';
 import { streamTurn, api } from '@/lib/chat-client';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -44,4 +45,49 @@ it('rejects malformed server events with a plain recovery message', async () => 
 it('does not expose an HTTP status code when a request fails without an error body', async () => {
   vi.stubGlobal('fetch', async () => new Response('down', { status: 503 }));
   await expect(api('/api/me')).rejects.toThrow("Couldn't complete that request. Try again.");
+});
+
+
+it('preserves an opaque bill code from a preview stream', async () => {
+  const preview = { type: 'preview', stage: 'first', bill: 'opaque-bill', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: '2099-01-01T00:00:00Z', needs_acknowledgement: false, reasons: [] } };
+  vi.stubGlobal('fetch', async () => new Response([preview, { type: 'done' }].map(e => `data: ${JSON.stringify(e)}\n\n`).join('')));
+  const events = [];
+  for await (const event of streamTurn({ text: 'food', via: 'typed' })) events.push(event);
+  expect(events[0]).toEqual(preview);
+});
+
+it('requires the bill field on a streamed preview', async () => {
+  const preview = { type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: '2099-01-01T00:00:00Z', needs_acknowledgement: false, reasons: [] } };
+  vi.stubGlobal('fetch', async () => new Response(`data: ${JSON.stringify(preview)}\n\ndata: {"type":"done"}\n\n`));
+  await expect(async () => { for await (const event of streamTurn({ text: 'food', via: 'typed' })) void event; }).rejects.toThrow('unreadable reply');
+});
+
+it('the development mock renews bill codes and accepts only the displayed bill', async () => {
+  vi.stubEnv('NODE_ENV', 'development');
+  try {
+    const { mockTurn } = await import('@/components/mock-genie');
+    const collect = async (input: Parameters<typeof mockTurn>[0]) => {
+      const events = [];
+      for await (const event of mockTurn(input)) events.push(event);
+      return events;
+    };
+    const first = (await collect({ choose_dish_id: 'fixture-dosa', via: 'typed' })).find(e => e.type === 'preview')!;
+    const next = (await collect({ choose_dish_id: 'fixture-idli', via: 'typed' })).find(e => e.type === 'preview')!;
+    expect(first.bill).toBeTypeOf('string');
+    expect(next.bill).not.toBe(first.bill);
+    const stale = await collect({ action: 'confirm', bill: first.bill, via: 'typed' });
+    expect(stale.some(e => e.type === 'order')).toBe(false);
+    const refreshed = stale.find(e => e.type === 'preview')!;
+    expect(refreshed.bill).not.toBe(next.bill);
+    const placed = await collect({ text: 'yes', bill: refreshed.bill, via: 'typed' });
+    expect(placed.find(e => e.type === 'order')?.order.items[0].dish_id).toBe('fixture-idli');
+    expect((await collect({ action: 'confirm', bill: refreshed.bill, via: 'typed' })).some(e => e.type === 'order')).toBe(false);
+    const another = (await collect({ choose_dish_id: 'fixture-dosa', via: 'typed' })).find(e => e.type === 'preview')!;
+    const placedAgain = await collect({ action: 'confirm', bill: another.bill, via: 'typed' });
+    expect(placedAgain.find(e => e.type === 'order')?.order.id).not.toBe(placed.find(e => e.type === 'order')?.order.id);
+    const amended = (await collect({ choose_dish_id: 'fixture-dosa', via: 'typed' })).find(e => e.type === 'preview')!;
+    await collect({ text: 'show other options', bill: amended.bill, via: 'typed' });
+    expect((await collect({ action: 'confirm', bill: amended.bill, via: 'typed' })).some(e => e.type === 'order')).toBe(false);
+
+  } finally { vi.unstubAllEnvs(); }
 });
