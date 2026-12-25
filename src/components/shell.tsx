@@ -84,30 +84,34 @@ export default function Shell({ children }: { children: ReactNode }) {
   const { epoch, mock } = useGenieSession();
   const frame = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLElement>(null);
+  const pathname = usePathname();
+  const restaurantPage = pathname.startsWith('/restaurants/');
   useEffect(() => {
     const element = header.current;
     if (!element) return;
     const measure = () => {
-      const height = element.getBoundingClientRect().height;
-      if (height > 0) frame.current?.style.setProperty('--browse-sticky-top', `${Math.ceil(height)}px`);
+      const phone = window.matchMedia?.('(max-width: 760px)').matches;
+      const height = phone ? restaurantPage ? 0 : element.querySelector('form')?.getBoundingClientRect().height : element.getBoundingClientRect().height;
+      if (height !== undefined) frame.current?.style.setProperty('--browse-sticky-top', `${Math.ceil(height)}px`);
     };
     measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [genieOpen]);
-  const pathname = usePathname();
+    window.addEventListener('resize', measure);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    const search = element.querySelector('form');
+    if (search) observer?.observe(search);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [genieOpen, restaurantPage]);
   const current = (path: string) => pathname === path || (path !== '/' && pathname.startsWith(`${path}/`)) ? 'page' as const : undefined;
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
   const account = user ? '/account' : signInPath();
-  return <div ref={frame} className={`${styles.frame} ${genieOpen ? styles.withGenie : ''}`}>
+  return <div ref={frame} className={`${styles.frame} ${genieOpen ? styles.withGenie : ''} ${restaurantPage ? styles.restaurantPage : ''}`}>
     <Suspense><QueryActions /></Suspense>
     <div className={styles.page}>
       <a className="skip-link" href="#main">Skip to content</a>
       <header ref={header} className={styles.header}>
-        <Link href="/" className={styles.wordmark} aria-label="Twiggy home">twiggy</Link>
-        <Suspense><DeliveryLocation /></Suspense>
+        <div className={styles.headerIdentity}><Link href="/" className={styles.wordmark} aria-label="Twiggy home">twiggy</Link>
+        <Suspense><DeliveryLocation /></Suspense></div>
         <Suspense><HeaderSearch /></Suspense>
         <button className={`button genie-button ${styles.askGenie}`} aria-label="Ask Genie" onClick={() => openGenie()}><Icon name="spark" /><span className={styles.askLabel}>Ask Genie</span></button>
         <nav className={styles.desktopNav} aria-label="Main navigation"><Link href="/orders" aria-current={current('/orders')}><Icon name="receipt" />Orders</Link><Link href="/cart" aria-current={current('/cart')}><Icon name="bag" />Cart<CartBadge count={count} /></Link><Link className={styles.accountLink} href={account} aria-current={current(user ? '/account' : '/signin')}><Icon name="user" />{ready && user ? 'Account' : 'Sign in'}</Link></nav>

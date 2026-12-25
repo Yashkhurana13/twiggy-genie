@@ -2,6 +2,7 @@
 .page { display:flex; flex-direction:column; min-height:100dvh; min-width:0; }
 .content { flex:1; min-width:0; }
 .header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:var(--s4); min-height:var(--header-height); padding:var(--s3) max(var(--page-padding),calc((100% - var(--page-width)) / 2)); border-bottom:1px solid var(--line); background:var(--surface); }
+.headerIdentity { display:contents; }
 .wordmark { font:var(--type-display); font-family:var(--font-wordmark); letter-spacing:-.04em; color:var(--brand); text-decoration:none; min-height:var(--touch-target); display:flex; align-items:center; flex-shrink:0; }
 .locationPicker { position:relative; min-width:0; flex-shrink:0; }
 .location { display:flex; align-items:center; gap:var(--s2); min-height:var(--touch-target); max-width:calc(var(--s8) * 3); padding:0; border:0; background:transparent; color:var(--ink); text-decoration:none; text-align:left; }
@@ -52,22 +53,22 @@
   .wordmark { font:var(--type-title); font-family:var(--font-wordmark); }
 }
 @media(max-width:760px) {
-  .header { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--s2) var(--s4); padding:var(--s2) var(--s4) var(--s3); }
-  .header > .wordmark,.askGenie { display:none; }
-  .locationPicker,.header > .location { grid-column:1; grid-row:1; }
+  .header { display:contents; }
+  .headerIdentity { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--s4); padding:var(--s2) var(--s4); }
+  .headerIdentity > .wordmark { grid-column:2; grid-row:1; font:var(--type-title); font-family:var(--font-wordmark); }
+  .header .askGenie,.header .desktopNav { display:none; }
+  .locationPicker,.headerIdentity > .location { grid-column:1; grid-row:1; }
   .location { max-width:100%; }
-  .search { grid-column:1 / -1; grid-row:2; }
-  .desktopNav { display:contents; }
-  .desktopNav > a:not(.accountLink) { display:none; }
-  .desktopNav .accountLink { grid-column:2; grid-row:1; font:var(--type-small); }
-  .desktopNav .accountLink svg { display:block; }
+  .header .search { position:sticky; top:0; z-index:10; flex:none; padding:var(--s2) var(--s4) var(--s3); background:var(--surface); border-bottom:1px solid var(--line); }
+  .search button { left:var(--s4); top:calc(var(--s2) + var(--button-height) / 2); }
+  .restaurantPage .header .search { position:relative; }
   .page { padding-bottom:calc(var(--bottom-bar-height) + env(safe-area-inset-bottom)); }
   .bottomBar { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; position:fixed; bottom:0; left:0; right:0; min-height:calc(var(--bottom-bar-height) + env(safe-area-inset-bottom)); background:var(--surface); border-top:1px solid var(--line); padding:var(--s1) var(--s2) calc(var(--s1) + env(safe-area-inset-bottom)); z-index:20; font:var(--type-micro); }
   .mobileItem { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:var(--s1); padding:var(--s1); min-width:0; min-height:var(--touch-target); background:transparent; border:0; color:var(--ink-2); text-decoration:none; font:var(--type-micro); }
   .mobileBadge { position:absolute; top:0; left:calc(50% + var(--s2)); }
-  .mobileGenie { color:var(--ink); isolation:isolate; }
-  .mobileGenie::before { content:''; position:absolute; width:var(--s7); height:var(--s7); top:calc(-1 * var(--s3)); border:var(--s1) solid var(--surface); border-radius:var(--r-full); background:var(--genie); z-index:-1; }
-  .mobileGenie svg { transform:translateY(calc(-1 * var(--s2))); }
+  .mobileGenie { color:var(--ink); isolation:isolate; gap:var(--s3); }
+  .mobileGenie::before { content:''; position:absolute; box-sizing:border-box; width:var(--touch-target); height:var(--touch-target); top:calc(-1 * var(--s3)); border:var(--s1) solid var(--surface); border-radius:var(--r-full); background:var(--genie); z-index:-1; }
+  .mobileGenie svg { margin-top:calc(-1 * var(--s1)); margin-bottom:var(--s1); }
   .mobileItem[aria-expanded=true] { color:var(--brand); font-weight:700; }
   .footer { padding:var(--s5) var(--s4); }
   .footer nav { margin-left:0; gap:var(--s4); }
@@ -87,6 +88,7 @@
   .withGenie :global(.browse-cuisine-menu) { position:fixed; left:var(--page-padding); right:calc(var(--genie-width) + var(--page-padding)); top:calc(var(--browse-sticky-top) + var(--button-small-height) + var(--s5) + var(--s2)); width:auto; }
 }
 @media(min-width:761px) and (max-width:1180px) {
+  .withGenie :global(.menu-restaurant-header),.withGenie :global(.skeleton--restaurant-header) { grid-template-columns:minmax(0,1fr); }
   .withGenie :global(.menu-layout) { display:block; }
   .withGenie :global(.menu-food-nav) { display:none; }
   .withGenie :global(.menu-tools) { flex-wrap:wrap; }

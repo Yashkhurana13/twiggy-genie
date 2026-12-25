@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode, type RefObject } from 'react';
 import { rupees } from '@/lib/chat-client';
 import { FoodPhoto } from './food-photo';
 import { Icon } from './icons';
@@ -20,6 +20,17 @@ export function Button({ variant = 'primary', size = 'default', busy = false, di
     <span className={busy ? 'button-content button-content--busy' : 'button-content'}>{children}</span>
     {busy && <span className="spinner" aria-hidden="true" />}
   </button>;
+}
+
+export function RailArrows({ rail, label }: { rail: RefObject<HTMLDivElement | null>; label: string }) {
+  const scroll = (direction: number) => rail.current?.scrollBy({
+    left: direction * rail.current.clientWidth,
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  });
+  return <div className="browse-rail-arrows">
+    <Button variant="secondary" aria-label={`Previous ${label}`} onClick={() => scroll(-1)}><Icon name="arrow-left" /></Button>
+    <Button variant="secondary" aria-label={`Next ${label}`} onClick={() => scroll(1)}><Icon name="chevron-right" /></Button>
+  </div>;
 }
 
 export function RatingBadge({ rating }: { rating: number }) {
