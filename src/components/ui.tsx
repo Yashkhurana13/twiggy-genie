@@ -28,7 +28,7 @@ export function RailArrows({ rail, label }: { rail: RefObject<HTMLDivElement | n
     behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
   });
   return <div className="browse-rail-arrows">
-    <Button variant="secondary" aria-label={`Previous ${label}`} onClick={() => scroll(-1)}><Icon name="arrow-left" /></Button>
+    <Button variant="secondary" aria-label={`Previous ${label}`} onClick={() => scroll(-1)}><Icon name="chevron-right" style={{ transform: 'scaleX(-1)' }} /></Button>
     <Button variant="secondary" aria-label={`Next ${label}`} onClick={() => scroll(1)}><Icon name="chevron-right" /></Button>
   </div>;
 }

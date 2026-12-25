@@ -2,14 +2,18 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { foodSlug } from '../src/lib/food.ts';
 
 type Restaurant = { id: string; city: string };
-type Dish = { restaurant_id: string; name: string; veg_type: string };
+type Dish = { restaurant_id: string; name: string; veg_type: string; allergens: string[] };
 const root = new URL('../', import.meta.url);
 const restaurants: Restaurant[] = JSON.parse(await readFile(new URL('data/restaurants.json', root), 'utf8'));
 const dishes: Dish[] = JSON.parse(await readFile(new URL('data/dishes.json', root), 'utf8'));
+// One shared photo represents all variants of a food across the catalogue.
+const peanutFoods = new Set(dishes.filter(dish => dish.allergens.includes('peanut')).map(dish => foodSlug(dish.name)));
 const choices = new Map(restaurants.map(restaurant => {
   const menu = dishes.filter(dish => dish.restaurant_id === restaurant.id);
-  const veg = menu.filter(dish => dish.veg_type === 'veg');
-  const slugs = [...new Set((veg.length ? veg : menu).map(dish => foodSlug(dish.name)))].sort();
+  const withoutPeanuts = menu.filter(dish => !peanutFoods.has(foodSlug(dish.name)));
+  const eligible = withoutPeanuts.length ? withoutPeanuts : menu;
+  const veg = eligible.filter(dish => dish.veg_type === 'veg');
+  const slugs = [...new Set((veg.length ? veg : eligible).map(dish => foodSlug(dish.name)))].sort();
   if (!slugs.length) throw new Error(`No food for ${restaurant.id}`);
   return [restaurant.id, slugs] as const;
 }));
