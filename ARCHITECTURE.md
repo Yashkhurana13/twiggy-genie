@@ -161,6 +161,8 @@ Errors always say what to do next, so a client that has never seen Twiggy can re
   "next_step": "Ask the user again, then pass acknowledge_total: 2280." }
 ```
 
+Search understands ordinary requests such as "get me two rasmalais from Dosa Junction 7". When nothing matches exactly, it returns the closest dishes and says so in `reason`. If a dish is sold but breaks the user's diet or allergies, the reason says that too, and that those limits must stay. Every result still fits the user's diet, allergies and city.
+
 An outside assistant may order without asking again if its user already said something like "order it, any total is fine". That is the user's own approval. The server can't check what was said in someone else's app, so it makes ordering take separate steps: a bill, its id, and the exact total for large orders.
 
 ## Choices and trade-offs
