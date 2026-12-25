@@ -56,10 +56,22 @@ it('maps every restaurant to real food, preferring vegetarian dishes', () => {
   }
 });
 
+it('never uses a peanut food photo when a restaurant sells another food', () => {
+  const peanutFoods = new Set(dishes.filter(dish => dish.allergens.includes('peanut')).map(dish => foodSlug(dish.name)));
+  for (const restaurant of restaurants) {
+    const slug = photos[restaurant.id as keyof typeof photos];
+    const menu = dishes.filter(dish => dish.restaurant_id === restaurant.id);
+    if (menu.some(dish => !peanutFoods.has(foodSlug(dish.name)))) {
+      expect(peanutFoods.has(slug), `${restaurant.id}: ${slug}`).toBe(false);
+    }
+  }
+});
+
 it('is deterministic and never leaves an avoidable city photo collision', () => {
   const original = readFileSync('src/lib/restaurant-photos.json', 'utf8');
   execFileSync(process.execPath, ['--import', 'tsx', 'scripts/restaurant-photos.mts']);
   expect(readFileSync('src/lib/restaurant-photos.json', 'utf8')).toBe(original);
+  const peanutFoods = new Set(dishes.filter(dish => dish.allergens.includes('peanut')).map(dish => foodSlug(dish.name)));
   for (const restaurant of restaurants) {
     const counts = new Map<string, number>();
     for (const other of restaurants.filter(other => other.city === restaurant.city)) {
@@ -67,8 +79,11 @@ it('is deterministic and never leaves an avoidable city photo collision', () => 
       counts.set(slug, (counts.get(slug) ?? 0) + 1);
     }
     const menu = dishes.filter(dish => dish.restaurant_id === restaurant.id);
-    const veg = menu.filter(dish => dish.veg_type === 'veg');
-    const candidates = new Set((veg.length ? veg : menu).map(dish => foodSlug(dish.name)));
+    // Peanut foods cannot be used to avoid a collision when an alternative exists.
+    const withoutPeanuts = menu.filter(dish => !peanutFoods.has(foodSlug(dish.name)));
+    const eligible = withoutPeanuts.length ? withoutPeanuts : menu;
+    const veg = eligible.filter(dish => dish.veg_type === 'veg');
+    const candidates = new Set((veg.length ? veg : eligible).map(dish => foodSlug(dish.name)));
     const selected = photos[restaurant.id as keyof typeof photos];
     for (const candidate of candidates) {
       if (candidate !== selected) expect(counts.get(selected)! - (counts.get(candidate) ?? 0)).toBeLessThanOrEqual(1);

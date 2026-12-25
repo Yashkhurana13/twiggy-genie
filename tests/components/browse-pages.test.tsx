@@ -292,6 +292,39 @@ it('scrolls top rated restaurants from the title controls', async () => {
   expect(rail.scrollBy).toHaveBeenLastCalledWith({ left: -1200, behavior: 'smooth' });
 });
 
+it('uses matching chevrons with the previous rail control mirrored', async () => {
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  for (const label of ['foods', 'top rated restaurants']) {
+    const previous = screen.getByRole('button', { name: `Previous ${label}` }).querySelector('svg');
+    const next = screen.getByRole('button', { name: `Next ${label}` }).querySelector('svg');
+    expect(next?.querySelector('path')?.getAttribute('d')).toBe('m9 6 6 6-6 6');
+    expect(previous?.querySelector('path')?.getAttribute('d')).toBe(next?.querySelector('path')?.getAttribute('d'));
+    expect(previous?.style.transform).toBe('scaleX(-1)');
+    expect(next?.style.transform).toBe('');
+  }
+});
+
+it('prioritizes the first four restaurant photos in both the top rated rail and open grid', async () => {
+  const restaurants = Array.from({ length: 8 }, (_, i) => ({
+    restaurant: { ...restaurant, id: `R00${i + 1}`, name: `Restaurant ${i + 1}`, rating: 5 - i / 10 },
+    eta_minutes: 25, from_price: 180, matches: [],
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me'
+    ? new Response('', { status: 401 })
+    : Response.json({ city: 'Bengaluru', signed_in: false, restaurants, reason: null })));
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  await within(screen.getByRole('region', { name: 'Top rated in Bengaluru' })).findByRole('link', { name: /Restaurant 1 / });
+  for (const region of ['Top rated in Bengaluru', 'Restaurants open now']) {
+    const cards = within(screen.getByRole('region', { name: region })).getAllByRole('link');
+    expect(cards).toHaveLength(8);
+    cards.forEach((card, index) => {
+      const image = card.querySelector('img');
+      expect(image?.getAttribute('loading')).toBe(index < 4 ? 'eager' : 'lazy');
+      expect(image?.getAttribute('fetchpriority')).toBe(index < 4 ? 'high' : 'auto');
+    });
+  }
+});
+
 it.each([['/', '69px'], ['/restaurants/R1', '0px']])('reserves only the phone search height for sticky content on %s', (pathname, expected) => {
   navigation.pathname = pathname;
   let phone = true;

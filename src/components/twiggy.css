@@ -226,7 +226,8 @@ pre { white-space:pre-wrap; font:var(--type-small); }
 .browse-section-title { margin-bottom:var(--s3); }
 .browse-rail-arrows { display:flex; flex-shrink:0; gap:var(--s2); }
 .browse-rail-arrows .button { width:var(--touch-target); min-height:var(--touch-target); padding:var(--s2); border-radius:var(--r-full); }
-.browse-cravings,.browse-restaurant-rail,.menu-recommended-rail { display:flex; gap:var(--s5); overflow-x:auto; padding:var(--s1) var(--s1) var(--s4); min-width:0; overscroll-behavior-x:contain; scroll-snap-type:x proximity; scrollbar-width:thin; }
+.browse-cravings,.browse-restaurant-rail,.menu-recommended-rail { display:flex; gap:var(--s5); overflow-x:auto; padding:var(--s1) var(--s1) var(--s4); min-width:0; overscroll-behavior-x:contain; scroll-snap-type:x proximity; scrollbar-width:none; }
+.browse-cravings::-webkit-scrollbar,.browse-restaurant-rail::-webkit-scrollbar,.menu-recommended-rail::-webkit-scrollbar { display:none; }
 .browse-cravings > a { flex:0 0 var(--craving-photo); display:grid; align-content:start; gap:var(--s3); text-align:center; text-decoration:none; font:var(--type-label); scroll-snap-align:start; }
 .browse-cravings .food-photo { width:var(--craving-photo); border-radius:var(--r-full); }
 .browse-restaurant-rail > * { flex:0 0 max(var(--rail-width),calc((100% - var(--s5) * 3) / 3.75)); width:var(--rail-width); scroll-snap-align:start; }
