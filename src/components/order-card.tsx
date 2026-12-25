@@ -8,6 +8,7 @@ import { useConfirmDialog } from './confirm-dialog';
 import { ErrorNotice } from './ui';
 import styles from './order-card.module.css';
 import OrderProgress, { orderHeading } from './order-progress';
+import { announceOrderChange } from './store';
 
 export function useOrderTracking(orderId: string | undefined, onOrder: (order: OrderOut) => void, enabled = true, onSignInRequired?: () => void) {
   const router = useRouter();
@@ -16,6 +17,7 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
     if (!orderId || !enabled) return;
     const source = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/events`);
     let stopped = false;
+    let revision = 0;
     const abort = new AbortController();
     function signIn() {
       stopped = true; source.close();
@@ -28,13 +30,14 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
       if (order.status === 'DELIVERED' || order.status === 'CANCELLED') { stopped = true; source.close(); }
     }
     async function receive(event: MessageEvent<string>) {
+      const request = ++revision;
       try {
         const data = JSON.parse(event.data);
         const parsed = OrderOut.safeParse(data.order ?? data);
-        if (parsed.success) update(parsed.data);
-        else update(OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId!)}`, { signal: abort.signal })));
+        const value = parsed.success ? parsed.data : OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId!)}`, { signal: abort.signal }));
+        if (request === revision) update(value);
       } catch (e) {
-        if (stopped) return;
+        if (stopped || request !== revision) return;
         if (requiresSignIn(e)) { signIn(); return; }
         setConnection('Checking the latest status…');
       }
@@ -43,12 +46,15 @@ export function useOrderTracking(orderId: string | undefined, onOrder: (order: O
     source.addEventListener('status', event => { if (event instanceof MessageEvent) void receive(event); });
     source.onerror = async () => {
       if (stopped) return;
+      const request = ++revision;
       setConnection('Reconnecting to order updates…');
       try {
-        update(OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId)}`, { signal: abort.signal })));
+        const value = OrderOut.parse(await api<OrderOut>(`/api/orders/${encodeURIComponent(orderId)}`, { signal: abort.signal }));
+        if (stopped || request !== revision) return;
+        update(value);
         if (!stopped) setConnection('Reconnecting to order updates…');
       }
-      catch (e) { if (!stopped && requiresSignIn(e)) signIn(); }
+      catch (e) { if (!stopped && request === revision && requiresSignIn(e)) signIn(); }
     };
     return () => { stopped = true; abort.abort(); source.close(); };
   }, [orderId, onOrder, enabled, onSignInRequired, router]);
@@ -72,7 +78,8 @@ export default function OrderCard({ order, onChange, disabled = false, track = t
     try {
       if (!await ask({ heading: 'Cancel order?', message: 'This will cancel your order.', action: 'Cancel order', safe: 'Keep order', opener })) return;
       setBusy(true); setError('');
-      onChange(await api<OrderOut>(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' })); }
+      onChange(await api<OrderOut>(`/api/orders/${encodeURIComponent(order.id)}/cancel`, { method: 'POST' }));
+      announceOrderChange(); }
     catch (e) {
       if (requiresSignIn(e)) { if (onSignInRequired) onSignInRequired(); else router.replace('/signin?next=%2Forders'); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t cancel. Refresh the order status.');

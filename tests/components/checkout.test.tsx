@@ -46,7 +46,7 @@ beforeEach(() => {
     if (input === '/api/cart') return Response.json(serverCart);
     if (input === '/api/orders/preview') return previewResponse();
     if (input === '/api/orders' && init?.method === 'POST') return place();
-    if (input === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
+    if (input === '/api/orders/O1/cancel') { detail = { ...order, status: 'CANCELLED', can_cancel: false }; return Response.json(detail); }
     if (input === '/api/orders/O1') return Response.json(detail);
     if (input.startsWith('/api/cart/items')) {
       const body = JSON.parse(init?.body as string);
@@ -91,13 +91,44 @@ it('sends the exact acknowledgement total only from the second confirmation butt
   await waitFor(() => expect(posts()).toHaveLength(1));
   expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({ confirmation_id: preview.confirmation_id, acknowledge_total: 2345 });
 });
-it('double tapping Confirm sends one request and success clears the shared cart', async () => {
+it('double tapping Confirm sends one request and success reads the shared cart', async () => {
   let finish!: (response: Response) => void; place = () => new Promise(resolve => { finish = resolve; });
   await mount(); await review(); const button = screen.getByRole('button', { name: 'Confirm order' });
   fireEvent.click(button); fireEvent.click(button); expect(posts()).toHaveLength(1);
   expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({ confirmation_id: preview.confirmation_id });
+  serverCart = { ...cart, items: [], total: 0 };
   await act(async () => finish(Response.json(order)));
-  expect(screen.getByTestId('total').textContent).toBe('empty'); expect(nav.push).toHaveBeenCalledWith('/orders/O1');
+  expect(screen.getByTestId('total').textContent).toBe('0'); expect(nav.push).toHaveBeenCalledWith('/orders/O1');
+});
+it('keeps items added while the order reply is delayed and navigates before the cart read finishes', async () => {
+  let finishOrder!: (response: Response) => void, finishCart!: (response: Response) => void;
+  place = () => new Promise(resolve => { finishOrder = resolve; });
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  serverCart = { ...cart, items: [{ ...cart.items[0], dish: { ...cart.items[0].dish, id: 'D0002', name: 'Fresh idli' } }], total: 343 };
+  fireEvent.click(screen.getByRole('button', { name: 'Genie changes cart' }));
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? new Promise(resolve => { finishCart = resolve; }) : original(url, init));
+  const changed = vi.fn(); window.addEventListener('twiggy:orders-changed', changed);
+  try {
+    await act(async () => finishOrder(Response.json(order)));
+    expect(nav.push).toHaveBeenCalledWith('/orders/O1');
+    await waitFor(() => expect(finishCart).toBeTypeOf('function'));
+    await act(async () => finishCart(Response.json(serverCart)));
+    expect(screen.getByRole('heading', { name: 'Fresh idli' })).toBeTruthy();
+    expect(screen.getByTestId('total').textContent).toBe('343');
+    expect(changed).toHaveBeenCalledOnce();
+    const channel = Channel.instances.find(c => c.name === 'twiggy:orders')!;
+    expect(channel.postMessage).toHaveBeenCalledWith(null); expect(channel.close).toHaveBeenCalled();
+  } finally { window.removeEventListener('twiggy:orders-changed', changed); }
+});
+it('hides ordered items when the post-order cart read fails', async () => {
+  await mount(); await review();
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? new Response('', { status: 503 }) : original(url, init));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/orders/O1'));
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Cart items' })).toBeNull());
+  expect(screen.getByTestId('total').textContent).toBe('empty');
 });
 it('does not retry a lost confirmation and links to orders without calling it a failure', async () => {
   place = async () => { throw new TypeError('Failed to fetch'); };
@@ -146,6 +177,9 @@ it('keeps an order by default and cancels once after an explicit choice', async 
   fireEvent.click(button); dialog = await screen.findByRole('dialog');
   const action = within(dialog).getByRole('button', { name: 'Cancel order' }); fireEvent.click(action); fireEvent.click(action);
   await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/cancel'))).toHaveLength(1));
+  await screen.findByRole('heading', { name: 'Your order was cancelled' });
+  const announcement = Channel.instances.find(c => c.name === 'twiggy:orders' && c.postMessage.mock.calls.length)!;
+  expect(announcement.postMessage).toHaveBeenCalledExactlyOnceWith(null); expect(announcement.close).toHaveBeenCalledOnce();
   view.unmount(); expect(Events.instances[0].close).toHaveBeenCalled();
 });
 it.each(['DELIVERED', 'CANCELLED'] as const)('opens no stream for %s orders', async status => {
@@ -157,6 +191,78 @@ it('closes an active stream on leaving and preserves reconnect behaviour', async
   const view = await mount(<OrderDetail id="O1" />); await waitFor(() => expect(Events.instances).toHaveLength(1));
   await act(async () => Events.instances[0].onerror?.()); expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
   view.unmount(); expect(Events.instances[0].close).toHaveBeenCalled();
+});
+it('ignores an older detail reload after a newer cancellation without interrupting tracking', async () => {
+  const view = await mount(<OrderDetail id="O1" />);
+  await screen.findByRole('heading', { name: 'Your order has been placed' });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  const finishes: ((response: Response) => void)[] = [];
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders/O1' ? new Promise(resolve => finishes.push(resolve)) : original(url, init));
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await waitFor(() => expect(finishes).toHaveLength(1));
+  expect(screen.queryByText('Getting your order…')).toBeNull(); expect(Events.instances[0].close).not.toHaveBeenCalled();
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await waitFor(() => expect(finishes).toHaveLength(2));
+  await act(async () => finishes[1](Response.json({ ...order, status: 'CANCELLED', can_cancel: false })));
+  await screen.findByRole('heading', { name: 'Your order was cancelled' });
+  await act(async () => finishes[0](Response.json(order)));
+  expect(screen.getByRole('heading', { name: 'Your order was cancelled' })).toBeTruthy(); view.unmount();
+});
+it('keeps a newer streamed status when an older reconnect read arrives', async () => {
+  await mount(<OrderDetail id="O1" />);
+  await screen.findByRole('heading', { name: 'Your order has been placed' });
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders/O1' ? new Promise(resolve => { finish = resolve; }) : original(url, init));
+  let reconnect!: Promise<void>;
+  act(() => { reconnect = Promise.resolve(Events.instances[0].onerror?.()); });
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  await act(async () => Events.instances[0].onmessage?.({ data: JSON.stringify({ ...order, status: 'OUT_FOR_DELIVERY', can_cancel: false }) }));
+  expect(screen.getByRole('heading', { name: 'Your food is on the way' })).toBeTruthy();
+  await act(async () => { finish(Response.json(order)); await reconnect; });
+  expect(screen.getByRole('heading', { name: 'Your food is on the way' })).toBeTruthy();
+});
+it('keeps a completed write when another tab requests a cart refresh during it', async () => {
+  serverCart = { ...cart, items: [], total: 0 };
+  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  await waitFor(() => expect(result.current.cart).toEqual(serverCart));
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  const methods: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).startsWith('/api/cart/items')) {
+      methods.push(init!.method!);
+      if (methods.length === 1) return new Promise(resolve => { finish = resolve; });
+    }
+    return original(url, init);
+  });
+  let add!: Promise<CartOut>, update!: Promise<CartOut>;
+  act(() => { add = result.current.setQuantity('D0001', 1); });
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  await act(async () => Channel.instances.find(c => c.name === 'twiggy:cart')!.dispatchEvent(new MessageEvent('message')));
+  act(() => { update = result.current.setQuantity('D0001', 2); });
+  await act(async () => { serverCart = cart; finish(Response.json(cart)); await add; await update; });
+  expect(methods).toEqual(['POST', 'PATCH']); expect(result.current.cart?.items[0].quantity).toBe(2);
+});
+it.each(['Genie', 'other tab'])('refreshes an open order cancelled in %s and cleans up order listeners', async source => {
+  const view = await mount(<OrderDetail id="O1" />);
+  await screen.findByRole('heading', { name: 'Your order has been placed' });
+  detail = { ...order, status: 'CANCELLED', can_cancel: false };
+  await act(async () => {
+    if (source === 'Genie') window.dispatchEvent(new Event('twiggy:orders-changed'));
+    else Channel.instances.find(c => c.name === 'twiggy:orders')?.dispatchEvent(new MessageEvent('message'));
+  });
+  expect(await screen.findByRole('heading', { name: 'Your order was cancelled' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
+  expect(Events.instances[0].close).toHaveBeenCalled();
+  const channel = Channel.instances.find(c => c.name === 'twiggy:orders')!;
+  const remove = vi.spyOn(channel, 'removeEventListener'), removeWindow = vi.spyOn(window, 'removeEventListener');
+  view.unmount(); expect(channel.close).toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledWith('message', expect.any(Function));
+  expect(removeWindow).toHaveBeenCalledWith('twiggy:orders-changed', expect.any(Function));
+  const calls = vi.mocked(fetch).mock.calls.length;
+  await act(async () => { window.dispatchEvent(new Event('twiggy:orders-changed')); channel.dispatchEvent(new MessageEvent('message')); });
+  expect(fetch).toHaveBeenCalledTimes(calls);
 });
 it('orders the same quantities again through the shared cart', async () => {
   serverCart = { ...cart, items: [], restaurant: null, total: 0 }; detail = { ...order, status: 'DELIVERED', can_cancel: false, items: [{ ...order.items[0], quantity: 3 }] };

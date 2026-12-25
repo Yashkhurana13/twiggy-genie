@@ -6,7 +6,7 @@ import { readAnswer } from '@/genie/confirm';
 import { api, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
 import { createRecognition, recognitionAvailable, speak, speechAvailable, stopSpeech, type Recognition } from '@/lib/voice';
 import { ErrorNotice, Price } from './ui';
-import { useStore, useGenieSession } from './store';
+import { announceOrderChange, useStore, useGenieSession } from './store';
 import styles from './chat.module.css';
 import OrderCard from './order-card';
 
@@ -55,10 +55,10 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const stopListening = useCallback(() => { const mic = recognition.current; recognition.current = null; mic?.abort(); setListening(false); }, []);
   const stopVoice = useCallback(() => { stopListening(); stopSpeech(); setSpeaking(false); }, [stopListening]);
   const showSignIn = useCallback(() => setSignInNeeded(true), []);
-  const updateOrder = useCallback((value: OrderOut) => {
+  const updateOrder = useCallback((value: OrderOut, placed = false) => {
     setOrder(value);
     arrival();
-    if (!mock) void refreshCart().catch(() => {});
+    if (!mock) void refreshCart({ clearOnError: placed }).catch(() => {});
   }, [arrival, mock, refreshCart]);
 
   useEffect(() => {
@@ -195,8 +195,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             && event.order.total === confirmedPreview.total && event.order.address === confirmedPreview.address
             && event.order.items.length === confirmedPreview.items.length
             && confirmedPreview.items.every(item => event.order.items.some(ordered => ordered.dish_id === item.dish.id && ordered.quantity === item.quantity && ordered.unit_price === item.dish.price && ordered.line_total === item.line_total));
-          if (placed) setCart(null);
-          updateOrder(event.order); setOrderTurn(turn);
+          if (!mock) announceOrderChange();
+          updateOrder(event.order, Boolean(placed)); setOrderTurn(turn);
           confirmedPreview = null;
         }
         else if (event.type === 'mode') setMode(event.mode);

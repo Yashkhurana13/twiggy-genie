@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { CartOut, OrderOut } from '@/core/schemas';
 import { api, ApiError, requiresSignIn } from '@/lib/chat-client';
-import { useStore } from './store';
+import { useOrderChanges, useStore } from './store';
 import OrderCard from './order-card';
 import { useConfirmDialog } from './confirm-dialog';
 import { ErrorNotice } from './ui';
@@ -20,13 +20,18 @@ export default function OrderDetail({ id }: { id: string }) {
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
+  const revision = useRef(0);
+  const changed = useCallback(() => { ++revision.current; setRetry(value => value + 1); }, []);
+  useOrderChanges(changed);
+  const update = useCallback((value: OrderOut) => { ++revision.current; setOrder(value); }, []);
   const signIn = useCallback(() => router.replace(signInPath(`/orders/${encodeURIComponent(id)}`)), [router, signInPath, id]);
   useEffect(() => {
     const abort = new AbortController();
+    const request = ++revision.current;
     api<OrderOut>(`/api/orders/${encodeURIComponent(id)}`, { signal: abort.signal }).then(value => {
-      if (!abort.signal.aborted) { setOrder(value); setLoading(false); }
+      if (!abort.signal.aborted && request === revision.current) { setOrder(value); setLoading(false); setMissing(false); setError(''); }
     }).catch(e => {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || request !== revision.current) return;
       if (requiresSignIn(e)) { signIn(); return; }
       if (e instanceof ApiError && [403, 404].includes(e.status)) setMissing(true);
       else setError('Couldn’t load this order. Try again.');
@@ -66,7 +71,7 @@ export default function OrderDetail({ id }: { id: string }) {
   return <main id="main" className={`page-content ${styles.page}`}><Link href="/orders" className={styles.back}>← All orders</Link>{!order && <h1>Your order</h1>}
     {loading ? <p role="status">Getting your order…</p> : missing ? <section className="card"><h2>We couldn’t find that order</h2><p>Check your orders to find the meal you’re looking for.</p><Link className="button primary" href="/orders">View your orders</Link></section> : <>
       <ErrorNotice message={error} />{!order ? <button className="button secondary" onClick={() => { setError(''); setLoading(true); setRetry(n => n + 1); }}>Try again</button> : <>
-        <OrderCard key={order.id} order={order} onChange={setOrder} expanded detail disabled={busy} onSignInRequired={signIn}
+        <OrderCard key={order.id} order={order} onChange={update} expanded detail disabled={busy} onSignInRequired={signIn}
           actions={<button className={`button ${['DELIVERED', 'CANCELLED'].includes(order.status) ? 'primary' : 'secondary'}`} disabled={busy || !order.items.length} onClick={event => void again(event.currentTarget)}>Order again</button>} />
         {busy && <p role="status">Adding dishes to your cart…</p>}
       </>}

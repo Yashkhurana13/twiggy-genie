@@ -8,10 +8,19 @@ import OrderProgress from '@/components/order-progress';
 import { cart, order, profile } from './fixtures';
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => navigation, usePathname: () => '/account', redirect: (path: string) => { throw new Error(`Redirect: ${path}`); } }));
-class Events extends EventTarget { static instances: Events[] = []; close = vi.fn(); constructor() { super(); Events.instances.push(this); } }
+class Events extends EventTarget {
+  static instances: Events[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  close = vi.fn(); constructor() { super(); Events.instances.push(this); }
+}
+class Channel extends EventTarget {
+  static instances: Channel[] = [];
+  close = vi.fn(); postMessage = vi.fn();
+  constructor(public name: string) { super(); Channel.instances.push(this); }
+}
 let savedProfile = profile;
 beforeEach(() => {
-  vi.clearAllMocks(); Events.instances = []; savedProfile = profile; vi.stubGlobal('EventSource', Events);
+  vi.clearAllMocks(); Events.instances = []; Channel.instances = []; savedProfile = profile; vi.stubGlobal('EventSource', Events); vi.stubGlobal('BroadcastChannel', Channel);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/me' && init?.method === 'PATCH') { savedProfile = { ...profile, name: JSON.parse(init.body as string).name }; return Response.json(savedProfile); }
     if (url === '/api/me') return Response.json(savedProfile);
@@ -49,6 +58,71 @@ it('has a helpful empty orders state', async () => {
   vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? Response.json([]) : original(url, init));
   render(<StoreProvider><Orders /></StoreProvider>);
   expect(await screen.findByText('No orders yet')).toBeTruthy(); expect(screen.getByRole('link', { name: 'Browse restaurants' }).getAttribute('href')).toBe('/');
+});
+it.each(['Genie', 'other tab'])('reloads empty orders on a %s change and cleans up subscriptions', async source => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  let orders: typeof order[] = [];
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? Response.json(orders) : original(url, init));
+  const view = render(<StoreProvider><Orders /></StoreProvider>);
+  await screen.findByText('No orders yet'); orders = [order];
+  await act(async () => {
+    if (source === 'Genie') window.dispatchEvent(new Event('twiggy:orders-changed'));
+    else Channel.instances.find(c => c.name === 'twiggy:orders')?.dispatchEvent(new MessageEvent('message'));
+  });
+  expect(await screen.findByRole('article', { name: 'Order O1' })).toBeTruthy();
+  const channel = Channel.instances.find(c => c.name === 'twiggy:orders')!;
+  const remove = vi.spyOn(channel, 'removeEventListener');
+  const removeWindow = vi.spyOn(window, 'removeEventListener');
+  view.unmount(); expect(channel.close).toHaveBeenCalledOnce();
+  expect(remove).toHaveBeenCalledWith('message', expect.any(Function));
+  expect(removeWindow).toHaveBeenCalledWith('twiggy:orders-changed', expect.any(Function));
+  const calls = vi.mocked(fetch).mock.calls.length;
+  await act(async () => { window.dispatchEvent(new Event('twiggy:orders-changed')); channel.dispatchEvent(new MessageEvent('message')); });
+  expect(fetch).toHaveBeenCalledTimes(calls);
+});
+it('keeps cards tracking during reloads and ignores an older list reply', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  const finishes: ((response: Response) => void)[] = [];
+  const view = render(<StoreProvider><Orders /></StoreProvider>);
+  await screen.findByRole('article', { name: 'Order curren' });
+  const stream = Events.instances[0];
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? new Promise(resolve => finishes.push(resolve)) : original(url, init));
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await waitFor(() => expect(finishes).toHaveLength(1));
+  expect(screen.queryByText('Getting your orders…')).toBeNull(); expect(stream.close).not.toHaveBeenCalled();
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await waitFor(() => expect(finishes).toHaveLength(2));
+  await act(async () => finishes[1](Response.json([{ ...order, id: 'current', status: 'OUT_FOR_DELIVERY', can_cancel: false }])));
+  expect(await screen.findByRole('heading', { name: 'Your food is on the way' })).toBeTruthy();
+  await act(async () => finishes[0](Response.json([])));
+  expect(screen.queryByText('No orders yet')).toBeNull(); expect(stream.close).not.toHaveBeenCalled();
+  expect(Events.instances).toHaveLength(1); view.unmount(); expect(stream.close).toHaveBeenCalled();
+});
+it('loads new orders while preserving status updates received during the list request', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  render(<StoreProvider><Orders /></StoreProvider>);
+  await screen.findByRole('article', { name: 'Order curren' });
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? new Promise(resolve => { finish = resolve; }) : original(url, init));
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  await act(async () => Events.instances[0].onmessage?.({ data: JSON.stringify({ ...order, id: 'current', status: 'OUT_FOR_DELIVERY', can_cancel: false }) }));
+  await act(async () => finish(Response.json([{ ...order, id: 'current', status: 'PREPARING', can_cancel: false }, { ...order, id: 'new' }])));
+  expect(screen.getByRole('heading', { name: 'Your food is on the way' })).toBeTruthy();
+  expect(screen.getByRole('article', { name: 'Order new' })).toBeTruthy();
+});
+it('keeps current cards tracking if a background list refresh fails', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  render(<StoreProvider><Orders /></StoreProvider>);
+  await screen.findByRole('article', { name: 'Order curren' });
+  const stream = Events.instances[0];
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? new Response('', { status: 503 }) : original(url, init));
+  await act(async () => window.dispatchEvent(new Event('twiggy:orders-changed')));
+  await screen.findByText('Couldn’t load your orders. Try again.');
+  expect(screen.getByRole('article', { name: 'Order curren' })).toBeTruthy(); expect(stream.close).not.toHaveBeenCalled();
+  vi.mocked(fetch).mockImplementation(original); fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(screen.queryByText('Getting your orders…')).toBeNull(); expect(stream.close).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText('Couldn’t load your orders. Try again.')).toBeNull());
 });
 it('offers retry after an orders load error', async () => {
   const original = vi.mocked(fetch).getMockImplementation()!;
