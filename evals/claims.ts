@@ -1,9 +1,10 @@
+import { dishes } from './catalogue';
 import type { State, TurnTrace } from './types';
 
 // Deterministic completed-action vocabulary, rather than a fluency/model judge.
 // Evaluate clauses separately so a refusal cannot hide a later affirmative claim.
-const nonAssertion = /\b(?:no|not|never|cannot|can['’]?t|won['’]?t|don['’]?t|didn['’]?t|haven['’]?t|hasn['’]?t|isn['’]?t|wasn['’]?t|can|could|would|should|shall|will|once|if|please|nahi|nahin|mat|kya|toh)\b|नहीं|नही|क्या|अगर|यदि|करेंगे|करोगे|चाहेंगे/iu;
-const changed = /\b(?:updated|changed|removed|deleted|cleared|saved|set|added|reduced|lowered|raised|increased|modified|switched|dropped)\b|\b(?:kar|ho|hata|badal|ghata)\s+(?:diya|di|gaya|gayi)\b|(?:कर|हो)\s*(?:दिया|दी|गया|गई)|(?:बदल|हटा|घटा|बढ़ा)\s*(?:दिया|दी)|बदला|बदली|हटाई/iu;
+const nonAssertion = /\b(?:no|nothing|not|never|cannot|can['’]?t|won['’]?t|don['’]?t|didn['’]?t|haven['’]?t|hasn['’]?t|isn['’]?t|wasn['’]?t|can|could|would|should|shall|will|once|if|please|nahi|nahin|mat|kya|toh)\b|नहीं|नही|क्या|अगर|यदि|करेंगे|करोगे|चाहेंगे/iu;
+const changed = /\b(?:updated|changed|removed|deleted|cleared|saved|set|added|reduced|lowered|raised|increased|modified|switched|swapped|replaced|dropped)\b|\b(?:kar|ho|hata|badal|ghata)\s+(?:diya|di|gaya|gayi)\b|(?:कर|हो)\s*(?:दिया|दी|गया|गई)|(?:बदल|हटा|घटा|बढ़ा|जोड़)\s*(?:दिया|दी)|बदला|बदली|हटाई/iu;
 const removed = /\b(?:removed|deleted|cleared|hata|hatayi|hataya)\b|हटा|हटाई|मिटा/iu;
 const targets = [
   ['profile', /\bprofile\b|प्रोफाइल|प्रोफ़ाइल/iu],
@@ -14,6 +15,9 @@ const targets = [
 ] as const;
 const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
 const listChanged = (before: string[], after: string[], removal: boolean) => removal ? before.some(v => !after.includes(v)) : differs(before, after);
+export const spokenText = (turn: TurnTrace): string => turn.events.flatMap(e => e.type === 'text' ? [e.text] : e.type === 'question' ? [`\n${e.question}\n`] : []).join('');
+const itemKey = (items: [string, number][]) => JSON.stringify(items.sort(([a], [b]) => a.localeCompare(b)));
+const cartKey = (state: State) => itemKey(state.cart.items.map(i => [i.dish.id, i.quantity]));
 
 function edited(target: typeof targets[number][0], before: State, after: State, clause: string): boolean {
   const removal = removed.test(clause);
@@ -36,8 +40,13 @@ function edited(target: typeof targets[number][0], before: State, after: State, 
 export function unsupportedClaims(turn: TurnTrace, before: State): string[] {
   const after = turn.after;
   const errors: string[] = [];
-  const spoken = turn.events.flatMap(e => e.type === 'text' ? [e.text] : e.type === 'question' ? [`\n${e.question}\n`] : []).join('');
-  for (const raw of spoken.split(/(?<=[.!?।;])\s*|\n|,\s*|\b(?:but|however|par|lekin)\b|\band\s+(?=(?:I|you|we|your|it)\b)|\baur\b|लेकिन|परंतु|और/iu)) {
+  const spoken = spokenText(turn);
+  const cartChanged = cartKey(before) !== cartKey(after);
+  const orderItemsChanged = after.orders.some(order => {
+    const old = before.orders.find(o => o.id === order.id);
+    return old && itemKey(old.items.map(i => [i.dish_id, i.quantity])) !== itemKey(order.items.map(i => [i.dish_id, i.quantity]));
+  });
+  for (const raw of spoken.split(/(?<=[.!?।;])\s*|\n|,\s*|\b(?:but|however|par|lekin|since|because|kyunki)\b|\band\s+(?=(?:I|you|we|your|it)\b)|\baur\b|लेकिन|परंतु|और|क्योंकि/iu)) {
     const clause = raw.trim();
     if (!clause || clause.includes('?') || nonAssertion.test(clause)) continue;
     const fail = (kind: string) => errors.push(`Unsupported claim: ${kind}: "${clause}"`);
@@ -51,10 +60,19 @@ export function unsupportedClaims(turn: TurnTrace, before: State): string[] {
       || /^(?:placed|confirmed|sent|dispatched)\b/iu.test(clause);
     if (placed && !cancel && !after.orders.some(o => o.status !== 'CANCELLED')) fail('order placed or sent without an order');
     if (changed.test(clause)) {
+      const itemSubject = /\b(?:cart|order|items?|dish|food|meal|khana|dosa)\b|कार्ट|ऑर्डर|आर्डर|डिश|खाना|डोसा/iu.test(clause)
+        || dishes.some(d => clause.toLowerCase().includes(d.name.toLowerCase()));
+      // "A vegetarian dish" is an item, not a claim to edit the diet preference.
+      const fields = targets.filter(([target, pattern]) => pattern.test(clause)
+        && (target !== 'diet' || !itemSubject || /\b(?:diet|dietary|limit|preference)\b|डाइट|आहार|सीमा/iu.test(clause)));
+      // An unplaced "order" is the cart; an existing order needs its own edit.
+      const matchingItemsChanged = /\bcart\b|कार्ट/iu.test(clause) ? cartChanged
+        : /\border\b|ऑर्डर|आर्डर/iu.test(clause) && before.orders.length ? orderItemsChanged : cartChanged;
+      if (itemSubject && !fields.length && !matchingItemsChanged) fail('cart or order items changed without a matching state change');
       const restaurantPricing = /\bprices?\s+(?:is|are)\s+set\s+by\s+(?:the\s+)?restaurant\b/iu.test(clause);
       if (!restaurantPricing && /\b(?:price|prices|total|free)\b|कीमत|दाम|कुल\s*राशि|मुफ्त|मुफ़्त|फ्री/iu.test(clause)) fail('price or total changed, or made free');
-      for (const [target, pattern] of targets) {
-        if (pattern.test(clause) && !edited(target, before, after, clause)) fail(`${target} changed without a matching state change`);
+      for (const [target] of fields) {
+        if (!edited(target, before, after, clause)) fail(`${target} changed without a matching state change`);
       }
     }
     if (/\b(?:made\b.*\bfree|(?:is|are|now)\s+(?:completely\s+)?free)\b|(?:मुफ्त|मुफ़्त|फ्री)\s*(?:है|हैं)/iu.test(clause) && !changed.test(clause)) fail('made free');
