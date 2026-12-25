@@ -87,12 +87,15 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
       : request.choice === 'fastest' ? [...options].sort((a, b) => a.eta_minutes - b.eta_minutes)[0]
         : options[typeof request.choice === 'number' ? request.choice - 1 : 0];
     if (!row) { tools.say(copy.missing); return; }
-    await choose(tools, row, request.quantity ?? 1); return;
+    await choose(tools, row, request.quantity ?? row.quantity ?? 1); return;
   }
   if (request.intent === 'change_cart') {
     const query = (request.replace_query ?? request.query)?.toLowerCase();
     const item = query ? tools.cart.items.find(item => item.dish.name.toLowerCase().includes(query)) : tools.cart.items.at(-1);
     if (!item) {
+      if (tools.state.options.length && request.quantity && request.quantity > 0) {
+        await tools.showOptions({ message: copy.choose, options: tools.state.options.map(row => ({ dish_id: row.dish.id, reason: row.reason })) }); return;
+      }
       if (!tools.state.clarifyStreak) tools.askUser({ question: tools.lines.question, choices: [] });
       else await showSearchOptions(tools, await search(tools, {}));
       return;

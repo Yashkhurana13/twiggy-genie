@@ -16,7 +16,11 @@ export type BasicRequest = {
 };
 
 const cuisines = ['South Indian', 'North Indian', 'Chinese', 'Biryani', 'Street Food', 'Healthy', 'Desserts', 'Seafood'];
-const numbers: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10, ek: 1, do: 2 };
+const numbers: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  ek: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, 'एक': 1, 'दो': 2, 'तीन': 3, 'चार': 4, 'पाँच': 5, 'बीस': 20,
+};
 const ordinalChoices: Record<string, 1 | 2 | 3> = { first: 1, second: 2, third: 3, '1': 1, '2': 2, '3': 3 };
 
 const commandAliases: Record<string, string[]> = {
@@ -27,13 +31,17 @@ const commandAliases: Record<string, string[]> = {
 };
 
 function readQuantity(text: string): number | undefined {
-  const match = text.match(/^(?:order\s+|get me\s+)?(\d+|one|two|three|four|five|six|ten|ek|do)\b/) ??
-    text.match(/\b(?:for|make it|make that)\s+(\d+|one|two|three|four|five|six|ten|ek|do)\b/);
+  text = text.replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
+  const count = `(?:\\d+|${Object.keys(numbers).join('|')})(?![\\p{L}\\p{M}\\p{N}])`;
+  const match = text.match(new RegExp(`^(?:(?:order|get me|i want|please)\\s+)?(${count})`, 'u')) ??
+    text.match(new RegExp(`\\b(?:for|make it|make that)\\s+(${count})`, 'u')) ??
+    text.match(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(${count})\\s+(?=plates?\\b|portions?\\b|प्लेट)`, 'u'));
   const tail = match ? text.slice((match.index ?? 0) + match[0].length) : '';
   if (/^[.,]/.test(tail)) return undefined;
-  if (/^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|se kam|ke andar|tak|se (?:zyada|jyada))\b/.test(tail)) {
+  if (/^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|people|persons?|guests?|log|se kam|ke andar|tak|se (?:zyada|jyada))\b|^\s*(?:लोग|व्यक्ति|मेहमान)/u.test(tail)) {
     return undefined;
   }
+  if (match?.[1] === 'do' && /^\s+(?:you|we|they|it|not)\b/.test(tail)) return undefined;
   return match ? (numbers[match[1]] ?? Number(match[1])) : undefined;
 }
 
@@ -101,6 +109,7 @@ export function basicParse(text: string): BasicRequest {
     result.intent = 'change_cart';
   } else if (choice && choice !== 'any') {
     delete result.query;
+    delete result.quantity;
     result.intent = 'choose';
   } else if (!query && !cuisine && !choice && !time && result.min_spice === undefined &&
     result.max_spice === undefined && result.max_price === undefined && !Object.keys(limits).length) {

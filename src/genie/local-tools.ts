@@ -17,6 +17,8 @@ import { isConfirmation, isEmptyCartText, replySentences } from './reply-text';
 import { dropInventedFilters } from './search-evidence';
 import { claimReasons, liveOrder } from './reply-claims';
 import { safeSearchFeedback, withoutSearchEcho } from './search-reply';
+import { containsName, knownSearchName, words } from './food-names';
+import { factualReasons, repeatsCard } from './option-reasons';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -56,6 +58,10 @@ export class TurnTools {
   private readonly previousQuestion: PendingQuestion | null;
   private keptQuestion: PendingQuestion | null = null;
   private blockedReply: 'profile' | 'order' | null = null;
+  private blockedOrderClaim = false;
+  private orderClaimCorrected = false;
+  private quantity: number;
+  private explicitQuantity: number | undefined;
   private searches = new Set<string>();
   private basicSearches = new Set<string>();
   private basicSearchFailures = 0;
@@ -70,6 +76,14 @@ export class TurnTools {
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
     settings.state.nothingFound = false;
+    const request = basicParse(settings.text);
+    this.explicitQuantity = request.quantity;
+    const selecting = !settings.text || request.intent === 'choose' || this.state.options.some(row =>
+      containsName(settings.text, row.dish.name) || (request.query && containsName(row.dish.name, request.query)));
+    const foodRequest = request.cuisine || request.min_spice !== undefined || request.max_spice !== undefined
+      || words(request.query ?? '').some(word => knownSearchName(word));
+    this.quantity = request.quantity ?? (selecting || !foodRequest ? this.state.options[0]?.quantity : undefined) ?? 1;
+    if (request.quantity !== undefined || (!selecting && foodRequest)) this.state.options = this.state.options.map(row => ({ ...row, quantity: this.quantity }));
   }
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
@@ -92,10 +106,16 @@ export class TurnTools {
   checked(text: string, fallback: string): string {
     text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language);
     const check = checkSentence(text, this.facts());
-    if (check.ok) return text;
+    if (check.ok) {
+      if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
+      return text;
+    }
     console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
     if (check.reason === claimReasons.profile) this.blockedReply = 'profile';
-    else if (this.blockedReply !== 'profile' && [claimReasons.order, claimReasons.status].some(reason => reason === check.reason)) this.blockedReply = 'order';
+    if ([claimReasons.order, claimReasons.status].some(reason => reason === check.reason)) {
+      this.blockedOrderClaim = true;
+      if (this.blockedReply !== 'profile') this.blockedReply = 'order';
+    }
     return fallback;
   }
   private recoveryLine(): string {
@@ -112,6 +132,15 @@ export class TurnTools {
     return this.factualLine();
   }
   async finishReply(): Promise<void> {
+    if (this.blockedOrderClaim && !this.orderClaimCorrected) {
+      this.orderClaimCorrected = true;
+      if (!this.spoken && this.blockedReply === 'profile') this.say(this.recoveryLine());
+      this.say(this.state.latestOrder
+        ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
+        : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language]);
+      if (liveOrder(this.state.latestOrder)) this.settings.emit({ type: 'order', order: this.state.latestOrder! });
+      if (this.cart.items.length) await this.preview();
+    }
     if (this.spoken) return;
     if (this.blockedReply === 'order') {
       if (liveOrder(this.state.latestOrder)) this.settings.emit({ type: 'order', order: this.state.latestOrder! });
@@ -201,6 +230,7 @@ export class TurnTools {
   private async execute(name: string, original: Record<string, unknown>, source: 'model' | 'basic'): Promise<unknown> {
     await this.settings.guard();
     const args = { ...original };
+    let reducedQuantity = false;
     if (ruleTools.has(name)) {
       const rules = mergeToolRules(this.state, {
         diet: typeof args.diet === 'string' ? args.diet : undefined,
@@ -219,9 +249,18 @@ export class TurnTools {
     if (name === 'add_to_cart') {
       const known = this.state.dishes.find(row => row.dish.id === args.dish_id);
       if (!known || !this.safe(known)) throw new AppError('DIET_BLOCKED', 'That dish isn’t one of the choices I can offer you.', 'Choose one of the shown dishes.');
+      args.quantity = this.explicitQuantity ?? (this.quantity !== 1 ? this.quantity : args.quantity ?? 1);
+      if (!Number.isInteger(args.quantity) || Number(args.quantity) < 1 || Number(args.quantity) > 20) {
+        throw new AppError('QUANTITY_LIMIT', 'Choose between 1 and 20 portions.', 'Tell me the quantity again.');
+      }
       const different = this.cart.restaurant && this.cart.restaurant.id !== known.restaurant.id;
       if (different && this.approvedReplacement !== known.dish.id) return this.decision(replacementQuestion(known, Number(args.quantity ?? 1), this.cart, this.state.language));
       args.replace_cart = Boolean(different && this.approvedReplacement === known.dish.id);
+      const budget = this.budget();
+      const base = args.replace_cart ? 0 : this.cart.total;
+      if (budget !== null && Number(args.quantity) > 1 && base + known.dish.price * Number(args.quantity) > budget && base + known.dish.price <= budget) {
+        args.quantity = 1; reducedQuantity = true;
+      }
     }
     if (name === 'preview_order') this.checkCart();
     if (name === 'cancel_order' && this.approvedCancellation !== args.order_id && basicParse(this.settings.text).intent !== 'cancel') {
@@ -277,6 +316,7 @@ export class TurnTools {
         if (writes.has(name)) {
           this.cartChanged = true; this.previewFresh = false; this.state.pending = null;
           await this.persistDiets(rules); cart = this.cart;
+          if (reducedQuantity) this.say(this.oneFits());
         }
         this.settings.emit({ type: 'cart', cart });
         if (name === 'preview_order') {
@@ -345,14 +385,35 @@ export class TurnTools {
     if (!this.cart.items.length) { this.say(this.lines.empty); return; }
     await this.call('preview_order', {});
   }
+  private budget(): number | null {
+    const caps = [this.state.rules.maxTotal, this.cart.rules.max_total].filter((value): value is number => value !== null);
+    return caps.length ? Math.min(...caps) : null;
+  }
+  private oneFits(): string {
+    return { english: 'That many would go over your budget, so I added just one.', hinglish: 'Utni plates budget se zyada hoti, isliye ek hi li hai.', hindi: 'उतनी प्लेटें बजट से ज़्यादा होतीं, इसलिए एक ही ली है।' }[this.state.language];
+  }
   async showOptions(input: z.infer<typeof showSchema>): Promise<unknown> {
     const parsed = showSchema.parse(input);
     const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
-    const rows = picks.map(pick => {
+    const used = new Set<string>();
+    let rows = picks.map(pick => {
       const row = this.state.dishes.find(row => row.dish.id === pick.dish_id) ?? this.lastAlternatives.find(row => row.dish.id === pick.dish_id);
       if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish isn’t one of the choices I can offer you.', 'Choose from the shown dishes.');
-      return { ...row, reason: this.displayCopy(pick.reason, this.lines.reason) };
+      const facts = factualReasons(row, this.state.language);
+      const fallback = facts.find(reason => !used.has(words(reason).join(' ')))!;
+      let reason = this.displayCopy(pick.reason, fallback);
+      if ((repeatsCard(reason, row) && !facts.includes(reason)) || used.has(words(reason).join(' '))) reason = fallback;
+      used.add(words(reason).join(' '));
+      return { ...row, reason, quantity: this.quantity };
     });
+    const budget = this.budget();
+    if (budget !== null) {
+      const fits = rows.filter(row => {
+        const base = this.cart.restaurant && this.cart.restaurant.id !== row.restaurant.id ? 0 : this.cart.total;
+        return base + row.dish.price * row.quantity <= budget;
+      });
+      if (fits.length) rows = fits;
+    }
     this.state.options = rows;
     trimDishes(this.state, this.cart);
     this.say(this.displayCopy(parsed.message, this.lines.picks));

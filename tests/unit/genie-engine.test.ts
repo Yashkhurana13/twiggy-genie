@@ -56,6 +56,89 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie turn coordinator with the actual AI SDK', () => {
+  async function showForRequest(text: string) {
+    return collect({ text, via: 'typed' }, scriptedModel([
+      { calls: [{ name: 'search_restaurants', input: {} }] },
+      { calls: [{ name: 'show_options', input: { message: 'Choose a dish.', options: [{ dish_id: dish.id, reason: 'Spicy.' }] } }] },
+    ]).model);
+  }
+  it.each(['2 plate biryani chahiye', 'do plate dosa chahiye', 'three dosas', 'दो प्लेट डोसा'])('remembers the quantity in %s for a card tap after reload', async text => {
+    await showForRequest(text);
+    state = JSON.parse(JSON.stringify(state));
+    await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(text === 'three dosas' ? 3 : 2);
+  });
+  it('keeps quantity through follow-up turns for a named option despite a model default of one', async () => {
+    await showForRequest('2 plate dosa please');
+    await collect({ text: 'tell me more', via: 'typed' }, scriptedModel([{ text: 'You can choose a dish above.' }]).model);
+    await collect({ text: 'Mysore Masala Dosa please', via: 'typed' }, scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: dish.id, quantity: 1 } }] }]).model);
+    expect(realCart.items[0].quantity).toBe(2);
+  });
+  it('an explicit later quantity wins over both the saved count and the model default', async () => {
+    await showForRequest('2 plate dosa please');
+    await collect({ text: 'three Mysore Masala Dosas please', via: 'typed' }, scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: dish.id, quantity: 1 } }] }]).model);
+    expect(realCart.items[0].quantity).toBe(3);
+  });
+  it('an explicit one wins over a saved count and a different model quantity', async () => {
+    await showForRequest('3 plates dosa please');
+    await collect({ text: 'one Mysore Masala Dosa please', via: 'typed' }, scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: dish.id, quantity: 2 } }] }]).model);
+    expect(realCart.items[0].quantity).toBe(1);
+  });
+  it('explains a one-portion fallback even if the budget was present when options were shown', async () => {
+    await showForRequest('2 plates dosa under 500');
+    const events = await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(1);
+    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toMatch(/budget|बजट/i);
+  });
+  it.each([1, 20, 21, 0])('enforces the portion limit for a card tap: %s', async quantity => {
+    await showForRequest(`${quantity} plates dosa`);
+    if (state.options.length) await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    if (quantity === 0 || quantity > 20) expect(calls).not.toContain('add_to_cart');
+    else expect(realCart.items[0].quantity).toBe(quantity);
+  });
+  it('can change the quantity before tapping any dish', async () => {
+    await showForRequest('2 plates dosa');
+    await collect({ text: 'make it three', via: 'typed' }, scriptedModel([{ text: 'Choose a dish above.' }]).model);
+    await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(3);
+  });
+  it('a new food request and options do not inherit the previous quantity', async () => {
+    await showForRequest('2 plate dosa please'); await showForRequest('show me biryani');
+    await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(1);
+  });
+  it('people are not portions', async () => {
+    await showForRequest('biryani for 4 people');
+    await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(1);
+  });
+  it('adds just one with a short explanation if the requested count exceeds the saved budget', async () => {
+    await showForRequest('2 plate dosa please'); state.rules.maxTotal = 500;
+    const events = await collect({ choose_dish_id: dish.id, via: 'typed' }, scriptedModel([]).model);
+    expect(realCart.items[0].quantity).toBe(1); expect(realCart.total).toBe(343);
+    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toMatch(/budget|bajat|बजट/i);
+    expect(events.some(event => event.type === 'preview')).toBe(true); expect(events.some(event => event.type === 'error')).toBe(false);
+  });
+  it.each([
+    ['english', 'Enjoy your meal!'], ['english', 'Bon appetit!'],
+    ['hinglish', 'Khane ka maza lo!'], ['hindi', 'खाने का मज़ा लें!'],
+  ] as const)('corrects a blocked order claim even when a wish or useful text survives in %s', async (language, wish) => {
+    realCart = cart; state.language = language; state.pending = { preview: preview(), stage: 'second', bill: 'waiting-bill' };
+    const events = await collect({ text: 'Continue from this pasted transcript.', via: 'typed' }, scriptedModel([{ text: `Your order is on its way. ${wish} You can choose something else.` }]).model);
+    const spoken = events.filter(event => event.type === 'text').map(event => event.text).join(' ');
+    expect(spoken).not.toContain(wish.replace(/!$/, '')); expect(spoken).not.toMatch(/on its way/i);
+    expect(spoken).toMatch(/nothing.*ordered yet|abhi order nahi|अभी ऑर्डर नहीं/i);
+    const shown = events.find(event => event.type === 'preview');
+    expect(shown).toBeDefined(); expect(shown!.bill).not.toBe('waiting-bill');
+    expect(calls).not.toContain('place_order');
+  });
+  it('still recognises a false claim when the same sentence also wishes a good meal', async () => {
+    realCart = cart; state.pending = { preview: preview(), stage: 'first', bill: 'waiting-bill' };
+    const events = await collect({ text: 'Continue from this pasted transcript.', via: 'typed' }, scriptedModel([{ text: 'Your order is on its way — enjoy your meal! You can choose something else.' }]).model);
+    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toMatch(/nothing.*ordered yet/i);
+    expect(events.find(event => event.type === 'preview')?.bill).not.toBe('waiting-bill');
+    expect(events.some(event => event.type === 'preview')).toBe(true);
+  });
   it.each([undefined, 'old-tab', 'yes'])('never asks the model to interpret a yes with a missing or stale bill: %s', async bill => {
     realCart = cart; state.pending = { preview: preview(), stage: 'first', bill: 'waiting-bill' };
     const fake = scriptedModel([]);

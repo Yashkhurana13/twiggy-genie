@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import intents from '../../data/intents.json';
 import { basicParse, type BasicRequest } from '@/genie/basic-parse';
 
+it.each([
+  ['do plate biryani chahiye', 2], ['three dosas', 3], ['दो प्लेट डोसा', 2],
+  ['biryani for 4 people', undefined], ['for four people', undefined], ['4 people want biryani', undefined],
+  ['2.5 plates', undefined], ['-2 plates', undefined],
+] as const)('reads portions, not people, in %s', (text, quantity) => {
+  expect(basicParse(text).quantity).toBe(quantity);
+});
+
 // Literal expectations keep every distinct dataset request covered, including repeats.
 const examples: [string, BasicRequest][] = [
   ['order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian',
