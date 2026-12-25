@@ -126,10 +126,10 @@ flowchart LR
 Some choices that keep it safe and natural:
 
 - **The speech endpoint accepts no text.** It reads only the user's own latest reply from Genie, which has already passed the reply checks. Nobody can use it to make Genie say something else, or as a free voice service.
-- **Silence is not a message.** Whisper can invent words when nobody speaks. We use its own "no speech" score to drop those.
-- **A spoken yes can't complete a large order.** Above ₹2,000 the user must tap.
-- **Recordings are not saved.** Audio is held in memory, sent to Groq or Google, and dropped. The size limit is 2 MB and the first bytes must match the file type.
-- **Limits:** 80 recordings and 80 spoken replies a day for each user, and 12 a minute.
+- **Silence is not a message.** Whisper can invent words such as "Thank you" when nobody speaks. We drop those, but keep a short "haan", which gets almost the same "no speech" score.
+- **An unsure yes is not a yes.** If the speech service isn't sure it heard "yes", Genie asks for a tap. Above ₹2,000 a tap is always needed.
+- **Recordings are not saved.** Audio is held in memory, sent to Groq or Google, and dropped. The size limit is 512 KB and the first bytes must match the file type.
+- **Limits:** 80 recordings and 80 spoken replies a day for each user, and 12 a minute. A recording longer than 25 seconds is refused and uses up more of the sender's limit.
 
 ## Guardrails
 
