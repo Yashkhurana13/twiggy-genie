@@ -46,7 +46,7 @@ describe('Genie safety boundaries', () => {
     expect(state.rules).toEqual({ diets: [], allergens: ['dairy'], maxTotal: null });
   });
   it.each([
-    ['teen sau, matlab 300 tak', 300], ['mere liye 1,000 theek hai', 1000], ['मेरे लिए १,५०० ठीक है', 1500], ['I can spend 300.', 300],
+    ['teen sau, matlab 300 tak', 300], ['budget 1,000 theek hai', 1000], ['मेरे लिए budget १,५०० ठीक है', 1500], ['I can spend 300.', 300],
   ] as const)('accepts a model budget supported by saved user words: %s', (text, max_total) => {
     const state = freshConversation(); addMessage(state, { role: 'user', text });
     mergeToolRules(state, { max_total }); expect(state.rules.maxTotal).toBe(max_total);
@@ -55,6 +55,11 @@ describe('Genie safety boundaries', () => {
     const state = freshConversation(); addMessage(state, { role: 'user', text: '3000 sounds fine.' });
     addMessage(state, { role: 'assistant', text: 'Budget 300.' });
     mergeToolRules(state, { max_total: 300 }); expect(state.rules.maxTotal).toBeNull();
+  });
+  it.each(['mere liye 1,000 theek hai', 'मेरे लिए १,५०० ठीक है'])('does not infer a monetary cap from a bare number: %s', text => {
+    const state = freshConversation(); addMessage(state, { role: 'user', text });
+    mergeToolRules(state, { max_total: 1000 }); mergeToolRules(state, { max_total: 1500 });
+    expect(state.rules.maxTotal).toBeNull();
   });
   it('caps history and exposes confirmation only through the waiting preview', () => {
     const state = freshConversation();

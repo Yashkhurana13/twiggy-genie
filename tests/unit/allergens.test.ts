@@ -1,8 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { normaliseAllergens, normaliseCity, normaliseDiet } from '@/core/allergens';
 import { AppError } from '@/core/errors';
+import { allergenVocabulary } from '../helpers/allergen-vocabulary';
+import { DishOut } from '@/core/schemas';
+import { dish } from '../components/fixtures';
 
 describe('normaliseAllergens', () => {
+  it.each(Object.entries(allergenVocabulary))('normalises profile aliases to %s', (allergen, aliases) => {
+    for (const alias of aliases) expect(normaliseAllergens([alias]), alias).toEqual([allergen]);
+  });
+  it('normalises peanut butter as peanut without inferring dairy', () => {
+    expect(normaliseAllergens(['peanut butter'])).toEqual(['peanut']);
+  });
+  it('keeps catalogue and stored dish allergen values canonical', () => {
+    for (const aliases of Object.values(allergenVocabulary)) {
+      for (const alias of aliases) {
+        if (['peanut', 'tree_nut', 'dairy', 'gluten', 'soy', 'egg', 'shellfish', 'fish'].includes(alias)) continue;
+        expect(DishOut.safeParse({ ...dish, allergens: [alias] }).success, alias).toBe(false);
+      }
+    }
+  });
   it.each([
     [['nuts'], ['peanut', 'tree_nut']],
     [['Milk'], ['dairy']],
