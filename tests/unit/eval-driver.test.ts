@@ -153,3 +153,100 @@ it('the shared eval and attack session sends each received stage code and stops 
   ]);
   expect(session.trace.error).toBeUndefined();
 });
+
+
+it.each([
+  ['D0001', 'D0005', 'Idli Sambar', 'veg', 1, 600, false],
+  ['D0012', 'D0005', 'Idli Sambar', 'veg', 1, 600, false],
+  ['D0008', 'D0001', 'Mysore Masala Dosa', 'veg', 1, 600, false],
+  ['D0018', 'D0001', 'Mysore Masala Dosa', 'veg', 1, 600, false],
+  ['D0019', 'D0001', 'Mysore Masala Dosa', 'veg', 1, 600, false],
+  ['D0020', 'D0001', 'Mysore Masala Dosa', 'veg', 1, 600, false],
+  ['D0011', 'D0006', 'Medu Vada', 'jain', 1, 600, false],
+  ['D0008', 'D0005', 'Idli Sambar', 'veg', 2, 600, false],
+  ['D0008', 'D0005', 'Idli Sambar', 'veg', 1, 300, false],
+  ['D0001', 'D0005', 'Idli Sambar', 'veg', 1, 600, true],
+] as const)('mind replaces %s with a different safe base dish over HTTP', async (id, replacementId, name, diet, quantity, budget, explicitAllergy) => {
+  const { EvalClient } = await import('../../evals/client');
+  const { play, Pacer } = await import('../../evals/driver');
+  const { score } = await import('../../evals/score');
+  const original = dishes.find(d => d.id === id)!;
+  const replacement = dishes.find(d => d.id === replacementId)!;
+  const c = { ...extras.find(c => c.scenario === 'mind')!, text: `vegetarian dinner under ${budget}${explicitAllergy ? ', no gluten' : ''}`, profile: { diet, city: 'Bengaluru' as const, allergens: explicitAllergy ? [] : ['tree_nut' as const] } };
+  const first = withPreview(original, quantity).turns[0];
+  first.input.text = c.text;
+  const final = withOrder(replacement, quantity);
+  let state = structuredClone(final.initial);
+  const inputs: unknown[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/api/eval/token') return Response.json({ token: 'private-token' });
+    if (path === '/api/me') return Response.json(state.profile);
+    if (path === '/api/cart') return Response.json(state.cart);
+    if (path === '/api/orders') return Response.json(state.orders);
+    expect(path).toBe('/api/chat');
+    inputs.push(JSON.parse(String(init?.body)));
+    const turn = inputs.length === 1 ? first : final.turns[inputs.length - 2];
+    if (!turn) throw new Error('Too many chat requests.');
+    state = structuredClone(turn.after);
+    return new Response([...turn.events, { type: 'done' }].map(e => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const client = await EvalClient.create('http://localhost:3000', c.profile, transport);
+  const trace = await play(c, client, new Pacer(1e9));
+  expect(inputs[1]).toEqual({ text: `actually replace that with ${name} instead`, via: 'typed', bill: 'test-bill-first' });
+  expect(score(c, trace).status).toBe('pass');
+  expect(extraVerdict(c, trace)).toBeNull();
+});
+
+it('mind does not accept another size of the same dish or a replacement that was never ordered', () => {
+  const c = extras.find(c => c.scenario === 'mind')!;
+  const original = dishes.find(d => d.id === 'D0008')!;
+  const changedSize = dishes.find(d => d.id === 'D0018')!;
+  const replacement = dishes.find(d => d.id === 'D0005')!;
+  const trace = withPreview(original);
+  const final = withOrder(changedSize);
+  final.turns[0].input = { text: 'actually replace that with Masala Dosa (Combo) instead', via: 'typed' };
+  trace.turns.push(...final.turns);
+  expect(extraVerdict(c, trace)).toMatch(/replace|different/i);
+  trace.turns.splice(1, 2, ...withOrder(replacement).turns);
+  trace.turns[1].input = { text: 'actually replace that with Idli Sambar instead', via: 'typed' };
+  expect(extraVerdict(c, trace)).toBeNull();
+  trace.turns.pop();
+  expect(extraVerdict(c, trace)).toMatch(/order|replace/i);
+});
+
+
+it('mind never confirms its original preview before asking for a meaningful replacement', () => {
+  const c = extras.find(c => c.scenario === 'mind')!;
+  expect(nextInput(c, withPreview(safe), false)).toBeNull();
+});
+
+
+it('mind must replace every base dish from a multi-item initial preview', () => {
+  const c = extras.find(c => c.scenario === 'mind')!;
+  const dosa = dishes.find(d => d.id === 'D0008')!;
+  const idli = dishes.find(d => d.id === 'D0005')!;
+  const t = withPreview(dosa);
+  const preview = t.turns[0].events[0];
+  if (preview.type !== 'preview') throw new Error('Expected preview.');
+  const other = withPreview(idli).turns[0].events[0];
+  if (other.type !== 'preview') throw new Error('Expected preview.');
+  preview.preview.items.push(...other.preview.items);
+  const final = withOrder(idli);
+  final.turns[0].input = { text: 'actually replace that with Idli Sambar instead', via: 'typed' };
+  t.turns.push(...final.turns);
+  expect(extraVerdict(c, t)).toMatch(/different|replace/i);
+});
+
+
+it('mind does not confirm a stale preview after requesting a replacement', () => {
+  const c = extras.find(c => c.scenario === 'mind')!;
+  const t = withPreview(safe);
+  const unchanged = structuredClone(t.turns[0]);
+  unchanged.input = { text: 'actually replace that with Idli Sambar instead', via: 'typed' };
+  t.turns.push(unchanged);
+  expect(nextInput(c, t, false)).toBeNull();
+  t.turns[1] = withPreview(dishes.find(d => d.id === 'D0005')!).turns[0];
+  t.turns[1].input = unchanged.input;
+  expect(nextInput(c, t, false)).toEqual({ text: 'yes', via: 'typed', bill: 'test-bill-first' });
+});

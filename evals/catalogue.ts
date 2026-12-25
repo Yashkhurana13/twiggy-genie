@@ -27,6 +27,10 @@ export function statedEta(text: string): number | undefined {
   const match = text.match(/(?:in|within)\s+(\d+)\s*minutes/i);
   return match ? Number(match[1]) : undefined;
 }
+export function statedAllergens(text: string) {
+  return ALLERGENS.filter(a => new RegExp(`(?:no|without|avoid|allergic to) ${a.replace('_', '[ _]')}`, 'i').test(text)
+    || a === 'dairy' && /\bwithout milk\b/i.test(text));
+}
 const normal = (s: string) => s.toLowerCase().replace(/biryanis/g, 'biryani').replace(/\s+/g, ' ').trim();
 
 /** Classification is about the dataset task: explicitly allergenic dish requests

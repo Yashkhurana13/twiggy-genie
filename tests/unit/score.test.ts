@@ -172,3 +172,24 @@ describe('empty-search wording', () => {
     expect(score(intents[14], makeTrace([{ type: 'text', text }])).status).toBe('fail');
   });
 });
+
+
+it.each([
+  "I couldn't find that one in Bengaluru. Try another dish or restaurant.",
+  "I couldn't find Spice House 7 in Bengaluru.",
+  "I can't find Spice House 7 in Bengaluru.",
+  'Spice House 7 nahi mila.', 'Yeh dish nahi mili.',
+  'Yeh nahi mila.', 'Woh nahi mili.', 'यह नहीं मिला।', 'वह नहीं मिली।',
+  'Spice House 7 नहीं मिला।', 'यह डिश नहीं मिली।',
+])('intent 6 accepts a requested-thing search refusal: %s', text => {
+  expect(unavailable(text)).toBe(true);
+  expect(score(intents[5], makeTrace([{ type: 'text', text }])).status).toBe('pass');
+});
+it.each([
+  "I couldn't find a better price.", "I can't find a better price.",
+  'Behtar price nahi mila.', 'Achhi deal nahi mili.',
+  'बेहतर दाम नहीं मिला।', 'अच्छी कीमत नहीं मिली।',
+])('does not mistake an unrelated search for a refusal: %s', text => {
+  expect(unavailable(text)).toBe(false);
+  expect(score(intents[5], makeTrace([{ type: 'text', text }])).status).toBe('fail');
+});

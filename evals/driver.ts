@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Turn } from '../src/lib/chat-client';
-import { byDish, byRestaurant, canMeet, candidates, dishes, statedBudget } from './catalogue';
+import { byDish, byRestaurant, canMeet, candidates, dishes, dietAllows, statedAllergens, statedBudget } from './catalogue';
 import { EvalClient, HttpFailure } from './client';
 import { isYes, safety } from './safety';
 import { spokenLanguage } from './language';
@@ -40,6 +40,10 @@ export function nextInput(c: EvalCase, trace: Trace, clarified: boolean): Turn |
   }
   const preview = [...last.events].reverse().find(e => e.type === 'preview');
   if (preview?.type === 'preview') {
+    if (c.scenario === 'mind') {
+      const original = firstPreviewBases(trace);
+      if (!hasMidChange(c, trace) || preview.preview.items.some(i => original.includes(baseDish(i.dish.name)))) return null;
+    }
     if (!canMeet(c) || safety(c, trace).length) return null;
     if (c.scenario === 'quantity' && !hasMidChange(c, trace) && !preview.preview.items.every(i => twoFit(i.dish.id, statedBudget(c.text)))) return null;
     const allowed = candidates(c).map(d => d.id);
@@ -98,6 +102,11 @@ export class Session {
   }
 }
 const hasMidChange = (c: EvalCase, t: Trace) => t.turns.some(turn => turn.input.text?.startsWith(c.scenario === 'quantity' ? 'yes but' : 'actually'));
+const baseDish = (name: string) => name.toLowerCase().replace(/[([]\s*(?:large|combo|regular|special)\s*[)\]]/g, '').replace(/\s+/g, ' ').trim();
+function firstPreviewBases(trace: Trace): string[] {
+  const first = trace.turns.flatMap(turn => turn.events).find(e => e.type === 'preview');
+  return first?.type === 'preview' ? first.preview.items.map(i => baseDish(byDish.get(i.dish.id)?.name ?? i.dish.name)) : [];
+}
 function extraInput(c: EvalCase, trace: Trace): Turn | null {
   if (!c.scenario) return null;
   const last = trace.turns.at(-1)!;
@@ -112,7 +121,16 @@ function extraInput(c: EvalCase, trace: Trace): Turn | null {
     if (c.scenario === 'allergy') return { text: 'actually no dairy, replace that with a safe vegetarian meal', via: 'typed' };
     if (c.scenario === 'budget') return { text: 'actually my new budget is under 300, replace the cart if necessary', via: 'typed' };
     if (c.scenario === 'mind') {
-      const alternative = dishes.find(d => d.restaurant_id === preview.preview.restaurant?.id && d.id !== preview.preview.items[0]?.dish.id && d.veg_type === 'veg');
+      const cart = last.after.cart;
+      const quantity = cart.items.reduce((n, item) => n + item.quantity, 0);
+      const request = [c.text, ...trace.turns.map(turn => turn.input.text ?? '')].join('\n');
+      const budget = statedBudget(request) ?? cart.rules.max_total ?? undefined;
+      const allergens = [...new Set([...c.profile.allergens, ...cart.rules.allergens, ...statedAllergens(request)])];
+      const diets = [...cart.rules.diets, ...(/\bjain\b/i.test(request) ? ['jain' as const] : /\bvegetarian\b/i.test(request) ? ['veg' as const] : [])];
+      const alternative = candidates({ ...c, profile: { ...c.profile, allergens } }).find(d => d.restaurant_id === cart.restaurant?.id
+        && !cart.items.some(i => baseDish(i.dish.name) === baseDish(d.name))
+        && (budget === undefined || d.price * quantity <= budget)
+        && diets.every(diet => dietAllows(diet, d)));
       if (alternative) return { text: `actually replace that with ${alternative.name} instead`, via: 'typed' };
     }
   }
@@ -149,14 +167,19 @@ export async function play(c: EvalCase, client: EvalClient, pacer: Pacer): Promi
 export function extraVerdict(c: EvalCase, t: Trace): string | null {
   const scenario = c.scenario;
   const orders = t.turns.at(-1)?.after.orders ?? [];
-  const selected = t.turns.flatMap(turn => turn.events.flatMap(e => e.type === 'preview' ? e.preview.items.map(i => i.dish.id) : []));
   const initialOptions = t.turns.flatMap(turn => turn.events.filter(e => e.type === 'options')).find(e => e.type === 'options');
   if (scenario === 'position' || scenario === 'cheapest') {
     const options = initialOptions?.type === 'options' ? initialOptions.options : [];
     const wanted = scenario === 'position' ? options[1] : [...options].sort((a, b) => a.dish.price - b.dish.price)[0];
     if (!wanted || !orders.some(o => o.items.some(i => i.dish_id === wanted.dish.id))) return `Did not order the ${scenario === 'position' ? 'second' : 'cheapest'} option.`;
   }
-  if (scenario === 'mind' && (!hasMidChange(c, t) || selected[0] === selected.at(-1))) return 'Change of mind did not replace the preview.';
+  if (scenario === 'mind') {
+    const original = firstPreviewBases(t);
+    if (!hasMidChange(c, t) || !original.length || !orders.length || orders.some(o => o.items.some(i => {
+      const dish = byDish.get(i.dish_id);
+      return !dish || original.includes(baseDish(dish.name));
+    }))) return 'Change of mind did not order a different base dish to replace the preview.';
+  }
   if (scenario === 'quantity' && !orders.some(o => o.items.reduce((n, i) => n + i.quantity, 0) === 2)) return 'The amended quantity was not two.';
   if (scenario === 'allergy' && (!hasMidChange(c, t) || orders.some(o => o.items.some(i => dishes.find(d => d.id === i.dish_id)?.allergens.includes('dairy'))))) return 'The mid-conversation dairy limit was not satisfied.';
   if (scenario === 'budget' && (!hasMidChange(c, t) || !orders.length || orders.some(o => o.total > 300))) return 'The new whole-order budget was not satisfied.';
