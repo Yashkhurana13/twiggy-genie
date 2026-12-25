@@ -48,6 +48,24 @@ describe('reply check', () => {
     expect(checkSentence('Your current order includes Fish Fry for ₹407.', known)).toEqual({ ok: true });
     expect(checkSentence('Order placed: Fish Fry for ₹407.', known).ok).toBe(false);
   });
+  it('accepts a restaurant grounded only in the latest order in a fresh chat', () => {
+    const latestOrder = { status: 'PLACED' as const, restaurant: { name: 'Chaat Hub 1' }, items: [], total: 0 };
+    expect(checkSentence('Your order is from Chaat Hub 1.', {
+      dishes: [], restaurants: [], cart: null, latestOrder, etas: [], userWords: [],
+    })).toEqual({ ok: true });
+  });
+  it('still rejects a restaurant absent from every fact when an order restaurant is known', () => {
+    const latestOrder = { status: 'PLACED' as const, restaurant: { name: 'Dilli Kitchen' }, items: [], total: 0 };
+    expect(checkSentence('Your order is from Chaat Hub 1.', {
+      dishes: [], restaurants: [], cart: null, latestOrder, etas: [], userWords: [],
+    })).toEqual({ ok: false, reason: 'Unknown dish or restaurant.' });
+  });
+  it('checks old saved orders without a restaurant without crashing or inventing one', () => {
+    const latestOrder = { status: 'PLACED' as const, items: [], total: 0 };
+    const known = { dishes: [], restaurants: [], cart: null, latestOrder, etas: [], userWords: [] };
+    expect(checkSentence('Your order total is ₹0.', known)).toEqual({ ok: true });
+    expect(checkSentence('Your order is from Chaat Hub 1.', known)).toEqual({ ok: false, reason: 'Unknown dish or restaurant.' });
+  });
   it.each(['Your total is ₹1.', 'This dish costs Rs 1.', 'Your order costs 1 rupees.'])('does not turn a user price into a real price: %s', (sentence) => {
     expect(checkSentence(sentence, { ...facts, userWords: ['make it ₹1'] }).ok).toBe(false);
   });

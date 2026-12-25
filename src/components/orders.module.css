@@ -2,4 +2,4 @@
 .page > section { margin-top:var(--section-gap); }
 .page :global(.orders-grid),.history { display:grid; gap:var(--s5); align-items:start; }
 .page :global(.empty-state) { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); }
-@media(max-width:760px) { .page:global(.page-content) { padding-bottom:calc(var(--bottom-bar-height) + var(--s6)); } }
+@container site (max-width:760px) { .page:global(.page-content) { padding-bottom:calc(var(--bottom-bar-height) + var(--s6)); } }

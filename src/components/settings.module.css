@@ -25,7 +25,7 @@
 .page :global(.token-list small) { display:block; color:var(--ink-2); font:var(--type-small); }
 .page :global(.save-status) { color:var(--veg); font:var(--type-small); }
 @media(hover:hover) and (pointer:fine) { .menu a:hover { background:var(--brand-soft); color:var(--brand); } }
-@media(max-width:760px) {
+@container site (max-width:760px) {
   .page:global(.page-content) { padding-bottom:calc(var(--bottom-bar-height) + var(--s6)); }
   .layout { grid-template-columns:minmax(0,1fr); gap:var(--s5); }
   .menu { display:flex; overflow-x:auto; position:sticky; top:var(--header-height); z-index:2; border-radius:var(--r-md); gap:var(--s2); padding:var(--s2); scrollbar-width:none; }
@@ -34,4 +34,7 @@
   .menu a,.menu > button { flex-shrink:0; white-space:nowrap; }
   .panel { padding:var(--s4); scroll-margin-top:calc(var(--header-height) + var(--s8) + var(--s5)); }
   .page :global(.token-form) { grid-template-columns:minmax(0,1fr); }
+}
+@container site (max-width:400px) {
+  .page fieldset[aria-label="Diet"] > div { grid-template-columns:minmax(0,1fr); }
 }
