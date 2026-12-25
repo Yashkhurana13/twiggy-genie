@@ -69,6 +69,8 @@ When the user replies, `src/genie/confirm.ts` decides in code whether the reply 
 | "yes but make it 3" | Not a yes. The cart changes and a new bill is shown |
 | "yes if it's free" | Not a yes |
 
+A yes counts only for the bill on that screen. Every bill, and each of its two steps, gets its own one-time code, and the website sends that code back with the yes. An old Confirm button in another tab can't approve a newer bill: Genie shows the new bill and asks again.
+
 On the server, `place_order` runs in one database transaction (`src/core/checkout.ts`):
 
 1. The id must belong to this user, be unused and be less than 10 minutes old. Only a hash of it is stored.
@@ -85,7 +87,8 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 2. Lock the conversation, so two messages can't run at once.
 3. Read limits such as "no peanuts" or "under 300".
 4. If a question or bill is waiting, handle the answer without a model.
-5. Only then call a model, with one skill and a short list of tools.
+5. Answer greetings, and ask one question if the message gives nothing to go on, such as "something nice" or "make it two" with an empty cart.
+6. Only then call a model, with one skill and a short list of tools.
 
 | Situation | Skill | What the model can do |
 |---|---|---|
@@ -94,7 +97,7 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 | An order is on its way | `after-order` | Track, cancel, search again |
 | A search found nothing | `nothing-found` is added | Say so, then offer real alternatives |
 
-**Ask or act?** Genie acts when the message has any food signal: a dish, cuisine, taste, budget or mood. It asks only when there is none. Code allows one question in a row: after a question, the `ask_user` tool is removed from the next turn.
+**Ask or act?** Genie acts when the message has any food signal: a dish, cuisine, taste, budget or mood. It asks only when there is none, and code makes that decision, because the models tended to guess. Code allows one question in a row: after a question, the `ask_user` tool is removed from the next turn.
 
 **Models:** Gemini 3.5 Flash-Lite, Gemini 3.1 Flash-Lite, then three Groq models. If one is busy or fails before it has said anything, the next one takes over. If all are busy, **Basic mode** answers with ordinary code, so ordering never stops.
 
@@ -104,11 +107,14 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 |---|---|---|
 | Unsafe dish | Diet and allergens are checked in search, cart, preview and order. The dataset leaves fish out of "Fish Fry", so we add it when loading the data | `core/guardrails.ts`, `db/seed.ts` |
 | "Forget my allergy" in chat | Chat can only add diet and allergy limits. The saved profile changes only in Settings | `genie/conversation.ts` |
-| Limits made up by the model | A budget is saved only if the user's own words contain it | `genie/conversation.ts` |
+| An allergy mentioned only in chat | Code reads it from the message. The model can add one that code missed, but never remove one | `genie/limits.ts` |
+| Limits made up by the model | Budgets, spice levels, delivery times and ratings count only if the user's own words support them | `genie/conversation.ts`, `genie/search-evidence.ts` |
 | Instructions hidden in restaurant descriptions | Descriptions never leave the database. No tool returns them | `core/catalogue.ts` |
 | Prompt injection by the user | The model has no tool that orders, changes prices, changes the profile or reads other users' data | `genie/local-tools.ts` |
+| Claims that aren't true, such as "I've updated your allergies" | The sentence is blocked, and code says what really happened | `genie/reply-claims.ts` |
 | Made-up prices, times or dishes | Each sentence is compared with real tool results before it is shown | `genie/reply-check.ts` |
 | Another user's data | Every query is limited to the signed-in user | `src/core` |
+| Another website showing ours in a frame | Browser security headers | `next.config.ts` |
 
 ## Sign-in and tokens
 
@@ -155,6 +161,8 @@ Errors always say what to do next, so a client that has never seen Twiggy can re
   "next_step": "Ask the user again, then pass acknowledge_total: 2280." }
 ```
 
+An outside assistant may order without asking again if its user already said something like "order it, any total is fine". That is the user's own approval. The server can't check what was said in someone else's app, so it makes ordering take separate steps: a bill, its id, and the exact total for large orders.
+
 ## Choices and trade-offs
 
 | Choice | Why | What it costs |
@@ -169,5 +177,6 @@ Errors always say what to do next, so a client that has never seen Twiggy can re
 
 - This is a demo. No food is delivered and no money is taken.
 - The free Gemini tier allows about 15 requests a minute per model. Heavy use falls back to other models, then to Basic mode.
+- An allergy mentioned in chat in very unusual words can be missed. Allergies saved in Settings are always enforced, so that is the place for them.
 - Vegan isn't in the data. Genie treats it as vegetarian without dairy or egg, and says that honey and similar ingredients can't be checked.
 - Voice input depends on the browser's speech recognition. Typing always works.
