@@ -99,6 +99,7 @@ function restaurantMatches(name: string, query: string): boolean {
 }
 
 const genericWords = new Set(words('food dish dishes meal something some good best nice tasty light lunch dinner breakfast snack order please for me a the with and in under near delivery halka khana kuch chahiye jaldi sasta accha from at an of by any want get restaurant place option options se ka ki ke wala wali mein से का की के वाला वाली में'));
+const occasionWords = new Set(words('office party home house team family friends kids guests tonight today now ghar daftar dosto'));
 const exclusionEnds = new Set(words('from at in by near se mein से में with'));
 const spicyWords = new Set(['spicy', 'teekha', 'tikha', 'masaledar']);
 const dessertWords = new Set(['sweet', 'dessert', 'meetha', 'mithai']);
@@ -162,7 +163,10 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
     .map(({ restaurant }) => [restaurant.id, restaurant])).values()];
   const named = new Set(namedRestaurants.flatMap(restaurant => words(restaurant.name)));
   const dishWords = new Set(rows.filter(({ dish }) => hasWords(query, dish.name)).flatMap(({ dish }) => words(dish.name)));
-  const surface = positive.filter((word) => !genericWords.has(normaliseWord(word)) || named.has(normaliseWord(word)) || dishWords.has(normaliseWord(word)));
+  // A retained restaurant number also protects its preceding name word, even for an unknown restaurant.
+  const surface = positive.filter((word, i) => (!genericWords.has(normaliseWord(word))
+    && (!occasionWords.has(normaliseWord(word)) || /^\d+$/.test(positive[i + 1] ?? '')))
+    || named.has(normaliseWord(word)) || dishWords.has(normaliseWord(word)));
   const tokens = surface.map(normaliseWord);
   const hints = tokens.filter((word) => !named.has(word));
   const food = tokens.filter((word) => !modifiers.has(word) || named.has(word));

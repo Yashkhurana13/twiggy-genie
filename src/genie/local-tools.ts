@@ -24,9 +24,9 @@ import { factualReasons, repeatsCard } from './option-reasons';
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
 const copy = {
-  english: { picks: 'These fit what you can eat. Which one would you like?', question: 'What would you like to eat?', fallback: 'Tell me a dish, cuisine or budget to find food.', confirm: 'Ready to confirm?', empty: 'Your cart is empty. Choose a dish first.', reason: 'Fits what you can eat, with your allergies checked.' },
-  hinglish: { picks: 'Yeh aapke khane ke hisaab se hain. Kaunsa lein?', question: 'Kya khana chahiye?', fallback: 'Dish, cuisine ya budget batayein.', confirm: 'Confirm karein?', empty: 'Cart khali hai. Pehle dish chunein.', reason: 'Aapke khane aur allergy ka dhyaan rakha hai.' },
-  hindi: { picks: 'ये आपके खानपान के हिसाब से हैं। कौन सा लेंगे?', question: 'क्या खाना चाहेंगे?', fallback: 'डिश, पकवान या बजट बताइए।', confirm: 'पुष्टि करें?', empty: 'कार्ट खाली है। पहले डिश चुनें।', reason: 'आपके खानपान और एलर्जी का ध्यान रखा है।' },
+  english: { picks: 'Choose one of these options.', question: 'What would you like to eat?', fallback: 'Tell me a dish, cuisine or budget to find food.', confirm: 'Ready to confirm?', empty: 'Your cart is empty. Choose a dish first.', reason: 'Fits what you can eat, with your allergies checked.' },
+  hinglish: { picks: 'Inmein se ek chunein.', question: 'Kya khana chahiye?', fallback: 'Dish, cuisine ya budget batayein.', confirm: 'Confirm karein?', empty: 'Cart khali hai. Pehle dish chunein.', reason: 'Aapke khane aur allergy ka dhyaan rakha hai.' },
+  hindi: { picks: 'इनमें से एक चुनें।', question: 'क्या खाना चाहेंगे?', fallback: 'डिश, पकवान या बजट बताइए।', confirm: 'पुष्टि करें?', empty: 'कार्ट खाली है। पहले डिश चुनें।', reason: 'आपके खानपान और एलर्जी का ध्यान रखा है।' },
 };
 const writes = new Set(['add_to_cart', 'update_cart_item']);
 const ruleTools = new Set(['search_restaurants', ...writes, 'preview_order']);
@@ -63,6 +63,8 @@ export class TurnTools {
   private searchedNames = new Map<string, SavedDish[]>();
   private blockedOrderClaim = false;
   private orderClaimCorrected = false;
+  private optionsShown = false;
+  private orderShown = false;
   private quantity: number;
   private explicitQuantity: number | undefined;
   private searches = new Set<string>();
@@ -137,15 +139,16 @@ export class TurnTools {
     const total = this.cart.total;
     return this.state.language === 'hindi' ? `कार्ट का कुल ₹${total} है।` : this.state.language === 'hinglish' ? `Cart ka total ₹${total} hai.` : `Your cart total is ₹${total}.`;
   }
-  checked(text: string, fallback: string, block?: string): string {
+  checked(text: string, fallback: string, block?: string, optionReason = false): string {
     text = plainReply(text);
     text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
-    const check = checkSentence(text, { ...this.facts(), replyBlock: block });
+    const check = checkSentence(text, { ...this.facts(), replyBlock: block, optionReason });
     if (check.ok) {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
       return text;
     }
     console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
+    if (optionReason) return fallback;
     if (check.reason === claimReasons.privateDetails) this.blockedReply = 'address';
     if (check.reason === claimReasons.cart) this.blockedReply = 'cart';
     if (check.reason === claimReasons.profile) this.blockedReply = 'profile';
@@ -178,6 +181,10 @@ export class TurnTools {
     return this.factualLine();
   }
   async finishReply(): Promise<void> {
+    if (!this.optionsShown && !this.asked && !this.state.pendingQuestion && !this.previewFresh && !this.state.pending && !this.cartChanged && !this.orderShown) {
+      const rows = this.turnDishes.filter(row => this.safe(row));
+      if (rows.length) { this.ended = false; await showSearchOptions(this, rows); }
+    }
     if (this.blockedReply === 'address' || this.blockedReply === 'cart') {
       if (!this.spoken) this.say(this.recoveryLine());
       this.confirmationSpoken = true;
@@ -199,9 +206,9 @@ export class TurnTools {
     }
     if (this.blockedReply || !this.previewFresh) this.say(this.recoveryLine());
   }
-  private displayCopy(text: string, fallback: string): string {
+  private displayCopy(text: string, fallback: string, optionReason = false): string {
     const filtered = this.previewFresh ? replySentences(text).filter(line => !isConfirmation(line)).join(' ') : text;
-    return this.checked(filtered || fallback, fallback);
+    return this.checked(filtered || fallback, fallback, undefined, optionReason);
   }
   say(text: string, block?: string): void {
     if (this.spoken && !this.cart.items.length && isEmptyCartText(text)) return;
@@ -386,6 +393,7 @@ export class TurnTools {
       } else {
         const order = OrderOut.parse(raw); this.state.latestOrder = order;
         result = order;
+        this.orderShown = true;
         if (name !== 'place_order') this.settings.emit({ type: 'order', order });
         detail = { status: order.status, total: order.total }; label = name === 'cancel_order' ? 'Order cancelled' : 'Checked your order';
       }
@@ -456,10 +464,8 @@ export class TurnTools {
   }
   async showOptions(input: z.infer<typeof showSchema>): Promise<unknown> {
     const parsed = showSchema.parse(input);
-    if (this.rejectBlock([parsed.message, ...parsed.options.map(option => option.reason)].join(' '))) {
-      this.ended = true; return { shown: 0 };
-    }
-    if (await this.recoverUnavailable(parsed.message)) return { shown: this.state.options.length };
+    const message = this.displayCopy(parsed.message, this.lines.picks);
+    if (await this.recoverUnavailable(message)) return { shown: this.state.options.length };
     const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const used = new Set<string>();
     let rows = picks.map(pick => {
@@ -467,7 +473,7 @@ export class TurnTools {
       if (!row || !this.safe(row)) throw new AppError('INVALID_INPUT', 'That dish isn’t one of the choices I can offer you.', 'Choose from the shown dishes.');
       const facts = factualReasons(row, this.state.language);
       const fallback = facts.find(reason => !used.has(words(reason).join(' ')))!;
-      let reason = this.displayCopy(pick.reason, fallback);
+      let reason = this.displayCopy(pick.reason, fallback, true);
       if ((repeatsCard(reason, row) && !facts.includes(reason)) || used.has(words(reason).join(' '))) reason = fallback;
       used.add(words(reason).join(' '));
       return { ...row, reason, quantity: this.quantity };
@@ -485,8 +491,8 @@ export class TurnTools {
     this.say((this.lastSearch.length ? partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language) : null)
       ?? ((this.lastSearch.length || this.lastAlternatives.length) && !alreadySaidUnavailable(this.state.searchFeedback, this.replies)
         ? alternativeSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text) : null)
-      ?? this.displayCopy(parsed.message, this.lines.picks));
-    this.settings.emit({ type: 'options', options: rows }); this.output = true; this.spoken = true; this.ended = true;
+      ?? message);
+    this.settings.emit({ type: 'options', options: rows }); this.optionsShown = true; this.output = true; this.spoken = true; this.ended = true;
     return { shown: rows.length };
   }
   askUser(input: z.infer<typeof askSchema>): unknown {
