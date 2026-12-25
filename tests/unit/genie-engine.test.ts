@@ -382,11 +382,46 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     await collect({ text: 'no', via: 'typed' }, unused.model);
     expect(realCart).toEqual(cart); expect(state.pendingQuestion).toBeNull(); expect(unused.inputs).toHaveLength(0);
   });
+  it('accepts the live Rasmalai replacement reply without another question or a model call', async () => {
+    const option = differentRestaurant(); const unused = scriptedModel([]);
+    option.dish.name = 'Rasmalai'; option.restaurant.name = 'Dosa Junction 7';
+    realCart = { ...cart, restaurant: { ...restaurant, name: 'Chaat Hub 1' } };
+    await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
+    const events = await collect({ text: 'Replace the existing cart. Order Rasmalai from Dosa Junction 7', via: 'typed' }, unused.model);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(events.some(event => event.type === 'preview')).toBe(true);
+    expect(realCart.restaurant?.name).toBe('Dosa Junction 7'); expect(realCart.items[0].dish.name).toBe('Rasmalai');
+    expect(calls.filter(name => name === 'add_to_cart')).toHaveLength(1);
+    expect(calls).not.toContain('place_order'); expect(unused.inputs).toHaveLength(0);
+  });
+  it('allows one rephrased question, then keeps the cart when the model tries the same decision again', async () => {
+    const option = differentRestaurant();
+    const first = await collect({ choose_dish_id: option.dish.id, via: 'typed' }, scriptedModel([]).model);
+    const repeat = () => scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: option.dish.id, quantity: 1 } }] }]);
+    const second = await collect({ text: 'maybe', via: 'typed' }, repeat().model);
+    const firstQuestion = first.find(event => event.type === 'question');
+    const secondQuestion = second.find(event => event.type === 'question');
+    expect(secondQuestion?.type).toBe('question');
+    expect(secondQuestion?.type === 'question' && secondQuestion.question).not.toBe(firstQuestion?.type === 'question' && firstQuestion.question);
+    const third = await collect({ text: 'still not sure', via: 'typed' }, repeat().model);
+    expect(third.some(event => event.type === 'question')).toBe(false);
+    expect(third.filter(event => event.type === 'text' && /Kept your cart/.test(event.text))).toHaveLength(1);
+    expect(realCart).toEqual(cart); expect(state.pendingQuestion).toBeNull(); expect(calls).not.toContain('add_to_cart');
+  });
+  it('treats a different named dish as a new request while replacement is waiting', async () => {
+    const option = differentRestaurant();
+    await collect({ choose_dish_id: option.dish.id, via: 'typed' }, scriptedModel([]).model);
+    const fake = scriptedModel([{ text: 'I’ll look for that.' }]);
+    await collect({ text: 'Replace it with a samosa from another restaurant', via: 'typed' }, fake.model);
+    expect(fake.inputs).toHaveLength(1); expect(realCart).toEqual(cart);
+    expect(state.pendingQuestion).toBeNull(); expect(calls).not.toContain('add_to_cart');
+  });
   it('accepts the saved replacement choice as text, while a stale checkout button cannot approve it', async () => {
     const option = differentRestaurant(); const unused = scriptedModel([]);
     await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
     const choice = state.pendingQuestion!.choices[0];
-    await collect({ action: 'confirm', via: 'typed' }, unused.model);
+    const stale = await collect({ action: 'confirm', via: 'typed' }, unused.model);
+    expect(stale.some(event => event.type === 'question')).toBe(false);
     expect(realCart).toEqual(cart); expect(state.pendingQuestion).not.toBeNull();
     await collect({ text: choice, via: 'typed' }, unused.model);
     expect(realCart.restaurant?.id).toBe('R2'); expect(state.pending).not.toBeNull();
@@ -394,9 +429,11 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
   it('asks again if another client changes the cart while a replacement decision is waiting', async () => {
     const option = differentRestaurant(); const unused = scriptedModel([]);
     await collect({ choose_dish_id: option.dish.id, via: 'typed' }, unused.model);
+    const originalQuestion = state.pendingQuestion!.question;
     realCart = { ...cart, items: [{ ...cart.items[0], quantity: 3, line_total: dish.price * 3 }], total: dish.price * 3 };
     const events = await collect({ text: 'yes', via: 'typed' }, unused.model);
     expect(events.some(event => event.type === 'question')).toBe(true);
+    expect(state.pendingQuestion?.question).not.toBe(originalQuestion);
     expect(calls.filter(name => name === 'add_to_cart')).toHaveLength(0); expect(realCart.items[0].quantity).toBe(3);
   });
   it('a model add cannot approve replacement, even with replace_cart true', async () => {
@@ -424,6 +461,16 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     const events = await collect({ text: 'ok', via: 'typed' }, fake.model);
     expect(fake.inputs).toHaveLength(1);
     expect(events.some(event => event.type === 'text' && event.text.includes('already have this order'))).toBe(false);
+  });
+  it('accepts a clear cancellation paraphrase only from the user, without a model call', async () => {
+    state.latestOrder = order;
+    const fake = scriptedModel([{ calls: [{ name: 'cancel_order', input: { order_id: order.id } }] }]);
+    await collect({ text: 'what should I do next', via: 'typed' }, fake.model);
+    const unused = scriptedModel([]);
+    const events = await collect({ text: 'Cancel the existing order.', via: 'typed' }, unused.model);
+    expect(calls.filter(name => name === 'cancel_order')).toHaveLength(1);
+    expect(events.some(event => event.type === 'question')).toBe(false);
+    expect(state.latestOrder?.status).toBe('CANCELLED'); expect(unused.inputs).toHaveLength(0);
   });
   it('holds text chunks for checking and replaces false claims in the requested language', async () => {
     vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('GENIE_DEBUG', undefined);

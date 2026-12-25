@@ -10,7 +10,7 @@ import { addMessage, mergeToolRules, trimDishes, userSaidNumber, type Conversati
 import type { GenieEvent } from './events';
 import { modelSchema, type McpConnection } from './mcp-client';
 import { basicParse } from './basic-parse';
-import { cancellationQuestion, replacementQuestion, type PendingQuestion } from './questions';
+import { cancellationQuestion, keptDecision, repeatQuestion, replacementQuestion, sameDecision, type PendingQuestion } from './questions';
 import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, replySentences } from './reply-text';
@@ -51,6 +51,8 @@ export class TurnTools {
   additionalFacts: Omit<SavedDish, 'eta_minutes'>[] = [];
   private approvedReplacement: string | null = null;
   private approvedCancellation: string | null = null;
+  private readonly previousQuestion: PendingQuestion | null;
+  private keptQuestion: PendingQuestion | null = null;
   private searches = new Set<string>();
   private basicSearches = new Set<string>();
   private basicSearchFailures = 0;
@@ -60,6 +62,7 @@ export class TurnTools {
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
     this.cart = settings.cart;
+    this.previousQuestion = settings.state.pendingQuestion;
     this.userMessages = settings.state.messages.filter(message => message.role === 'user');
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
@@ -270,7 +273,7 @@ export class TurnTools {
         this.cart = CartOut.parse(await this.settings.mcp.call('view_cart', {}));
         const known = this.state.dishes.find(row => row.dish.id === args.dish_id)!;
         const result = this.decision(replacementQuestion(known, Number(args.quantity ?? 1), this.cart, this.state.language));
-        this.settings.emit({ type: 'tool_end', id, label: 'Waiting for your choice', ok: true, detail: { question_pending: true } });
+        this.settings.emit({ type: 'tool_end', id, label: result.question_pending ? 'Waiting for your choice' : 'Kept your cart', ok: true, detail: result });
         return result;
       }
       this.settings.emit({ type: 'tool_end', id, label: 'Couldn’t finish that. Please try another choice.', ok: false, detail: { code: error instanceof AppError ? error.code : 'UNAVAILABLE' } });
@@ -278,7 +281,21 @@ export class TurnTools {
     }
   }
 
-  decision(question: PendingQuestion): { question_pending: true } {
+  keepDecision(question: PendingQuestion): void {
+    this.state.pendingQuestion = null;
+    if (!this.keptQuestion || !sameDecision(this.keptQuestion, question)) this.say(keptDecision(question, this.state.language));
+    this.keptQuestion = question;
+  }
+  decision(question: PendingQuestion): { question_pending: boolean } {
+    const previous = this.previousQuestion;
+    if (previous && sameDecision(previous, question) && (previous.reasked || (this.keptQuestion && sameDecision(this.keptQuestion, question)))) {
+      this.keepDecision(question); this.ended = true;
+      return { question_pending: false };
+    }
+    if (previous && (sameDecision(previous, question) || previous.question === question.question)) {
+      const changed = previous.kind === 'replace-cart' && question.kind === 'replace-cart' && previous.cartSignature !== question.cartSignature;
+      question = repeatQuestion(question, this.state.language, changed);
+    }
     this.state.pendingQuestion = question; this.state.pending = null;
     if (question.kind === 'replace-cart') this.remember([question.dish]);
     this.settings.emit({ type: 'question', question: question.question, choices: question.choices });
