@@ -6,7 +6,7 @@
 .panel :global(.chat-heading h1) { font-size:24px; margin:0; }
 .panel :global(.chat-heading p) { font-size:12px; color:var(--muted); margin:0; }
 .panel :global(.basic-mode-label) { font-size:12px; color:var(--aubergine); }
-.panel :global(.new-chat) { margin-left:auto; white-space:nowrap; padding-inline:4px; }
+.panel :global(.new-chat) { margin-left:0; white-space:nowrap; padding-inline:4px; }
 .panel :global(.conversation) { position:relative; display:flex; flex:1; min-height:0; min-width:0; }
 .panel :global(.chat-log) { flex:1; padding:16px; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; min-height:0; min-width:0; scrollbar-width:thin; }
 .panel :global(.chat-log-content),.panel :global(.genie-reply),.panel :global(.conversation-turn) { display:flow-root; }
@@ -45,15 +45,22 @@
 .panel :global(.waiting-dots i) { width:5px; height:5px; border-radius:50%; background:var(--aubergine); }
 .panel :global(.cart-line) { padding:10px 16px; font-size:14px; min-height:44px; border-top:1px solid var(--line); flex-shrink:0; }
 .panel :global(.composer-area) { padding:12px 12px calc(8px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); flex-shrink:0; max-height:70%; overflow:auto; }
-.panel :global(.composer) { display:flex; align-items:flex-end; gap:4px; }
-.panel :global(.composer textarea) { flex:1; min-width:0; resize:none; line-height:24px; padding:10px; }
+.panel :global(.composer) { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+.panel :global(.composer textarea) { flex:1 0 100%; order:-1; min-width:0; resize:none; line-height:24px; padding:10px; }
 .panel :global(.send-button),.panel :global(.mic-button) { min-width:44px; height:44px; border:0; border-radius:8px; background:var(--aubergine); color:white; }
 .panel :global(.mic-button) { color:var(--aubergine); background:var(--tint); }
 .panel :global(.listening) { outline:2px solid var(--aubergine); }
-.panel :global(.composer-meta) { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; font-size:12px; color:var(--muted); margin-top:6px; }
-.panel :global(.composer-meta > div) { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-.panel :global(.composer-meta select) { font-size:12px; padding:6px; }
+.panel :global(.composer-meta) { display:flex; justify-content:flex-end; font-size:12px; color:var(--muted); margin-top:4px; }
 .panel :global(.speech-toggle) { flex-direction:row; align-items:center; font-size:12px; min-height:44px; }
 .panel :global(.heard-text),.panel :global(.activity) { font-size:13px; margin-bottom:6px; }
 .panel :global(.notice) { margin:16px; }
 @media(max-width:760px) { .panel { top:var(--chat-top,0px); left:0; width:100%; height:var(--chat-height,100dvh); border:0; padding-top:env(safe-area-inset-top); padding-inline:env(safe-area-inset-left) env(safe-area-inset-right); } }
+.panel :global(.chat-heading-title) { order:-1; margin-right:auto; min-width:0; }
+.panel :global(.genie-spark) { color:var(--mango); flex:none; }
+.panel :global(.chat-heading > button[aria-label="Close Genie"]) { order:2; display:grid; place-items:center; min-width:44px; padding:10px; }
+.panel :global(.voice-settings) { position:relative; margin-right:auto; font-size:12px; }
+.panel :global(.voice-settings summary) { display:flex; align-items:center; min-height:44px; padding:8px; color:var(--muted); cursor:pointer; list-style:none; }
+.panel :global(.voice-settings summary::-webkit-details-marker) { display:none; }
+.panel :global(.voice-settings summary::after) { content:'⌄'; margin-left:6px; }
+.panel :global(.voice-options) { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--tint); }
+.panel :global(.voice-options select) { font-size:12px; padding:6px; }

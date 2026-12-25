@@ -52,11 +52,11 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it('shows profile safety, all duplicate dishes, and server menu details', async () => {
   const view = await mount();
   expect(screen.getByText('Showing dishes that fit: vegetarian, no peanuts')).toBeTruthy();
-  expect(screen.getByText('2–3 dishes hidden because of your diet or allergies')).toBeTruthy();
+  expect(screen.getByText('Some dishes are hidden because of your diet or allergies')).toBeTruthy();
   expect(screen.getAllByRole('heading', { name: dish.name })).toHaveLength(2);
   expect(within(row()).getByText('Spicy')).toBeTruthy();
   expect(within(row()).getByText('Contains gluten')).toBeTruthy();
-  expect(screen.getByText('Opening hours: 9–9')).toBeTruthy();
+  expect(screen.getByText(/9–9/)).toBeTruthy();
   expect(view.container.textContent).not.toMatch(/demo|spice level|DIET_BLOCKED/);
 });
 
@@ -123,7 +123,7 @@ it('uses the returned quantity for Add, increase, decrease and removal', async (
 it('shows Closed now instead of Add for a closed restaurant', async () => {
   menu.restaurant = { ...restaurant, is_open: false };
   await mount();
-  expect(screen.getAllByText('Closed now')).toHaveLength(3);
+  expect(screen.getAllByText(/Closed now/)).toHaveLength(3);
   expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
 });
 
@@ -205,5 +205,39 @@ it('offers a working retry after a menu connection error', async () => {
 it('shows an exact hidden count when only one reason applies', async () => {
   menu.hidden_by_reason = { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 1 };
   await mount();
-  expect(screen.getByText('1 dish hidden because of your diet or allergies')).toBeTruthy();
+  expect(screen.getByText('1 dish is hidden because of your diet or allergies')).toBeTruthy();
+});
+
+
+it.each([
+  ['09:00-23:00', true, 'Open until 23:00'],
+  ['22:00-02:00', true, 'Open until 02:00'],
+  ['09:00-23:00', false, 'Closed now · 09:00-23:00'],
+  ['9–9', true, '9–9'],
+  ['9:00-23:00', true, '9:00-23:00'],
+  ['24:00-25:00', true, '24:00-25:00'],
+  ['09:60-23:00', true, '09:60-23:00'],
+  ['Daily 09:00-23:00', true, 'Daily 09:00-23:00'],
+])('shows hours without guessing for %s (open: %s)', async (hours, open, expected) => {
+  menu.restaurant = { ...restaurant, open_hours: hours, is_open: open };
+  const view = await mount();
+  const header = view.container.querySelector('header')!;
+  expect(header.querySelector('p')?.textContent?.replace('20 minutes', '')).toContain(`South Indian · ★ 4.5 · 20 min · ${expected}`);
+  expect(header.querySelectorAll('p')).toHaveLength(1);
+  expect(within(header).getByText('20 minutes', { selector: '.sr-only' })).toBeTruthy();
+  expect(document.title).toBe('Dosa stall');
+});
+
+it.each([
+  [0, 0, null],
+  [1, 0, '1 dish is hidden because of your diet or allergies'],
+  [0, 5, '5 dishes are hidden because of your diet or allergies'],
+  [3, 2, 'Some dishes are hidden because of your diet or allergies'],
+])('explains hidden dishes without counting overlaps: %s, %s', async (diet, allergy, expected) => {
+  menu.hidden_by_reason = { DIET_BLOCKED: diet, ALLERGEN_BLOCKED: allergy };
+  await mount();
+  const note = screen.getByText('Showing dishes that fit: vegetarian, no peanuts').parentElement!;
+  if (expected) expect(within(note).getByText(expected)).toBeTruthy();
+  else expect(note.textContent).not.toContain('hidden');
+  expect(note.textContent).not.toMatch(/\d+–\d+/);
 });

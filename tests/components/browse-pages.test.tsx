@@ -35,7 +35,7 @@ it('uses the signed-in address city and offers Account to change it', async () =
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Order food in Mumbai' })).toBeTruthy();
   expect(screen.queryByRole('combobox', { name: 'City' })).toBeNull();
-  expect(screen.getByRole('link', { name: /Change.*Account/ }).getAttribute('href')).toBe('/account');
+  expect(screen.getByRole('link', { name: 'Change' }).getAttribute('href')).toBe('/account');
 });
 
 it('keeps city, cuisine and filters in the URL and restores them after navigation', async () => {
@@ -43,9 +43,9 @@ it('keeps city, cuisine and filters in the URL and restores them after navigatio
   const page = await Home({ searchParams: Promise.resolve({}) });
   const view = render(<StoreProvider>{page}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Results for “rice”' })).toBeTruthy();
-  expect((screen.getByLabelText('Pure veg dishes') as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByRole('button', { name: 'Pure veg dishes' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByRole('button', { name: 'Biryani' }).getAttribute('aria-pressed')).toBe('true');
-  fireEvent.click(screen.getByLabelText('Under 30 minutes'));
+  fireEvent.click(screen.getByRole('button', { name: 'Under 30 minutes' }));
   const next = new URL(navigation.push.mock.lastCall![0], 'https://twiggy.test');
   expect(next.searchParams.get('city')).toBe('Delhi');
   expect(next.searchParams.get('q')).toBe('rice');
@@ -54,7 +54,7 @@ it('keeps city, cuisine and filters in the URL and restores them after navigatio
   navigation.query = new URLSearchParams('city=Pune');
   view.rerender(<StoreProvider>{page}</StoreProvider>);
   expect(await screen.findByRole('heading', { name: 'Order food in Pune' })).toBeTruthy();
-  expect((screen.getByLabelText('Pure veg dishes') as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByRole('button', { name: 'Pure veg dishes' }).getAttribute('aria-pressed')).toBe('false');
 });
 
 it('ignores an older search reply after the new search finishes', async () => {
@@ -101,7 +101,7 @@ it('shows matching dishes outside the restaurant link and orders closed cards la
   const add = await screen.findByRole('button', { name: `Add ${dish.name}` });
   expect(add.closest('a')).toBeNull();
   expect(screen.getByRole('img', { name: 'Vegetarian' })).toBeTruthy();
-  const cards = screen.getAllByRole('link', { name: /Dishes from/ });
+  const cards = screen.getAllByRole('link', { name: /from ₹/ });
   expect(cards[0].textContent).toContain('Dosa stall');
   expect(cards[1].textContent).toContain('Closed');
   fireEvent.click(add);
@@ -156,4 +156,22 @@ it('offers a working retry when the restaurant list cannot load', async () => {
   failing = false; fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   expect(await screen.findByRole('link', { name: /Dosa stall/ })).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+
+it.each(['dosa & rice', 'no match'])('offers Genie after search results with the exact search draft: %s', async words => {
+  navigation.query = new URLSearchParams({ q: words });
+  function Draft() { const { prompt } = useGenieSession(); const { genieOpen } = useStore(); return <output>{genieOpen ? prompt?.text : ''}</output>; }
+  if (words === 'no match') {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/me' ? new Response('', { status: 401 }) : Response.json({ city: 'Bengaluru', restaurants: [], reason: null })));
+  }
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}<Draft /></StoreProvider>);
+  await screen.findByText(words === 'no match' ? /No restaurants match/ : 'Dosa stall');
+  expect(screen.queryByText("Can't decide? Ask Genie")).toBeNull();
+  const ask = screen.getByRole('button', { name: 'Not what you wanted? Ask Genie' });
+  const result = words === 'no match' ? screen.getByText(/No restaurants match/) : screen.getByRole('article');
+  expect(result.compareDocumentPosition(ask) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(ask);
+  expect(screen.getByText(words, { selector: 'output' })).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });

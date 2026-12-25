@@ -52,22 +52,29 @@ export default function BrowseHome() {
   const returnPath = `/?${queryString}`;
   return <main id="main" className={`page-content ${styles.page}`}>
     <div className={styles.heading}>
-      <div><h1>{q ? `Results for “${q}”` : `Order food in ${city}`}</h1>{user && <p className="muted">Your address is in {city}. <Link href="/account">Change it in Account</Link></p>}</div>
+      <div><h1>{q ? `Results for “${q}”` : `Order food in ${city}`}</h1>{user && <p className="muted">Delivering to {city} · <Link href="/account">Change</Link></p>}</div>
       {ready && !user && <label className={styles.city}>City<select value={city} onChange={event => update('city', event.target.value)}>{CITIES.map(name => <option key={name}>{name}</option>)}</select></label>}
     </div>
     <div className={styles.cuisines} role="group" aria-label="Cuisines">{cuisines.map(name => <button key={name} className={styles.chip} aria-pressed={cuisine === name} onClick={() => update('cuisine', cuisine === name ? null : name)}>{name}</button>)}</div>
-    <section className={styles.banner} aria-labelledby="genie-invitation"><div><h2 id="genie-invitation">Can&apos;t decide? Ask Genie</h2><p>Say “something spicy under ₹300” and get three dishes that fit you.</p></div><button className="button primary" onClick={() => openGenie('something spicy under ₹300')}>Ask Genie</button></section>
-    <fieldset className={styles.filters}><legend className="sr-only">Restaurant filters</legend>{[
+    {!q && <button className={styles.banner} aria-label="Ask Genie" onClick={() => openGenie('something spicy under ₹300')}><span><strong>Can&apos;t decide? Ask Genie</strong><span className={styles.bannerDescription}>Try “something spicy under ₹300”.</span></span><span aria-hidden="true">↗</span></button>}
+    <div className={styles.filters} role="group" aria-label="Restaurant filters">{[
       ['veg_only', 'true', 'Pure veg dishes'], ['min_rating', '4', 'Rating 4 or higher'], ['max_eta_minutes', '30', 'Under 30 minutes'],
-    ].map(([key, value, label]) => <label key={key}><input type="checkbox" checked={query.get(key) === value} onChange={event => update(key, event.target.checked ? value : null)} />{label}</label>)}</fieldset>
+    ].map(([key, value, label]) => <button key={key} className={styles.chip} aria-pressed={query.get(key) === value} onClick={() => update(key, query.get(key) === value ? null : value)}>{label}</button>)}</div>
     {resource.loading ? <Skeleton label="Loading restaurants" /> : resource.error ? <div><ErrorNotice message="Restaurants couldn't load. Check your connection and try again." /><button className="button secondary" onClick={resource.retry}>Try again</button></div> : <>
       {reason && <p className={styles.reason} role="status">{reason}</p>}
-      {!results.length ? <div className="notice"><p>No restaurants match your choices. Try a different search, city or filter.</p><Link href="/" className="button secondary">Clear search and filters</Link></div> : <div className={styles.grid}>{results.map(({ restaurant: r, eta_minutes, from_price, matches }) => <article key={r.id} className={`${styles.result} ${!r.is_open ? styles.closed : ''}`}>
-        <Link className={styles.restaurant} href={`/restaurants/${encodeURIComponent(r.id)}?from=${encodeURIComponent(returnPath)}`}>
-          <CuisineTile cuisine={r.cuisine} /><h2>{r.name}</h2><p className="muted">{r.cuisine}</p><div className={styles.details}><span className={styles.rating}>★ {r.rating}</span><span>{eta_minutes} minutes</span></div><p className={styles.from}>Dishes from <Price value={from_price} /></p>{!r.is_open && <span className={styles.closedLabel}>Closed</span>}
-        </Link>
-        {q && matches.length > 0 && <ul className={styles.matches}>{matches.map(d => <li key={d.id}><div><VegMark type={d.veg_type} /> <strong>{d.name}</strong><div><Price value={d.price} /></div></div><DishAction dish={d} isOpen={r.is_open} signInNext={`/restaurants/${encodeURIComponent(r.id)}`} /></li>)}</ul>}
-      </article>)}</div>}
+      {!results.length ? <div className="notice"><p>No restaurants match your choices. Try a different search, city or filter.</p><Link href="/" className="button secondary">Clear search and filters</Link></div> : [true, false].map(isOpen => {
+        const group = results.filter(({ restaurant }) => restaurant.is_open === isOpen);
+        return group.length > 0 && <section key={String(isOpen)} className={styles.section} aria-labelledby={isOpen ? 'open-restaurants' : 'closed-restaurants'}>
+          <h2 id={isOpen ? 'open-restaurants' : 'closed-restaurants'}>{isOpen ? 'Restaurants open now' : 'Closed now'}</h2>
+          <div className={styles.grid}>{group.map(({ restaurant: r, eta_minutes, from_price, matches }) => <article key={r.id} className={`${styles.result} ${!r.is_open ? styles.closed : ''}`}>
+            <Link className={styles.restaurant} href={`/restaurants/${encodeURIComponent(r.id)}?from=${encodeURIComponent(returnPath)}`}>
+              <CuisineTile cuisine={r.cuisine} /><div className={styles.restaurantInfo}><h3>{r.name}</h3><p className="muted">{r.cuisine}</p><div className={styles.details}><span className={styles.rating}>★ {r.rating}</span><span><span aria-hidden="true">{eta_minutes} min</span><span className="sr-only">{eta_minutes} minutes</span></span><span className={styles.from}>from <Price value={from_price} /></span></div>{!r.is_open && <span className={styles.closedLabel}>Closed</span>}</div>
+            </Link>
+            {q && matches.length > 0 && <ul className={styles.matches}>{matches.map(d => <li key={d.id}><div><VegMark type={d.veg_type} /> <strong>{d.name}</strong><div><Price value={d.price} /></div></div><DishAction dish={d} isOpen={r.is_open} signInNext={`/restaurants/${encodeURIComponent(r.id)}`} /></li>)}</ul>}
+          </article>)}</div>
+        </section>;
+      })}
+      {q && <p className={styles.askAfter}><button className="text-button" onClick={() => openGenie(q)}>Not what you wanted? Ask Genie</button></p>}
     </>}
   </main>;
 }
