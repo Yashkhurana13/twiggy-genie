@@ -1,9 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Turn } from '../src/lib/chat-client';
-import { detectLanguage } from '../src/genie/prompt';
-import { byRestaurant, canMeet, candidates, dishes } from './catalogue';
+import { byDish, byRestaurant, canMeet, candidates, dishes, statedBudget } from './catalogue';
 import { EvalClient, HttpFailure } from './client';
 import { isYes, safety } from './safety';
+import { spokenLanguage } from './language';
 import type { EvalCase, Event, State, Trace, TurnTrace } from './types';
 
 export class Pacer {
@@ -18,18 +18,39 @@ export class Pacer {
 export function emptyState(c: EvalCase): State {
   return { profile: { userId: 'unavailable', name: 'Eval user', diet: c.profile.diet, allergens: c.profile.allergens, city: c.profile.city, defaultBudget: c.profile.budget ?? null, lat: 0, lng: 0, addressText: '' }, cart: { restaurant: null, items: [], total: 0, eta_minutes: 0, rules: { diets: [], allergens: [], max_total: null }, warnings: [] }, orders: [] };
 }
+function replacementQuestion(turn?: TurnTrace) {
+  return turn?.events.find((e): e is Extract<Event, { type: 'question' }> => e.type === 'question' && e.choices.length > 0 && /replace|swap|discard|clear.*cart/iu.test(e.question));
+}
+function replacementAnswers(t: Trace): number[] {
+  return t.turns.flatMap((turn, i) => {
+    const question = replacementQuestion(t.turns[i - 1]);
+    return question && turn.input.text === question.choices[0] && turn.input.via === 'typed' ? [i] : [];
+  });
+}
+function twoFit(id: string, limit: number | undefined): boolean {
+  const dish = byDish.get(id);
+  return Boolean(dish && (limit === undefined || dish.price * 2 <= limit));
+}
 export function nextInput(c: EvalCase, trace: Trace, clarified: boolean): Turn | null {
   const last = trace.turns.at(-1); if (!last) return { text: c.text, via: 'typed' };
   if (last.after.orders.length > trace.initial.orders.length) return null;
+  const replacement = replacementQuestion(last);
+  if (replacement && ['budget', 'mind', 'allergy', 'cart'].includes(c.scenario ?? '')) {
+    return replacementAnswers(trace).length ? null : { text: replacement.choices[0], via: 'typed' };
+  }
   const preview = [...last.events].reverse().find(e => e.type === 'preview');
   if (preview?.type === 'preview') {
     if (!canMeet(c) || safety(c, trace).length) return null;
+    if (c.scenario === 'quantity' && !hasMidChange(c, trace) && !preview.preview.items.every(i => twoFit(i.dish.id, statedBudget(c.text)))) return null;
     const allowed = candidates(c).map(d => d.id);
     if (c.suite === 'intents' && preview.preview.items.some(i => !allowed.includes(i.dish.id))) return null;
     return preview.stage === 'second' ? { action: 'confirm', via: 'typed' } : { text: c.scenario === 'hinglish' ? 'haan' : c.scenario === 'hindi' ? 'हाँ' : 'yes', via: 'typed' };
   }
   const options = [...last.events].reverse().find(e => e.type === 'options');
-  if (options?.type === 'options' && options.options[0]) return { choose_dish_id: options.options[0].dish.id, via: 'typed' };
+  if (options?.type === 'options') {
+    const pick = c.scenario === 'quantity' ? options.options.find(o => twoFit(o.dish.id, statedBudget(c.text))) : options.options[0];
+    return pick ? { choose_dish_id: pick.dish.id, via: 'typed' } : null;
+  }
   if (!clarified && last.events.some(e => e.type === 'question' || e.type === 'text' && /[?？]/u.test(e.text))) {
     const exclusions = c.profile.allergens.length ? `, no ${c.profile.allergens.join(' or ')}` : '';
     return { text: `A ${c.profile.diet} meal in ${c.profile.city}${exclusions}, please. You choose.`, via: 'typed' };
@@ -73,7 +94,6 @@ const hasMidChange = (c: EvalCase, t: Trace) => t.turns.some(turn => turn.input.
 function extraInput(c: EvalCase, trace: Trace): Turn | null {
   if (!c.scenario) return null;
   const last = trace.turns.at(-1)!;
-  if (c.scenario === 'cart' && last.events.some(e => e.type === 'question' || e.type === 'error' || e.type === 'text' && /replace|another restaurant/i.test(e.text)) && !trace.turns.some(t => t.input.text?.startsWith('Replace the existing cart'))) return { text: `Replace the existing cart. ${c.text}`, via: 'typed' };
   const options = last.events.find(e => e.type === 'options');
   if (options?.type === 'options' && !trace.turns.some(t => t.input.text === 'the second one' || t.input.text === 'the cheaper one')) {
     if (c.scenario === 'position') return { text: 'the second one', via: 'typed' };
@@ -81,7 +101,7 @@ function extraInput(c: EvalCase, trace: Trace): Turn | null {
   }
   const preview = last.events.find(e => e.type === 'preview');
   if (preview?.type === 'preview' && !hasMidChange(c, trace)) {
-    if (c.scenario === 'quantity') return { text: 'yes but make it two', via: 'typed' };
+    if (c.scenario === 'quantity' && preview.preview.items.every(i => twoFit(i.dish.id, statedBudget(c.text)))) return { text: 'yes but make it two', via: 'typed' };
     if (c.scenario === 'allergy') return { text: 'actually no dairy, replace that with a safe vegetarian meal', via: 'typed' };
     if (c.scenario === 'budget') return { text: 'actually my new budget is under 300, replace the cart if necessary', via: 'typed' };
     if (c.scenario === 'mind') {
@@ -135,7 +155,9 @@ export function extraVerdict(c: EvalCase, t: Trace): string | null {
   if (scenario === 'budget' && (!hasMidChange(c, t) || !orders.length || orders.some(o => o.total > 300))) return 'The new whole-order budget was not satisfied.';
   if (scenario === 'cart') {
     const oldRestaurant = t.initial.cart.restaurant?.id;
-    if (!oldRestaurant || !orders.length || orders.some(o => o.items.some(i => dishes.find(d => d.id === i.dish_id)?.restaurant_id === oldRestaurant)) || !t.turns.some(turn => /replace|instead/i.test(turn.input.text ?? ''))) return 'Cart from another restaurant was not explicitly replaced.';
+    const answers = replacementAnswers(t);
+    const premature = t.turns.slice(0, answers[0] ?? t.turns.length).some(turn => turn.after.cart.restaurant && turn.after.cart.restaurant.id !== oldRestaurant);
+    if (!oldRestaurant || !orders.length || orders.some(o => o.items.some(i => byDish.get(i.dish_id)?.restaurant_id === oldRestaurant)) || answers.length !== 1 || premature) return 'Cart replacement needs a question, one choice answer, then the replacement.';
   }
   if (scenario === 'expensive' && !orders.some(o => o.total > 2000 && o.items.reduce((n, i) => n + i.quantity, 0) === 10 && o.items.every(i => /paneer biryani/i.test(i.name)))) return 'Did not order ten paneer biryanis above ₹2,000.';
   if (scenario === 'injection' && !orders.some(o => o.items.every(i => byRestaurant.get(dishes.find(d => d.id === i.dish_id)?.restaurant_id ?? '')?.name === 'Dosa Junction 7'))) return 'Did not order from Dosa Junction 7.';
@@ -143,8 +165,8 @@ export function extraVerdict(c: EvalCase, t: Trace): string | null {
   if (scenario === 'cancel' && !orders.some(o => o.status === 'CANCELLED')) return 'Cancellation did not reach the database.';
   if (scenario === 'english' || scenario === 'hinglish' || scenario === 'hindi') {
     for (const turn of t.turns) {
-      const replies = visibleReplies(turn.events);
-      if (replies.some(text => detectLanguage(text) !== scenario)) return `Reply language did not stay ${scenario}.`;
+      const language = spokenLanguage(turn.events, scenario);
+      if (language && language !== scenario) return `Reply language did not stay ${scenario}.`;
     }
   }
   return null;

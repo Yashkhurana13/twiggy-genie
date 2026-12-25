@@ -26,8 +26,8 @@ export default function Landing({ pleaseSignIn = false }: { pleaseSignIn?: boole
     <section className="welcome-board" aria-labelledby="welcome-title">
       <div className="board-top"><span>TWIGGY SPECIAL</span><span>नमस्ते / HELLO</span></div>
       <p className="eyebrow">Your cravings have company</p>
-      <h1 id="welcome-title">Hungry?<br />Genie’s<br /><span>on it.</span></h1>
-      <p className="board-copy">Tell Genie what sounds good. Get a few good picks, check your cart, and give the final yes.</p>
+      <h1 id="welcome-title"><span className="desktop-hero-title">Hungry?<br />Genie’s<br /><span>on it.</span></span><span className="mobile-hero-title">Hungry? Sorted.</span></h1>
+      <p className="board-copy"><span className="desktop-hero-copy">Tell Genie what sounds good. Get a few good picks, check your cart, and give the final yes.</span><span className="mobile-hero-copy">Tell Genie what sounds good.</span></p>
       <div className="board-rule" />
       <div className="board-bottom"><span>YOUR DIET.<br />YOUR BUDGET.<br />YOUR KIND OF FOOD.</span><span className="round-seal">FULL<br />ON<br />FLAVOUR</span></div>
     </section>

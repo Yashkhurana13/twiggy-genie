@@ -6,12 +6,17 @@ import { canMeet, checkUnmetList, intents } from './catalogue';
 import { EvalClient, HttpFailure } from './client';
 import { emptyState, extraVerdict, Pacer, play } from './driver';
 import { caseKey, loadResume, parseOptions, shouldRun } from './options';
-import { writeReport } from './report';
+import { rewriteMarkdown, writeReport } from './report';
 import { score } from './score';
 import type { Result, RunFile, Trace, Verdict } from './types';
 
 export async function main(args: string[], attackSuite = false): Promise<void> {
   const options = parseOptions(args);
+  if (options.report) {
+    await rewriteMarkdown(options.report);
+    console.log(`Saved ${options.report.slice(0, -5)}.md`);
+    return;
+  }
   const url = new URL(process.env.TWIGGY_URL ?? 'http://localhost:3000');
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('TWIGGY_URL must be an HTTP origin without credentials.');
   const target = url.origin;

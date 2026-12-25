@@ -68,8 +68,8 @@ export default function Settings() {
     const items = await api<McpToken[]>('/api/tokens');
     setTokens(items.filter(token => !token.revoked_at));
   }
-  async function copy(text: string) {
-    try { await navigator.clipboard.writeText(text); setStatus('Copied. Keep your token somewhere safe.'); }
+  async function copy(text: string, message = 'Copied. Keep your token somewhere safe.') {
+    try { await navigator.clipboard.writeText(text); setStatus(message); }
     catch { setError('Couldn’t copy. Select the text and copy it manually.'); }
   }
   const endpoint = `${origin}/mcp`;
@@ -96,10 +96,12 @@ export default function Settings() {
         {tokenError ? <button className="button secondary" onClick={() => { setTokenError(''); setTokenRetry(n => n + 1); }}>Try again</button>
           : tokens === null ? <p role="status">Getting your connections…</p>
           : <>
+            <div className="mcp-address"><strong>MCP address</strong><code>{endpoint}</code><button className="button secondary" disabled={busy} onClick={() => copy(endpoint, 'MCP address copied.')}>Copy MCP address</button></div>
             <form className="token-form" onSubmit={e => { e.preventDefault(); void run(createToken); }}>
               <label>Token label<input required maxLength={80} placeholder="e.g. My laptop" disabled={busy || Boolean(secret)} value={label} onChange={e => setLabel(e.target.value)} /></label>
               <button className="button primary" disabled={busy || Boolean(secret) || !label.trim()}>Create token</button>
             </form>
+            <p className="fine-print">Use it as a bearer token.</p>
             {secret && <section className="token-secret" aria-label="New token">
               <h3>Save this now. It won’t be shown again.</h3><code className="secret-value">{secret}</code>
               <button className="button secondary" disabled={busy} onClick={() => copy(secret)}>Copy token</button>
