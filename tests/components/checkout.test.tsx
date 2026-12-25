@@ -9,6 +9,7 @@ import { cart, profile, order } from './fixtures';
 import { installDialogSupport } from './dialog-support';
 
 const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const scrollIntoView = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => nav, usePathname: () => '/cart' }));
 class Events extends EventTarget {
   static instances: Events[] = [];
@@ -36,6 +37,7 @@ function error(code: string) { return Response.json({ error: { code, message: co
 beforeEach(() => {
   installDialogSupport();
   vi.clearAllMocks(); Events.instances = []; Channel.instances = [];
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
   serverCart = cart; detail = order; unavailable = '';
   preview = { ...cart, address: profile.addressText, confirmation_id: 'never-display-this-secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] };
   place = async () => Response.json(order); previewResponse = async () => Response.json(preview);
@@ -57,7 +59,31 @@ beforeEach(() => {
     throw new Error(`Unexpected ${input}`);
   }));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView'); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it.each([
+  { phone: true, reduced: false, block: 'end', behavior: 'smooth' },
+  { phone: true, reduced: true, block: 'end', behavior: 'instant' },
+  { phone: false, reduced: false, block: 'nearest', behavior: 'smooth' },
+  { phone: false, reduced: true, block: 'nearest', behavior: 'instant' },
+])('scrolls the whole bill once on opening (phone=$phone, reduced=$reduced) and focuses its heading', async ({ phone, reduced, block, behavior }) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 760px)' ? phone : reduced }));
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  preview = { ...preview, total: 2345, needs_acknowledgement: true, reasons: ['ABOVE_2000'] };
+  const view = await mount();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  await review();
+  const bill = screen.getByRole('region', { name: 'Review your order' });
+  const heading = within(bill).getByRole('heading', { name: 'Review your order' });
+  expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block, behavior });
+  expect(scrollIntoView.mock.contexts[0]).toBe(bill);
+  expect(document.activeElement).toBe(heading);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  view.rerender(<StoreProvider><Cart /><Shared /></StoreProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  expect(screen.getByRole('button', { name: 'Yes, order for ₹2,345' })).toBeTruthy();
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  expect(focus).toHaveBeenCalledTimes(1);
+});
 it('shows the server bill, limits and release line without exposing its id or demo wording', async () => {
   serverCart = { ...cart, rules: { ...cart.rules, max_total: 300 } };
   const { container } = await mount(); expect(await screen.findByText('Checked for: vegetarian, no peanuts, up to ₹300')).toBeTruthy(); await review();

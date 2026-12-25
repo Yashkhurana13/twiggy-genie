@@ -20,5 +20,11 @@
 .bill :global(.address-line) { font-size:14px; }
 .summary > :global(.total-line) { border:0; padding:0; }
 .bill :global(.preview-warning) { border-left:3px solid var(--aubergine); padding-left:12px; }
+@media(max-width:760px) {
+  .page:global(.page-content) { margin-top:20px; }
+  .bill { scroll-margin-bottom:calc(64px + 16px + env(safe-area-inset-bottom)); }
+  .list { margin-bottom:8px; }
+  .list > li:last-child { padding-bottom:4px; }
+}
 @container(min-width:760px) { .columns { grid-template-columns:minmax(0,1fr) minmax(300px,.8fr); } .summary { position:sticky; top:24px; } }
 @container(max-width:400px) { .items,.summary { padding:16px; } .dish { gap:8px; } }

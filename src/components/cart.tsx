@@ -22,6 +22,7 @@ type Bill = { preview: PreviewOut; version: number; second: boolean };
 export default function Cart() {
   const router = useRouter();
   const { ask, dialog } = useConfirmDialog();
+  const billBox = useRef<HTMLElement>(null);
   const billHeading = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const hadBill = useRef(false);
@@ -64,7 +65,14 @@ export default function Cart() {
   }, [bill]);
   const billOpen = Boolean(bill);
   useEffect(() => {
-    if (billOpen && !hadBill.current) { billHeading.current?.focus(); hadBill.current = true; }
+    if (billOpen && !hadBill.current) {
+      billHeading.current?.focus({ preventScroll: true });
+      billBox.current?.scrollIntoView({
+        block: window.matchMedia?.('(max-width: 760px)').matches ? 'end' : 'nearest',
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      });
+      hadBill.current = true;
+    }
     else if (!billOpen && hadBill.current && !busy) { reviewButton.current?.focus(); hadBill.current = false; }
   }, [billOpen, busy]);
   async function clearCart(opener: HTMLElement) {
@@ -139,7 +147,7 @@ export default function Cart() {
           <Link className="button secondary" href={`/restaurants/${encodeURIComponent(restaurant!.id)}`}>Add more items</Link>
         </section>
         <aside className={styles.summary} aria-label="Order summary">
-          {bill ? <section className={styles.bill} aria-label="Review your order"><h2 ref={billHeading} tabIndex={-1}>Review your order</h2>
+          {bill ? <section ref={billBox} className={styles.bill} aria-label="Review your order"><h2 ref={billHeading} tabIndex={-1}>Review your order</h2>
             <p className="total-line"><span>Total</span><Price value={bill.preview.total} /></p>
             <p className="address-line">{bill.preview.address} · About {bill.preview.eta_minutes} min</p>
             {bill.preview.warnings.length > 0 && <ul role="status">{bill.preview.warnings.map((warning, i) => <li key={i}>{customerWarning(warning)}</li>)}</ul>}
