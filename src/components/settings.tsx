@@ -1,19 +1,19 @@
 'use client';
-import { useEffect, useState } from 'react';
-import type { Profile } from '@/core/types';
+import { useEffect, useRef, useState } from 'react';
+import { ALLERGENS, CITIES, DIETS, type Profile } from '@/core/types';
 import { useRouter } from 'next/navigation';
 import { api, requiresSignIn, type McpToken } from '@/lib/chat-client';
 import { ErrorNotice } from './ui';
 import styles from './settings.module.css';
 import { useStore } from './store';
-import ProfileForm, { profileInput, type ProfileFields } from './profile-form';
+import { profileInput, type ProfileFields } from './profile-form';
 
 function editableProfile(p: Profile): ProfileFields {
   return { name: p.name.replace(/^(Vegetarian|Jain|Non-vegetarian) demo$/, '$1'), diet: p.diet, allergens: p.allergens, city: p.city, defaultBudget: p.defaultBudget, addressText: p.addressText };
 }
 export default function Settings() {
   const router = useRouter();
-  const { refreshUser } = useStore();
+  const { refreshUser, signInPath } = useStore();
   const [profile, setProfile] = useState<ProfileFields | null>(null);
   const [tokens, setTokens] = useState<McpToken[] | null>(null);
   const [profileError, setProfileError] = useState('');
@@ -24,6 +24,7 @@ export default function Settings() {
   const [secret, setSecret] = useState('');
   const [origin, setOrigin] = useState('');
   const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   useEffect(() => {
@@ -32,11 +33,11 @@ export default function Settings() {
       if (!abort.signal.aborted) setProfile(editableProfile(p));
     }).catch(e => {
       if (abort.signal.aborted) return;
-      if (requiresSignIn(e)) { router.replace('/signin?next=%2Fsettings'); return; }
+      if (requiresSignIn(e)) { router.replace(signInPath('/account')); return; }
       setProfileError(e instanceof Error ? e.message : 'Couldn’t load your profile.');
     });
     return () => abort.abort();
-  }, [profileRetry, router]);
+  }, [profileRetry, router, signInPath]);
   useEffect(() => {
     const abort = new AbortController();
     api<McpToken[]>('/api/tokens', { signal: abort.signal }).then(items => {
@@ -45,25 +46,27 @@ export default function Settings() {
       setTokens(items.filter(token => !token.revoked_at));
     }).catch(e => {
       if (abort.signal.aborted) return;
-      if (requiresSignIn(e)) { router.replace('/signin?next=%2Fsettings'); return; }
+      if (requiresSignIn(e)) { router.replace(signInPath('/account')); return; }
       setTokenError(e instanceof Error ? e.message : 'Couldn’t load your connections.');
     });
     return () => abort.abort();
-  }, [tokenRetry, router]);
+  }, [tokenRetry, router, signInPath]);
   async function run(action: () => Promise<void>) {
-    if (busy) return;
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true); setError(''); setStatus('');
     try { await action(); }
     catch (e) {
-      if (requiresSignIn(e)) { setSecret(''); router.replace('/signin?next=%2Fsettings'); return; }
+      if (requiresSignIn(e)) { setSecret(''); router.replace(signInPath('/account')); return; }
       setError(e instanceof Error ? e.message : 'Couldn’t save that. Try again.');
-    } finally { setBusy(false); }
+    } finally { locked.current = false; setBusy(false); }
   }
   async function saveProfile() {
     if (!profile) return;
     const saved = await api<Profile>('/api/me', { method: 'PATCH', body: JSON.stringify(profileInput(profile)) });
     setProfile(editableProfile(saved));
-    setStatus('Profile saved. Check a fresh preview before ordering.');
+    await refreshUser();
+    setStatus('Changes saved');
   }
   async function createToken() {
     const result = await api<{ token: string }>('/api/tokens', { method: 'POST', body: JSON.stringify({ label: label.trim() }) });
@@ -79,22 +82,34 @@ export default function Settings() {
   const desktop = JSON.stringify({ mcpServers: { twiggy: { command: 'npx', args: ['-y', 'mcp-remote', endpoint, '--header', `Authorization: Bearer ${secret}`] } } }, null, 2);
   const inspector = `npx @modelcontextprotocol/inspector\nTransport: Streamable HTTP\nURL: ${endpoint}\nHeader: Authorization: Bearer ${secret}`;
   return <main id="main" className={`page-content ${styles.page}`}>
-    <div className="page-title"><span className="eyebrow">Food preferences</span><h1>Your account</h1><p className="muted">The food rules Genie starts with. Your address stays here.</p></div>
+    <div className="page-title"><h1>Account</h1><p className="muted">Manage your details, food preferences and connected apps.</p></div>
     <ErrorNotice message={error} /><p role="status" className="save-status">{status}</p>
     <div className="settings-grid">
       <section className="settings-panel" aria-labelledby="profile-title">
-        <h2 id="profile-title">Your profile</h2><p className="muted">Chat can add limits. Change your saved preferences here.</p>
+        <h2 id="profile-title">Your details</h2>
         <ErrorNotice message={profileError} />
         {profileError ? <button className="button secondary" onClick={() => { setProfileError(''); setProfileRetry(n => n + 1); }}>Try again</button>
           : profile === null ? <p role="status">Getting your profile…</p>
           : <form onSubmit={e => { e.preventDefault(); void run(saveProfile); }}>
-            <ProfileForm value={profile} onChange={setProfile} disabled={busy} />
+            <fieldset className={styles.fields} disabled={busy}>
+              <label>Name<input autoComplete="name" required maxLength={100} value={profile.name} onChange={e => setProfile({ ...profile, name: e.target.value })} /></label>
+              <label>City<select value={profile.city} onChange={e => setProfile({ ...profile, city: e.target.value as Profile['city'], lat: undefined, lng: undefined })}>{CITIES.map(city => <option key={city}>{city}</option>)}</select></label>
+              <label>Delivery address<textarea required autoComplete="street-address" maxLength={500} rows={2} value={profile.addressText} onChange={e => setProfile({ ...profile, addressText: e.target.value })} /></label>
+            </fieldset>
+            <section aria-labelledby="preferences-title" className={styles.preferences}>
+              <h2 id="preferences-title">Food preferences</h2><p className="muted">These are your usual preferences. You can add limits for an order in Genie.</p>
+              <fieldset className={styles.fields} disabled={busy}>
+                <label>Diet<select value={profile.diet} onChange={e => setProfile({ ...profile, diet: e.target.value as Profile['diet'] })}>{DIETS.map(diet => <option value={diet} key={diet}>{({ veg: 'Vegetarian', jain: 'Jain', eggetarian: 'Eggetarian', nonveg: 'Non-vegetarian' })[diet]}</option>)}</select></label>
+                <fieldset className={styles.allergies}><legend>Allergies · leave clear if none</legend>{ALLERGENS.map(allergen => <label key={allergen}><input type="checkbox" checked={profile.allergens.includes(allergen)} onChange={e => setProfile({ ...profile, allergens: e.target.checked ? [...profile.allergens, allergen] : profile.allergens.filter(a => a !== allergen) })} />{allergen.replace('_', ' ')}</label>)}</fieldset>
+                <label>Usual budget (₹, optional)<input type="number" min="0" max="2147483647" step="1" value={profile.defaultBudget ?? ''} onChange={e => setProfile({ ...profile, defaultBudget: e.target.value === '' ? null : Number(e.target.value) })} /></label>
+              </fieldset>
+            </section>
             <button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save profile'}</button>
           </form>}
       </section>
       <section className="settings-panel token-panel" aria-labelledby="token-title">
-        <span className="eyebrow">Connections</span><h2 id="token-title">MCP connections</h2>
-        <p className="muted">Connect Claude Desktop or MCP Inspector to your Twiggy account. New tokens are shown once.</p>
+        <h2 id="token-title">Connect other AI apps</h2>
+        <p className="muted">Use the MCP address and a token to let an AI app find food and manage orders with your Twiggy account. New tokens are shown once. Keep them private, and revoke a token to disconnect an app.</p>
         <ErrorNotice message={tokenError} />
         {tokenError ? <button className="button secondary" onClick={() => { setTokenError(''); setTokenRetry(n => n + 1); }}>Try again</button>
           : tokens === null ? <p role="status">Getting your connections…</p>

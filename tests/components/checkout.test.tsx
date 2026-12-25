@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import Cart from '@/components/cart';
+import OrderDetail from '@/components/order-detail';
+import { StoreProvider, useStore } from '@/components/store';
+import type { CartOut, PreviewOut } from '@/core/schemas';
+import { cart, profile, order } from './fixtures';
+
+const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => nav, usePathname: () => '/cart' }));
+class Events extends EventTarget {
+  static instances: Events[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  close = vi.fn();
+  constructor(public url: string) { super(); Events.instances.push(this); }
+}
+class Channel extends EventTarget {
+  static instances: Channel[] = [];
+  postMessage = vi.fn(); close = vi.fn();
+  constructor(public name: string) { super(); Channel.instances.push(this); }
+}
+let serverCart: CartOut;
+let preview: PreviewOut;
+let place: () => Promise<Response>;
+let previewResponse: () => Promise<Response>;
+let detail: typeof order;
+let unavailable: string;
+const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/orders' && init?.method === 'POST');
+function Shared() { const store = useStore(); return <><button onClick={() => store.setCart({ ...cart, total: 686 })}>Genie changes cart</button><output data-testid="total">{store.cart?.total ?? 'empty'}</output></>; }
+async function mount(page = <Cart />) { const view = render(<StoreProvider>{page}<Shared /></StoreProvider>); await waitFor(() => expect(screen.getByTestId('total').textContent).not.toBe('empty')); return view; }
+async function review() { fireEvent.click(await screen.findByRole('button', { name: 'Review order' })); await screen.findByRole('region', { name: 'Review your order' }); }
+function error(code: string) { return Response.json({ error: { code, message: code, next_step: 'Review again.' } }, { status: 409 }); }
+beforeEach(() => {
+  vi.clearAllMocks(); Events.instances = []; Channel.instances = [];
+  serverCart = cart; detail = order; unavailable = '';
+  preview = { ...cart, address: profile.addressText, confirmation_id: 'never-display-this-secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] };
+  place = async () => Response.json(order); previewResponse = async () => Response.json(preview);
+  vi.stubGlobal('EventSource', Events); vi.stubGlobal('BroadcastChannel', Channel);
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === '/api/me') return Response.json(profile);
+    if (input === '/api/cart' && init?.method === 'DELETE') { serverCart = { ...cart, items: [], total: 0 }; return Response.json({ ok: true }); }
+    if (input === '/api/cart') return Response.json(serverCart);
+    if (input === '/api/orders/preview') return previewResponse();
+    if (input === '/api/orders' && init?.method === 'POST') return place();
+    if (input === '/api/orders/O1/cancel') return Response.json({ ...order, status: 'CANCELLED', can_cancel: false });
+    if (input === '/api/orders/O1') return Response.json(detail);
+    if (input.startsWith('/api/cart/items')) {
+      const body = JSON.parse(init?.body as string);
+      if (!body.replace_cart && serverCart.restaurant?.id === 'R2') return error('CART_HAS_OTHER_RESTAURANT');
+      if (body.dish_id === unavailable) return error('NOT_FOUND');
+      serverCart = { ...cart, items: cart.items.map(item => ({ ...item, quantity: body.quantity })) }; return Response.json(serverCart);
+    }
+    throw new Error(`Unexpected ${input}`);
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it('shows the server bill, limits and release line without exposing its id or demo wording', async () => {
+  serverCart = { ...cart, rules: { ...cart.rules, max_total: 300 } };
+  const { container } = await mount(); expect(await screen.findByText('Vegetarian, no peanuts, up to ₹300')).toBeTruthy(); await review();
+  expect(screen.getByText('Preview release. Payments and deliveries are simulated.')).toBeTruthy();
+  expect(container.innerHTML).not.toContain(preview.confirmation_id); expect(container.textContent).not.toMatch(/demo/i);
+  expect(screen.getByRole('link', { name: 'Dosa stall' }).getAttribute('href')).toBe('/restaurants/R1');
+});
+it.each(['Genie', 'quantity', 'other tab', 'focus'])('throws the bill away on a %s cart change', async source => {
+  await mount(); await review();
+  if (source === 'Genie') fireEvent.click(screen.getByRole('button', { name: 'Genie changes cart' }));
+  if (source === 'quantity') fireEvent.click(screen.getByRole('button', { name: /Increase.*Mysore/ }));
+  if (source === 'other tab') await act(async () => Channel.instances.find(c => c.name === 'twiggy:cart')!.dispatchEvent(new MessageEvent('message')));
+  if (source === 'focus') { serverCart = { ...cart, total: 400 }; await act(async () => window.dispatchEvent(new Event('focus'))); }
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Review your order' })).toBeNull());
+  expect(posts()).toHaveLength(0); expect(await screen.findByText(/Review your order again/)).toBeTruthy();
+});
+it('rejects a pending preview if the cart changed before its response', async () => {
+  let finish!: (response: Response) => void;
+  previewResponse = () => new Promise(resolve => { finish = resolve; });
+  await mount(); fireEvent.click(await screen.findByRole('button', { name: 'Review order' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Genie changes cart' }));
+  await act(async () => finish(Response.json(preview)));
+  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull();
+});
+it('sends the exact acknowledgement total only from the second confirmation button', async () => {
+  preview = { ...preview, total: 2345, needs_acknowledgement: true, reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] };
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  expect(posts()).toHaveLength(0); expect(screen.getByText('This order is above ₹2,000 and your usual budget.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, order for ₹2,345' }));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({ confirmation_id: preview.confirmation_id, acknowledge_total: 2345 });
+});
+it('double tapping Confirm sends one request and success clears the shared cart', async () => {
+  let finish!: (response: Response) => void; place = () => new Promise(resolve => { finish = resolve; });
+  await mount(); await review(); const button = screen.getByRole('button', { name: 'Confirm order' });
+  fireEvent.click(button); fireEvent.click(button); expect(posts()).toHaveLength(1);
+  expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({ confirmation_id: preview.confirmation_id });
+  await act(async () => finish(Response.json(order)));
+  expect(screen.getByTestId('total').textContent).toBe('empty'); expect(nav.push).toHaveBeenCalledWith('/orders/O1');
+});
+it('does not retry a lost confirmation and links to orders without calling it a failure', async () => {
+  place = async () => { throw new TypeError('Failed to fetch'); };
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  expect(await screen.findByText("We couldn't confirm whether your order went through. Check your orders before trying again.")).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Check your orders' }).getAttribute('href')).toBe('/orders');
+  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull(); expect(posts()).toHaveLength(1);
+  expect(screen.getByTestId('total').textContent).toBe('343');
+});
+it.each(['CONFIRMATION_EXPIRED', 'CART_CHANGED', 'CONFIRMATION_USED', 'CONFIRMATION_INVALID'])('discards %s and keeps the cart for a new review', async code => {
+  place = async () => error(code); await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull());
+  expect(screen.getByText(/Review your order again/)).toBeTruthy(); expect(screen.getByTestId('total').textContent).toBe('343'); expect(posts()).toHaveLength(1);
+});
+it('expires the bill before sending a confirmation', async () => {
+  preview.expires_at = new Date(Date.now() - 1).toISOString(); await mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Review order' }));
+  expect(await screen.findByText(/expired.*Review your order again/)).toBeTruthy(); expect(posts()).toHaveLength(0);
+});
+it('asks before clearing the cart', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false); await mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'Clear cart' })); expect(confirm).toHaveBeenCalled();
+  expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+  confirm.mockReturnValue(true); fireEvent.click(screen.getByRole('button', { name: 'Clear cart' }));
+  expect(await screen.findByText('Your cart is empty')).toBeTruthy();
+});
+it('asks before cancelling and closes the live stream on leaving', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const view = await mount(<OrderDetail id="O1" />); const button = await screen.findByRole('button', { name: 'Cancel order' });
+  await waitFor(() => expect(Events.instances).toHaveLength(1));
+  expect(screen.getByText('Tracking runs faster than real time in this preview.')).toBeTruthy();
+  fireEvent.click(button); expect(confirm).toHaveBeenCalled(); expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false);
+  confirm.mockReturnValue(true); fireEvent.click(button);
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(true));
+  view.unmount(); expect(Events.instances[0].close).toHaveBeenCalled();
+});
+it.each(['DELIVERED', 'CANCELLED'] as const)('opens no stream for %s orders', async status => {
+  detail = { ...order, status, can_cancel: false }; await mount(<OrderDetail id="O1" />);
+  await screen.findByRole('button', { name: 'Order again' }); expect(Events.instances).toHaveLength(0);
+});
+it('closes an active stream on leaving and preserves reconnect behaviour', async () => {
+  const view = await mount(<OrderDetail id="O1" />); await waitFor(() => expect(Events.instances).toHaveLength(1));
+  await act(async () => Events.instances[0].onerror?.()); expect(screen.getByText('Reconnecting to order updates…')).toBeTruthy();
+  view.unmount(); expect(Events.instances[0].close).toHaveBeenCalled();
+});
+it('orders the same quantities again through the shared cart', async () => {
+  serverCart = { ...cart, items: [], restaurant: null, total: 0 }; detail = { ...order, status: 'DELIVERED', can_cancel: false, items: [{ ...order.items[0], quantity: 3 }] };
+  await mount(<OrderDetail id="O1" />); fireEvent.click(await screen.findByRole('button', { name: 'Order again' }));
+  await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/cart'));
+  expect(fetch).toHaveBeenCalledWith('/api/cart/items', expect.objectContaining({ method: 'POST', body: JSON.stringify({ dish_id: 'D0001', quantity: 3 }) }));
+});
+it('asks before replacing another restaurant cart and names dishes that cannot be added', async () => {
+  serverCart = { ...cart, restaurant: { ...cart.restaurant!, id: 'R2', name: 'Another kitchen' }, items: [{ ...cart.items[0], dish: { ...cart.items[0].dish, id: 'D9999', restaurant_id: 'R2' } }] };
+  detail = { ...order, status: 'DELIVERED', can_cancel: false }; unavailable = 'D0001';
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false); await mount(<OrderDetail id="O1" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Order again' }));
+  await waitFor(() => expect(confirm).toHaveBeenCalled()); expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url).startsWith('/api/cart/items') && JSON.parse(init?.body as string).replace_cart)).toBe(false);
+  confirm.mockReturnValue(true); fireEvent.click(screen.getByRole('button', { name: 'Order again' }));
+  expect(await screen.findByText(/Mysore Masala Dosa.*couldn’t be added/)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledWith('/api/cart/items', expect.objectContaining({ body: JSON.stringify({ dish_id: 'D0001', quantity: 1, replace_cart: true }) }));
+});
+it('replaces another restaurant cart only after approval and then adds the remaining dishes', async () => {
+  serverCart = { ...cart, restaurant: { ...cart.restaurant!, id: 'R2', name: 'Another kitchen' }, items: [{ ...cart.items[0], dish: { ...cart.items[0].dish, id: 'D9999', restaurant_id: 'R2' } }] };
+  detail = { ...order, status: 'DELIVERED', can_cancel: false, items: [...order.items, { ...order.items[0], dish_id: 'D0002', name: 'Idli', quantity: 2 }] };
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true); await mount(<OrderDetail id="O1" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Order again' }));
+  await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/cart')); expect(confirm).toHaveBeenCalledTimes(1);
+  const writes = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith('/api/cart/items')).map(([, init]) => JSON.parse(init!.body as string));
+  expect(writes).toEqual([{ dish_id: 'D0001', quantity: 1 }, { dish_id: 'D0001', quantity: 1, replace_cart: true }, { dish_id: 'D0002', quantity: 2 }]);
+});
+it.each([403, 404])('uses the same helpful not-found state for HTTP %s', async status => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders/O1' ? Response.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, { status }) : original(url, init));
+  await mount(<OrderDetail id="O1" />); expect(await screen.findByText('We couldn’t find that order')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'View your orders' }).getAttribute('href')).toBe('/orders'); expect(Events.instances).toHaveLength(0);
+});
+it.each([{ path: '/cart', page: <Cart /> }, { path: '/orders/O1', page: <OrderDetail id="O1" /> }])('returns a signed-out visitor to $path after sign in', async ({ path, page }) => {
+  vi.mocked(fetch).mockResolvedValue(new Response('', { status: 401 }));
+  render(<StoreProvider>{page}</StoreProvider>);
+  await waitFor(() => expect(nav.replace).toHaveBeenCalledWith(`/signin?next=${encodeURIComponent(path)}`));
+});
+it('shows a recoverable cart load error', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? new Response('', { status: 503 }) : original(url, init));
+  render(<StoreProvider><Cart /></StoreProvider>);
+  expect(await screen.findByText('Couldn’t load your cart. Try again.')).toBeTruthy();
+  vi.mocked(fetch).mockImplementation(original); fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByRole('button', { name: 'Review order' })).toBeTruthy();
+});
+it('does not discard a bill just because an unchanged cart was refreshed', async () => {
+  await mount(); await review(); await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(screen.getByRole('region', { name: 'Review your order' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' })); await waitFor(() => expect(posts()).toHaveLength(1));
+});
+it('shows the saved profile limits even when no extra order limits are present', async () => {
+  serverCart = { ...cart, rules: { diets: [], allergens: [], max_total: null } }; await mount();
+  expect(await screen.findByText('Vegetarian, no peanuts')).toBeTruthy();
+});
+it('returns to sign in when the cart session expires after the profile loaded', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? new Response('', { status: 401 }) : original(url, init));
+  render(<StoreProvider><Cart /></StoreProvider>);
+  await waitFor(() => expect(nav.replace).toHaveBeenCalledWith('/signin?next=%2Fcart'));
+});
+it('keeps quantity changes queued when another change is requested during a pending write', async () => {
+  let finish!: (response: Response) => void;
+  let writes = 0;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  serverCart = { ...cart, items: [], restaurant: null, total: 0 };
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).startsWith('/api/cart/items') && ++writes === 1) return new Promise(resolve => { finish = resolve; });
+    return original(url, init);
+  });
+  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  await waitFor(() => expect(result.current.cart).toEqual(serverCart));
+  let first!: Promise<CartOut>, second!: Promise<CartOut>;
+  act(() => { first = result.current.setQuantity('D0001', 1); }); await waitFor(() => expect(writes).toBe(1));
+  act(() => { second = result.current.setQuantity('D0001', 2); });
+  await act(async () => { finish(Response.json(cart)); await first; await second; });
+  expect(fetch).toHaveBeenCalledWith('/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":2}' }));
+});

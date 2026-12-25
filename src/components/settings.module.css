@@ -10,3 +10,10 @@
 .page :global(.signout) { margin-top:24px; }
 .page :global(.save-status:empty) { display:none; }
 @media(max-width:1000px) { .page :global(.settings-grid) { grid-template-columns:1fr; } }
+.page { container-type:inline-size; min-width:0; overflow-wrap:anywhere; }
+.fields { display:grid; gap:16px; margin-bottom:20px; }
+.preferences { border-top:1px solid var(--line); margin-top:24px; padding-top:24px; }
+.allergies { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.allergies legend { margin-bottom:8px; }
+.allergies label { flex-direction:row; align-items:center; min-height:44px; gap:8px; font-weight:400; }
+@container(max-width:740px) { .page :global(.settings-grid) { grid-template-columns:1fr; } }

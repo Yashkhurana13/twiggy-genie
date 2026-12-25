@@ -1,0 +1,3 @@
+.page { container-type:inline-size; max-width:900px; min-width:0; overflow-wrap:anywhere; }
+.back { display:inline-flex; min-height:44px; align-items:center; margin-bottom:16px; }
+.actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:20px 0; }

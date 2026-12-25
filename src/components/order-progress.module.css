@@ -1,0 +1,10 @@
+.progress { container-type:inline-size; margin:24px 0; }
+.progress ol { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); list-style:none; padding:0; margin:0; }
+.progress li { border-top:2px solid var(--line); position:relative; padding:18px 4px 0; text-align:center; font-size:13px; overflow-wrap:anywhere; }
+.dot { position:absolute; width:12px; height:12px; background:var(--white); border:2px solid var(--muted); border-radius:50%; top:-7px; left:calc(50% - 6px); }
+.progress li[aria-current=step] { font-weight:700; }
+.progress li[aria-current=step] .dot { background:var(--mango); border-color:var(--ink); }
+.progress .complete { border-color:var(--aubergine); }
+.complete .dot { background:var(--aubergine); border-color:var(--aubergine); }
+.progress time { display:block; margin-top:6px; font-size:12px; color:var(--muted); }
+@container(max-width:320px) { .progress li { font-size:12px; padding-inline:2px; } }

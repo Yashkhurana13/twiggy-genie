@@ -4,21 +4,50 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { Profile } from '@/core/types';
 import type { OrderOut } from '@/core/schemas';
-import { api, requiresSignIn } from '@/lib/chat-client';
+import { api, requiresSignIn, rupees, statusLabel } from '@/lib/chat-client';
 import { ErrorNotice } from './ui';
+import { useStore } from './store';
 import styles from './orders.module.css';
 import OrderCard from './order-card';
 export default function Orders() {
   const router = useRouter();
+  const { signInPath } = useStore();
   const [orders, setOrders] = useState<OrderOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const signIn = useCallback(() => router.replace(signInPath('/orders')), [router, signInPath]);
   useEffect(() => {
     const abort = new AbortController();
-    api<Profile>('/api/me', { signal: abort.signal }).then(() => api<OrderOut[] | { orders: OrderOut[] }>('/api/orders', { signal: abort.signal })).then(value => { setOrders(Array.isArray(value) ? value : value.orders); setLoading(false); }).catch(e => { if (!abort.signal.aborted) { if (requiresSignIn(e)) { router.replace('/signin?next=%2Forders'); return; } setError(e instanceof Error ? e.message : 'Couldn’t load your orders.'); setLoading(false); } });
+    api<Profile>('/api/me', { signal: abort.signal }).then(() => api<OrderOut[] | { orders: OrderOut[] }>('/api/orders', { signal: abort.signal })).then(value => {
+      if (abort.signal.aborted) return;
+      setOrders(Array.isArray(value) ? value : value.orders); setLoading(false);
+    }).catch(e => {
+      if (abort.signal.aborted) return;
+      if (requiresSignIn(e)) { signIn(); return; }
+      setError('Couldn’t load your orders. Try again.'); setLoading(false);
+    });
     return () => abort.abort();
-  }, [reload, router]);
+  }, [reload, signIn]);
   const update = useCallback((order: OrderOut) => setOrders(previous => previous.map(item => item.id === order.id ? order : item)), []);
-  return <main id="main" className={`page-content ${styles.page}`}><div className="page-title"><span className="eyebrow">Order history</span><h1>Your orders</h1><p className="muted">Track your current orders and view past meals.</p></div><ErrorNotice message={error} />{error && <button className="button secondary" onClick={() => { setLoading(true); setError(''); setReload(value => value + 1); }}>Try again</button>}{loading && <p role="status">Getting your orders…</p>}{!loading && !error && !orders.length && <div className="empty-state"><h2>Nothing on the bill yet.</h2><p>Start with a craving. Genie will take it from there.</p><Link className="button primary" href="/chat">Find some food ↗</Link></div>}<div className="orders-grid">{orders.map(order => <OrderCard key={order.id} order={order} onChange={update} />)}</div></main>;
+  const sorted = [...orders].sort((a, b) => Date.parse(b.placed_at) - Date.parse(a.placed_at));
+  const current = sorted.filter(order => !['DELIVERED', 'CANCELLED'].includes(order.status));
+  const past = sorted.filter(order => ['DELIVERED', 'CANCELLED'].includes(order.status));
+  return <main id="main" className={`page-content ${styles.page}`}>
+    <div className="page-title"><h1>Your orders</h1><p className="muted">Track your current orders and view past meals.</p></div>
+    <ErrorNotice message={error} />{error && <button className="button secondary" onClick={() => { setLoading(true); setError(''); setReload(value => value + 1); }}>Try again</button>}
+    {loading ? <p role="status">Getting your orders…</p> : !error && <>
+      {!orders.length ? <section className="empty-state"><h2>No orders yet</h2><p>Choose a meal to get started.</p><div className={styles.actions}><Link className="button primary" href="/">Browse restaurants</Link></div></section> : <>
+        <section aria-labelledby="current-orders"><h2 id="current-orders">Current orders</h2>
+          {current.length ? <div className="orders-grid">{current.map(order => <OrderCard key={order.id} order={order} onChange={update} expanded onSignInRequired={signIn} />)}</div> : <p className="muted">You have no current orders.</p>}
+        </section>
+        <section aria-labelledby="past-orders"><h2 id="past-orders">Past orders</h2>
+          {past.length ? <ul className={styles.history}>{past.map(order => <li key={order.id}><Link href={`/orders/${encodeURIComponent(order.id)}`}>
+            <time dateTime={order.placed_at}>{new Date(order.placed_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</time>
+            <span className={styles.dishes}>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span><strong>{rupees(order.total)}</strong><span>{statusLabel(order.status)}</span>
+          </Link></li>)}</ul> : <p className="muted">Your past orders will appear here.</p>}
+        </section>
+      </>}
+    </>}
+  </main>;
 }
