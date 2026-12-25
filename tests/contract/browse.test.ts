@@ -37,6 +37,13 @@ describe('public browsing over HTTP', () => {
   it('applies a valid website session and returns only safe Jain dishes', async () => {
     const token = await sessionToken(url);
     const headers = { cookie: `twg_session=${token}` };
+    // The shared sign-in starts nonveg; keep exercising saved Jain restrictions.
+    const saved = await fetch(new URL('/api/me', url), {
+      method: 'PATCH', headers: { ...headers, origin: new URL(url).origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ diet: 'jain', allergens: [] }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ diet: 'jain', allergens: [] });
     const response = await fetch(new URL('/api/browse?city=Mumbai&q=food', url), { headers });
     expect(response.status).toBe(200);
     const result = BrowseOut.parse(await response.json());

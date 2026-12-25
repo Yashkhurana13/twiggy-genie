@@ -8,6 +8,14 @@ describe('REST over HTTP', () => {
   let url: string;
   beforeAll(async () => { url = (await contractApp()).url; });
 
+  it('returns 404 for the retired session endpoint', async () => {
+    const response = await fetch(new URL('/api/demo', url), {
+      method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'jain' }),
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
   it('shares catalogue, cart, preview and order shapes and state with MCP', async () => {
     const token = await evalToken(url);
     const client = await mcpClient(url, token);

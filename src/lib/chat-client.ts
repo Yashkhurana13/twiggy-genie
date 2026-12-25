@@ -34,7 +34,7 @@ async function responseError(response: Response, fallback: string): Promise<ApiE
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...init?.headers } });
   if (!response.ok) throw await responseError(response, "Couldn't complete that request. Try again.");
-  if (typeof window !== 'undefined' && init?.method && ((path.startsWith('/api/auth/') || path === '/api/demo') || (path === '/api/me' && init.method === 'PATCH'))) {
+  if (typeof window !== 'undefined' && init?.method && (path.startsWith('/api/auth/') || (path === '/api/me' && init.method === 'PATCH'))) {
     window.dispatchEvent(new Event('twiggy:identity'));
     if (typeof window.BroadcastChannel === 'function') {
       const channel = new window.BroadcastChannel('twiggy:identity');

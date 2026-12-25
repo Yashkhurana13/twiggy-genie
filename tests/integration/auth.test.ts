@@ -19,7 +19,10 @@ import { GET as me, PATCH as patchMe } from '@/app/api/me/route';
 import { GET as listTokens, POST as newToken } from '@/app/api/tokens/route';
 import { DELETE as revokeToken } from '@/app/api/tokens/[id]/route';
 import { POST as evalToken } from '@/app/api/eval/token/route';
-import { POST as demo } from '@/app/api/demo/route';
+import { DEMO_ACCOUNT } from '@/core/demo-account';
+import { addToCart, clearCart, viewCart } from '@/core/cart';
+import { previewOrder, placeOrder } from '@/core/checkout';
+import { cancelOrder, listOrders, trackOrder } from '@/core/orders';
 import { resetDb } from '../helpers/db';
 
 const scrypt = promisify(scryptCallback);
@@ -92,7 +95,7 @@ describe('HTTP boundaries without Postgres', () => {
 
   it('protects endpoints that issue a session cookie even before a cookie exists', async () => {
     for (const [path, handler] of [
-      ['/api/auth/signup', signup], ['/api/auth/login', login], ['/api/demo', demo],
+      ['/api/auth/signup', signup], ['/api/auth/login', login],
     ] as const) {
       expect((await handler(request(path, 'POST', {}), routeContext)).status).toBe(403);
     }
@@ -146,7 +149,7 @@ describe('HTTP boundaries without Postgres', () => {
   });
 
   it.each([
-    ['/api/auth/signup', signup], ['/api/demo', demo],
+    ['/api/auth/signup', signup],
   ] as const)('rejects %s before processing the body when its IP limit is exhausted', async (path, handler) => {
     vi.spyOn(rateLimits, 'hitLimit').mockResolvedValue(true);
     const response = await handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': '192.0.2.80' }), routeContext);
@@ -511,52 +514,136 @@ describe('accounts and tokens on Postgres', () => {
     expect(await db.select().from(carts).where(eq(carts.user_id, old.profile.userId))).toEqual([]);
   });
 
-  it.each([
-    ['veg-peanut', 'veg', ['peanut']], ['jain', 'jain', []], ['nonveg-shellfish', 'nonveg', ['shellfish']],
-  ] as const)('creates fresh isolated demo sessions for %s', async (name, diet, allergens) => {
+  it('creates two private demo users with isolated carts, orders, chat and saved allergies', async () => {
     const responses = await Promise.all([
-      demo(request('/api/demo', 'POST', { profile: name }, { origin }), routeContext),
-      demo(request('/api/demo', 'POST', { profile: name }, { origin }), routeContext),
+      login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin }), routeContext),
+      login(request('/api/auth/login', 'POST', { ...DEMO_ACCOUNT, email: ` ${DEMO_ACCOUNT.email.toUpperCase()} ` }, { origin }), routeContext),
     ]);
-    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
     const a = await requireUser(request('/api/me', 'GET', undefined, { cookie: cookie(responses[0]) }));
     const b = await requireUser(request('/api/me', 'GET', undefined, { cookie: cookie(responses[1]) }));
+    expect(await responses[0].json()).toEqual({ userId: a.userId });
+    expect(await responses[1].json()).toEqual({ userId: b.userId });
     expect(a.userId).not.toBe(b.userId);
-    expect(a).toMatchObject({ diet, allergens: [...allergens] });
+    for (const profile of [a, b]) {
+      expect(profile).toMatchObject({ name: 'Demo customer', diet: 'nonveg', allergens: ['peanut'], city: 'Bengaluru', defaultBudget: null, addressText: 'Bengaluru city centre' });
+      const [saved] = await db.select().from(users).where(eq(users.id, profile.userId));
+      expect(saved).toMatchObject({ is_eval: true, email: null, password_hash: null });
+      const [token] = await db.select().from(accessTokens).where(eq(accessTokens.user_id, profile.userId));
+      expect(token.kind).toBe('session');
+      expect(token.expires_at!.getTime() - Date.now()).toBeGreaterThan(7 * 24 * 60 * 60_000 - 30_000);
+      expect(token.expires_at!.getTime() - Date.now()).toBeLessThanOrEqual(7 * 24 * 60 * 60_000);
+    }
+    expect(responses[0].headers.get('set-cookie')).toContain('Max-Age=604800');
+    await addToCart(a, { dish_id: 'D0002' });
+    expect((await viewCart(a)).items).toHaveLength(1);
+    expect((await viewCart(b)).items).toEqual([]);
+    await clearCart(b);
+    expect((await viewCart(a)).items).toHaveLength(1);
+    await db.update(conversations).set({ messages: [{ role: 'user', text: 'Private meal' }] }).where(eq(conversations.user_id, a.userId));
+    const [chatB] = await db.select().from(conversations).where(eq(conversations.user_id, b.userId));
+    expect(chatB.messages).toEqual([]);
+    expect((await patchMe(request('/api/me', 'PATCH', { allergens: ['dairy'] }, { origin, cookie: cookie(responses[0]) }), routeContext)).status).toBe(200);
+    expect(await requireUser(request('/api/me', 'GET', undefined, { cookie: cookie(responses[1]) }))).toMatchObject({ allergens: ['peanut'] });
+    const updated = await requireUser(request('/api/me', 'GET', undefined, { cookie: cookie(responses[0]) }));
+    const preview = await previewOrder(updated, {});
+    const order = await placeOrder(updated, { confirmation_id: preview.confirmation_id });
+    expect(await listOrders(b)).toEqual([]);
+    await expect(trackOrder(b, order.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(cancelOrder(b, order.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect((await trackOrder(a, order.id)).status).toBe('PLACED');
   });
 
-  it('rejects unknown demo profiles and user-id injection', async () => {
-    for (const body of [{ profile: 'missing' }, { profile: 'jain', user_id: randomUUID() }]) {
-      expect((await demo(request('/api/demo', 'POST', body, { origin }), routeContext)).status).toBe(400);
+  it('rejects login profile overrides and user-id injection', async () => {
+    for (const extra of [{ profile: 'missing' }, { user_id: randomUUID() }]) {
+      expect((await login(request('/api/auth/login', 'POST', { ...DEMO_ACCOUNT, ...extra }, { origin }), routeContext)).status).toBe(400);
     }
   });
 
-  it.each([
-    ['/api/auth/signup', signup, 201], ['/api/demo', demo, 200],
-  ] as const)('limits %s to 60 per hour per first forwarded IP, including parallel requests', async (path, handler, success) => {
+  it('gives demo password failures the ordinary login error and failure limits', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    await signUp(account);
+    const failures = [];
+    for (const email of [account.email, 'missing@example.com', DEMO_ACCOUNT.email]) {
+      const response = await login(request('/api/auth/login', 'POST', { email, password: 'wrong password' }, { origin }), routeContext);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('set-cookie')).toBeNull();
+      failures.push(await response.json());
+    }
+    expect(failures[2]).toEqual(failures[0]);
+    expect(failures[2]).toEqual(failures[1]);
+    for (let attempt = 1; attempt < 10; attempt++) {
+      expect((await login(request('/api/auth/login', 'POST', { email: ` ${DEMO_ACCOUNT.email.toUpperCase()} `, password: 'wrong password' }, { origin, 'x-forwarded-for': `192.0.2.${attempt}` }), routeContext)).status).toBe(401);
+    }
+    expect((await login(request('/api/auth/login', 'POST', { email: DEMO_ACCOUNT.email, password: 'wrong password' }, { origin, 'x-forwarded-for': '192.0.2.99' }), routeContext)).status).toBe(429);
+    // Successful use of the public account must bypass an exhausted shared email.
+    const responses = await Promise.all(Array.from({ length: 30 }, (_, attempt) =>
+      login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': `198.51.100.${attempt}` }), routeContext)));
+    expect(responses.every(response => response.status === 200)).toBe(true);
+    const emailKey = `login:email:${hash(DEMO_ACCOUNT.email)}`;
+    const [counter] = await db.select().from(usageCounters).where(eq(usageCounters.key, emailKey));
+    expect(counter.count).toBe(11);
+  });
+
+  it('does not consume the shared email or normal IP login quota on successful demo sign-ins', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const responses = await Promise.all(Array.from({ length: 30 }, () =>
+      login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': '192.0.2.90' }), routeContext)));
+    expect(responses.every(response => response.status === 200)).toBe(true);
+    const ids = await Promise.all(responses.map(response => response.json()));
+    expect(new Set(ids.map(body => body.userId)).size).toBe(30);
+    const counters = await db.select().from(usageCounters);
+    expect(counters.some(counter => counter.key.startsWith('login:'))).toBe(false);
+  });
+
+  it('reserves the normalized demo email exactly like an already registered account', async () => {
+    await signUp(account);
+    const duplicate = await signup(request('/api/auth/signup', 'POST', account, { origin }), routeContext);
+    const reserved = await signup(request('/api/auth/signup', 'POST', { ...account, email: ` ${DEMO_ACCOUNT.email.toUpperCase()} ` }, { origin }), routeContext);
+    expect(duplicate.status).toBe(409);
+    expect(reserved.status).toBe(duplicate.status);
+    expect(await reserved.json()).toEqual(await duplicate.json());
+    expect(reserved.headers.get('set-cookie')).toBeNull();
+    expect(await db.select().from(users).where(eq(users.email, DEMO_ACCOUNT.email))).toEqual([]);
+  });
+
+  it('limits signup to 60 per hour per first forwarded IP, including parallel requests', async () => {
     const windowMs = 60 * 60_000;
     const start = Math.floor(Date.now() / windowMs) * windowMs;
     const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
     // Invalid bodies consume requests without creating sixty accounts.
     const responses = await Promise.all(Array.from({ length: 61 }, (_, attempt) =>
-      handler(request(path, 'POST', {}, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }), routeContext)));
-    expect(responses.filter((response) => response.status === 400)).toHaveLength(60);
-    expect(responses.filter((response) => response.status === 429)).toHaveLength(1);
-    const body = path === '/api/demo' ? { profile: 'jain' } : account;
+      signup(request('/api/auth/signup', 'POST', {}, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }), routeContext)));
+    expect(responses.filter(response => response.status === 400)).toHaveLength(60);
+    expect(responses.filter(response => response.status === 429)).toHaveLength(1);
     now.mockReturnValue(start + windowMs - 1);
-    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }), routeContext)).status).toBe(429);
-    expect((await handler(request(path, 'POST', body, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }), routeContext)).status).toBe(success);
+    expect((await signup(request('/api/auth/signup', 'POST', account, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }), routeContext)).status).toBe(429);
+    expect((await signup(request('/api/auth/signup', 'POST', account, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }), routeContext)).status).toBe(201);
     now.mockReturnValue(start + windowMs);
-    const nextBody = path === '/api/demo' ? body : { ...account, email: 'next@example.com' };
-    expect((await handler(request(path, 'POST', nextBody, { origin, 'x-forwarded-for': '192.0.2.120' }), routeContext)).status).toBe(success);
+    expect((await signup(request('/api/auth/signup', 'POST', { ...account, email: 'next@example.com' }, { origin, 'x-forwarded-for': '192.0.2.120' }), routeContext)).status).toBe(201);
+  });
+
+  it('limits demo sign-ins to 60 per hour per first forwarded IP, including parallel requests', async () => {
+    const windowMs = 60 * 60_000;
+    const start = Math.floor(Date.now() / windowMs) * windowMs;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + 1);
+    const responses = await Promise.all(Array.from({ length: 61 }, (_, attempt) =>
+      login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': ` 192.0.2.120 , 198.51.100.${attempt}` }), routeContext)));
+    expect(responses.filter(response => response.status === 200)).toHaveLength(60);
+    expect(responses.filter(response => response.status === 429)).toHaveLength(1);
+    now.mockReturnValue(start + windowMs - 1);
+    expect((await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': '192.0.2.120, 203.0.113.1' }), routeContext)).status).toBe(429);
+    expect((await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': '192.0.2.121, 203.0.113.1' }), routeContext)).status).toBe(200);
+    now.mockReturnValue(start + windowMs);
+    expect((await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin, 'x-forwarded-for': '192.0.2.120' }), routeContext)).status).toBe(200);
   });
 
   it('cleans up old demo and eval users on a demo request while retaining recent and normal users', async () => {
-    const oldDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'jain' }, { origin }), routeContext);
+    const oldDemoResponse = await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin }), routeContext);
     expect(oldDemoResponse.status).toBe(200);
     const oldDemoCookie = cookie(oldDemoResponse);
     const oldDemo = await requireUser(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }));
-    const recentDemoResponse = await demo(request('/api/demo', 'POST', { profile: 'veg-peanut' }, { origin }), routeContext);
+    const recentDemoResponse = await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin }), routeContext);
     expect(recentDemoResponse.status).toBe(200);
     const recentDemoCookie = cookie(recentDemoResponse);
     const oldEval = await bearer();
@@ -566,7 +653,7 @@ describe('accounts and tokens on Postgres', () => {
     for (const userId of [oldDemo.userId, oldEval.profile.userId, normal.userId]) {
       await db.update(users).set({ created_at: past }).where(eq(users.id, userId));
     }
-    expect((await demo(request('/api/demo', 'POST', { profile: 'nonveg-shellfish' }, { origin }), routeContext)).status).toBe(200);
+    expect((await login(request('/api/auth/login', 'POST', DEMO_ACCOUNT, { origin }), routeContext)).status).toBe(200);
     expect((await me(request('/api/me', 'GET', undefined, { cookie: oldDemoCookie }), routeContext)).status).toBe(401);
     expect(await authenticate(oldEval.token)).toBeNull();
     expect((await me(request('/api/me', 'GET', undefined, { cookie: recentDemoCookie }), routeContext)).status).toBe(200);

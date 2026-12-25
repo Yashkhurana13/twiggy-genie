@@ -5,6 +5,7 @@ import { StrictMode, useState, type ReactNode } from 'react';
 import { StoreProvider, useStore, safeNext } from '@/components/store';
 import Shell from '@/components/shell';
 import SignIn from '@/components/landing';
+import { DEMO_ACCOUNT } from '@/core/demo-account';
 import Settings from '@/components/settings';
 import Orders from '@/components/orders';
 import OrderDetail from '@/components/order-detail';
@@ -367,7 +368,9 @@ describe('sign-in return paths', () => {
   it.each([undefined, '', '//host/cart', '/\\host', '\\host', 'https://host/cart', 'javascript:alert(1)', '%2f%2fhost', '/%2fhost', '/%5chost', '/%255chost', '/%252fhost', '/\nhost', '/ /host'])('rejects unsafe path %s', path => expect(safeNext(path)).toBe('/'));
   it.each(['/restaurants/R1', '//host/cart', '/%2fhost', 'https://host'])('uses the checked next path after successful sign in: %s', async next => {
     await act(async () => { render(<StoreProvider><SignIn next={next} /></StoreProvider>); });
-    fireEvent.click(screen.getByRole('button', { name: 'Vegetarian, no peanuts' }));
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'person@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'account-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(navigation.push).toHaveBeenCalledWith(safeNext(next)));
   });
   it('redirects legacy sign-in and chat links, allowing the mock only in development', async () => {
@@ -381,13 +384,16 @@ describe('sign-in return paths', () => {
   });
 });
 
-it.each([{ name: 'signin', page: <SignIn /> }, { name: 'settings', page: <Settings /> }, { name: 'orders', page: <Orders /> }])('has no visible demo wording in the frame and page: $name', async ({ page }) => {
+it.each([{ name: 'signin', page: <SignIn demoAccount={DEMO_ACCOUNT} /> }, { name: 'settings', page: <Settings /> }, { name: 'orders', page: <Orders /> }])('keeps demo wording confined to the sign-in credentials box: $name', async ({ name, page }) => {
   const { container } = await frame(page);
-  expect(container.textContent).not.toMatch(/demo/i);
+  const demoBox = name === 'signin' ? screen.getByRole('region', { name: 'Just looking around? Use the demo account.' }) : null;
+  const outsideBox = () => { const copy = container.cloneNode(true) as HTMLElement; copy.querySelector('[aria-label="Just looking around? Use the demo account."]')?.remove(); return copy.textContent; };
+  expect(outsideBox()).not.toMatch(/demo/i);
+  if (demoBox) expect(demoBox.textContent).toContain('demo@twiggy.example');
   for (const input of container.querySelectorAll('input')) expect(input.value).not.toMatch(/demo/i);
   expect(screen.getByRole('contentinfo').textContent).toBe('Preview release. Payments and deliveries are simulated.');
   fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
-  expect(container.textContent).not.toMatch(/demo/i);
+  expect(outsideBox()).not.toMatch(/demo/i);
 });
 it('shares accessible veg marks, server prices, skeletons and quantity controls', () => {
   const change = vi.fn(); render(<><VegMark /><VegMark type="egg" /><VegMark type="nonveg" /><Price value={343} /><Skeleton /><QuantityStepper quantity={1} onChange={change} /></>);
