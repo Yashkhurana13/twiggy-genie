@@ -60,7 +60,7 @@ export default function Shell({ children }: { children: ReactNode }) {
       <header className={styles.header}>
         <Link href="/" className={styles.wordmark} aria-label="Twiggy home">twiggy</Link>
         <Suspense><HeaderSearch /></Suspense>
-        <button className="button genie-button" onClick={() => openGenie()}><NavIcon name="genie" />Ask Genie</button>
+        <button className={`button genie-button ${styles.askGenie}`} onClick={() => openGenie()}><NavIcon name="genie" />Ask Genie</button>
         <nav className={styles.desktopNav} aria-label="Main navigation"><Link href="/" aria-current={current('/')}>Home</Link><Link href="/orders" aria-current={current('/orders')}>Orders</Link><Link href="/cart" aria-current={current('/cart')}>Cart{count > 0 && <span aria-label={`${count} items`}>{count}</span>}</Link><Link href={account} aria-current={current(user ? '/account' : '/signin')}>{ready && user ? 'Account' : 'Sign in'}</Link></nav>
       </header>
       <div className={styles.content}>{children}</div>

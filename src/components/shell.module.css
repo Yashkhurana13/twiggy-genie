@@ -22,3 +22,4 @@
   .bottomBar button { font-size:13px; padding-inline:4px; }
   .footer { padding:20px; }
 }
+@media(min-width:761px) { .withGenie .askGenie { display:none; } }

@@ -264,8 +264,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }}>
       <section className="chat-room" aria-label="Chat with Genie">
         <header className="chat-heading">
-          <button ref={closeButton} className="text-button" aria-label="Close Genie" onClick={closeGenie}>Close</button>
-          <div><div className="genie-title"><h1>Genie</h1>{mode === 'basic' && <strong className="basic-mode-label">Basic mode</strong>}</div>
+          <button ref={closeButton} className="text-button" aria-label="Close Genie" onClick={closeGenie}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+          <div className="chat-heading-title"><div className="genie-title"><svg className="genie-spark" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" fill="currentColor" /></svg><h1>Genie</h1>{mode === 'basic' && <strong className="basic-mode-label">Basic mode</strong>}</div>
             <p>{mode === 'basic' ? 'Simple matching. Same safety checks.' : mock ? 'Development fixture' : 'Your food assistant'}</p>
           </div>
           <button className="text-button new-chat" disabled={busy || (!user && !mock)} onClick={newChat}>New chat</button>
@@ -294,11 +294,12 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           {heard && <p className="heard-text">Heard: “{heard}” <span>Check it before sending.</span></p>}
           {(listening || speaking) && <p className="activity" role="status">{listening ? 'Listening… say what sounds good.' : 'Genie is speaking · microphone off'}</p>}
           <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) void send({ text: text.trim(), via: via.current }); }}>
+            {(micAvailable || outputAvailable) && <details className="voice-settings"><summary tabIndex={0}>Voice settings</summary><div className="voice-options">{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></details>}
             <label className="sr-only" htmlFor="message">Message Genie</label><textarea ref={composerInput} id="message" rows={1} maxLength={500} placeholder="Ask Genie…" value={text} disabled={busy} onChange={e => { setText(e.target.value); via.current = 'typed'; }} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
             {micAvailable && <button type="button" className={`mic-button ${listening ? 'listening' : ''}`} disabled={busy || speaking} onClick={startListening} aria-label={listening ? 'Stop microphone' : 'Start microphone'} aria-pressed={listening}><MicIcon /></button>}
             <button className="send-button" disabled={busy || !text.trim()} aria-label="Send message"><span aria-hidden="true">↑</span></button>
           </form>
-          <div className="composer-meta"><span>{text.length}/500 · Enter to send</span><div>{(micAvailable || outputAvailable) && <label className="language-label"><span className="sr-only">Voice language</span><select aria-label="Voice language" value={language} disabled={busy || listening || speaking} onChange={e => setLanguage(e.target.value)}><option value="en-IN">English (India)</option><option value="hi-IN">हिन्दी</option></select></label>}{outputAvailable && <label className="speech-toggle"><input type="checkbox" checked={readAloud} disabled={busy} onChange={e => { setReadAloud(e.target.checked); if (!e.target.checked) { stopSpeech(); setSpeaking(false); } }} />Read replies aloud</label>}</div></div>
+          {text.length >= 400 && <div className="composer-meta"><span>{text.length}/500</span></div>}
         </div>
         </>}
       </section>

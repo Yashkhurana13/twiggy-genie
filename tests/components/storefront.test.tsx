@@ -325,3 +325,47 @@ it('shows a ready-made profile name without the old release label', async () => 
   expect((await screen.findByLabelText('Name') as HTMLInputElement).value).toBe('Vegetarian');
   expect(screen.queryByDisplayValue('Vegetarian demo')).toBeNull();
 });
+
+
+it('highlights the mobile Genie item only while its panel is open', async () => {
+  await frame();
+  const genie = screen.getByRole('button', { name: 'Genie' });
+  expect(genie.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(genie);
+  expect(genie.getAttribute('aria-pressed')).toBe('true');
+  const close = screen.getByRole('button', { name: 'Close Genie' });
+  expect(close.textContent).not.toContain('Close');
+  expect(close.querySelector('svg')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy();
+  fireEvent.click(close);
+  expect(genie.getAttribute('aria-pressed')).toBe('false');
+});
+
+it('keeps voice controls in a closed disclosure and shows the count starting at 400 characters', async () => {
+  vi.stubGlobal('SpeechRecognition', class {});
+  vi.stubGlobal('SpeechSynthesisUtterance', class {});
+  vi.stubGlobal('speechSynthesis', { cancel: vi.fn(), speak: vi.fn() });
+  await frame();
+  fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
+  const input = await screen.findByLabelText('Message Genie');
+  const disclosure = screen.getByText('Voice settings').closest('details')!;
+  expect(disclosure).toBeTruthy();
+  expect(disclosure.open).toBe(false);
+  expect(screen.getByLabelText('Voice language').closest('details')).toBe(disclosure);
+  expect(screen.getByLabelText('Read replies aloud').closest('details')).toBe(disclosure);
+  expect(screen.getByRole('button', { name: 'Start microphone' })).toBeTruthy();
+  expect(screen.queryByText(/0\/500|Enter to send/)).toBeNull();
+  fireEvent.click(screen.getByText('Voice settings'));
+  expect(disclosure.open).toBe(true);
+  fireEvent.change(screen.getByLabelText('Voice language'), { target: { value: 'hi-IN' } });
+  fireEvent.click(screen.getByLabelText('Read replies aloud'));
+  fireEvent.click(screen.getByText('Voice settings'));
+  fireEvent.click(screen.getByText('Voice settings'));
+  expect((screen.getByLabelText('Voice language') as HTMLSelectElement).value).toBe('hi-IN');
+  expect((screen.getByLabelText('Read replies aloud') as HTMLInputElement).checked).toBe(true);
+  fireEvent.change(input, { target: { value: 'a'.repeat(399) } });
+  expect(screen.queryByText(/399\/500/)).toBeNull();
+  fireEvent.change(input, { target: { value: 'a'.repeat(400) } });
+  expect(screen.getByText('400/500')).toBeTruthy();
+  expect(screen.queryByText(/Enter to send/)).toBeNull();
+});
