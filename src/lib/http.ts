@@ -66,6 +66,10 @@ export function requestToken(req: Request, allowBearer = true): string {
     if (!allowBearer || !match) throw new AppError('UNAUTHENTICATED', 'Invalid credentials.', 'Log in or provide a valid bearer token.');
     return match[1];
   }
+  return sessionToken(req);
+}
+
+function sessionToken(req: Request): string {
   const cookies = req.headers.get('cookie')?.split(';').map((part) => part.trim()) ?? [];
   const value = cookies.find((part) => part.startsWith('twg_session='))?.slice('twg_session='.length);
   if (!value) throw new AppError('UNAUTHENTICATED', 'Sign in to continue.', 'Log in or provide a bearer token.');
@@ -88,6 +92,24 @@ export async function requireUser(req: Request, opts?: { allowBearer?: boolean; 
     throw new AppError('FORBIDDEN', 'This token cannot perform that action.', 'Sign in on the website to continue.');
   }
   return user.profile;
+}
+
+// Public browsing accepts website sessions only; invalid credentials remain guests.
+export async function optionalUser(req: Request): Promise<Profile | null> {
+  let token: string | undefined;
+  try { token = sessionToken(req); }
+  catch (error) {
+    if (!(error instanceof AppError) || error.code !== 'UNAUTHENTICATED') throw error;
+  }
+  const user = token ? await authenticate(token) : null;
+  if (user?.kind === 'session') {
+    await checkUserLimit(user.profile.userId);
+    return user.profile;
+  }
+  if (await hitLimit(`browse:ip:${clientIp(req)}`, 300, 10 * 60_000)) {
+    throw new AppError('RATE_LIMITED', 'Too many requests.', 'Try again in ten minutes.', undefined, 600);
+  }
+  return null;
 }
 
 export function clientIp(req: Request): string {
