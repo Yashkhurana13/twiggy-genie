@@ -2,8 +2,10 @@
 import { useEffect, useState } from 'react';
 import type { GenieEvent } from '@/genie/events';
 import { rupees, statusLabel, type Turn } from '@/lib/chat-client';
-import { VegMark, Price } from './ui';
-import { ConfirmationActions, ConfirmationNotice } from './confirmation';
+import { Button, Chip, RatingBadge, VegMark, Price } from './ui';
+import { FoodPhoto } from './food-photo';
+import { Icon } from './icons';
+import { ConfirmationNotice } from './confirmation';
 
 export type Message = { id: number; turn: number; user?: string; event?: GenieEvent };
 type Props = { message: Message; disabled: boolean; previous?: boolean; offeredDishIds?: string[]; onSend: (input: Turn) => void };
@@ -47,34 +49,34 @@ export default function ChatMessage({ message, disabled, previous = false, offer
   const event = message.event;
   if (!event) return null;
   const detail = event.type === 'tool_end' ? toolDetails(event.detail) : '';
-  const toolLabel = (event.type === 'tool_start' || event.type === 'tool_end') && <><span className="tool-indicator" aria-hidden="true">{event.type === 'tool_start' ? '◌' : event.ok ? '✓' : '!'}</span>{event.label}</>;
+  const toolLabel = (event.type === 'tool_start' || event.type === 'tool_end') && <><span className="tool-indicator" aria-hidden="true">{event.type === 'tool_start' ? <span className="tool-pending" /> : event.ok ? <Icon name="check" /> : '!'}</span>{event.label}</>;
   return <div className="message genie-message">
-    {event.type === 'text' && <p><span className="sr-only">Genie: </span>{event.text}</p>}
+    {event.type === 'text' && <div className="genie-text"><span className="genie-badge genie-badge-small"><Icon name="spark" size={16} /></span><p><span className="sr-only">Genie: </span>{event.text}</p></div>}
     {toolLabel && (detail ? <details className="tool-line"><summary>{toolLabel}</summary><p className="tool-detail">{detail}</p></details>
       : <div className="tool-line"><p className="tool-label">{toolLabel}</p></div>)}
-    {event.type === 'options' && <div className={`option-list${previous ? ' previous-options' : ''}`} aria-label={previous ? 'Earlier food options' : 'Food options'}>
-      {event.options.map(({ dish, restaurant, eta_minutes, reason }) => <button
-        key={dish.id} className="food-option" disabled={disabled || (offeredDishIds !== undefined && !offeredDishIds.includes(dish.id))}
-        aria-label={`Choose ${dish.name} from ${restaurant.name}, ${rupees(dish.price)}, ${eta_minutes} minutes`}
-        onClick={() => onSend({ choose_dish_id: dish.id, via: 'typed' })}
-      >
-        <div className="option-top">
-          <VegMark type={dish.veg_type} />{dish.jain_friendly && <span className="chip">Jain</span>}
-          <span>{dish.rating} ★</span>
+    {event.type === 'options' && <ol className={`option-list${previous ? ' previous-options' : ''}`} aria-label={previous ? 'Earlier food options' : 'Food options'}>
+      {event.options.map(({ dish, restaurant, eta_minutes, reason }, index) => <li key={dish.id} className="food-option">
+        <div className="option-photo"><FoodPhoto food={dish.name} ratio="1 / 1" sizes="88px" /><span className="option-number"><span className="sr-only">Option </span>{index + 1}</span></div>
+        <div className="option-info">
+          <div className="option-name"><VegMark type={dish.veg_type} /><h3>{dish.name}</h3></div>
+          <p className="restaurant-name">{restaurant.name}</p>
+          <div className="option-meta"><RatingBadge rating={dish.rating} /><span><Icon name="clock" size={16} />{eta_minutes} min</span>{dish.jain_friendly && <span className="option-diet">Jain</span>}</div>
+          <p className="option-reason" title={reason}>{reason}</p>
+          <p className="option-allergens">{dish.allergens.length ? `Contains ${dish.allergens.map(a => a.replace('_', ' ')).join(', ')}` : 'No listed allergens'}</p>
+          <div className="option-bottom"><Price value={dish.price} /><Button className="option-choose" size="small"
+            disabled={disabled || (offeredDishIds !== undefined && !offeredDishIds.includes(dish.id))}
+            aria-label={`Choose ${dish.name} from ${restaurant.name}, ${rupees(dish.price)}, ${eta_minutes} minutes`}
+            onClick={() => onSend({ choose_dish_id: dish.id, via: 'typed' })}
+          >Choose</Button></div>
         </div>
-        <h3>{dish.name}</h3>
-        <p className="restaurant-name">{restaurant.name}</p>
-        <p className="option-reason">{reason}</p>
-        <p className="option-allergens">{dish.allergens.length ? `Contains ${dish.allergens.map(a => a.replace('_', ' ')).join(', ')}` : 'No listed allergens'}</p>
-        <div className="option-bottom"><Price value={dish.price} /><span>{eta_minutes} min</span><span className="option-choose">Choose</span></div>
-      </button>)}
-    </div>}
+      </li>)}
+    </ol>}
     {event.type === 'question' && <div className="question">
       <p>{event.question}</p>
-      <div className="choice-list">{event.choices.map((choice, index) => <button
-        className="button secondary" disabled={disabled || previous} key={`${choice}-${index}`}
+      <div className="choice-list">{event.choices.map((choice, index) => <Chip
+        disabled={disabled || previous} key={`${choice}-${index}`}
         onClick={() => onSend({ text: choice, via: 'typed' })}
-      >{choice}</button>)}</div>
+      >{choice}</Chip>)}</div>
     </div>}
     {event.type === 'preview' && <Preview event={event} disabled={disabled || previous} onAction={(action, bill) => onSend({ action, bill, via: 'typed' })} />}
   </div>;
@@ -92,15 +94,19 @@ function Preview({ event, disabled, onAction }: {
     return () => clearTimeout(timer);
   }, [preview.expires_at]);
   return <section className={`preview-card ${stage === 'second' ? 'preview-second' : ''}`} aria-label="Check your order">
-    <span className="chip">{stage === 'second' ? 'One more check' : 'Check your order'}</span>
-    <h3>{stage === 'second' ? `One more yes for ${rupees(preview.total)}` : 'Shall we make it happen?'}</h3>
-    <ul className="plain-list">{preview.items.map(item => <li key={item.dish.id}><span>{item.quantity} × {item.dish.name}</span><strong>{rupees(item.line_total)}</strong></li>)}</ul>
-    <p className="total-line"><span>Total · {preview.eta_minutes} min</span><strong>{rupees(preview.total)}</strong></p>
-    <p className="fine-print">No delivery fees or taxes.</p>
+    <div className="bill-heading"><Icon name="receipt" /><h3>Check your order</h3></div>
+    {stage === 'second' && <h3 className="second-heading">One more yes for {rupees(preview.total)}</h3>}
+    <ul className="bill-items">{preview.items.map(item => <li key={item.dish.id}><FoodPhoto food={item.dish.name} ratio="1 / 1" sizes="48px" /><span>{item.quantity} × {item.dish.name}</span><Price value={item.line_total} /></li>)}</ul>
     <p className="address-line">To: {preview.address}</p>
+    <p className="bill-eta"><Icon name="clock" size={16} />{preview.eta_minutes} min</p>
+    <p className="total-line"><span>To pay</span><Price value={preview.total} /></p>
+    <p className="fine-print">No delivery fees or taxes.</p>
     <ConfirmationNotice event={event} />
     {expired && <p role="status">This preview has expired. Confirm to get a fresh preview and check it again.</p>}
-    <ConfirmationActions event={event} disabled={disabled} onAction={onAction} />
+    <div className="preview-actions">
+      <Button disabled={disabled} onClick={() => onAction('confirm', event.bill)}>{stage === 'second' ? `Yes, order for ${rupees(preview.total)}` : `Place order · ${rupees(preview.total)}`}</Button>
+      <Button variant="text" disabled={disabled} aria-label="Cancel preview" onClick={() => onAction('reject', event.bill)}>Not now</Button>
+    </div>
     <p className="fine-print">Preview release. Payments and deliveries are simulated.</p>
   </section>;
 }
