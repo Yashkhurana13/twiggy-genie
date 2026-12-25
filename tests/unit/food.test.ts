@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vitest';
 import { foodName, variantName, foodSlug, foodPhoto, restaurantPhoto, groupFoods, recommendedFoods } from '@/lib/food';
@@ -6,6 +6,7 @@ import { dish } from '../components/fixtures';
 import restaurants from '../../data/restaurants.json';
 import dishes from '../../data/dishes.json';
 import photos from '@/lib/restaurant-photos.json';
+import credits from '@/lib/food-credits.json';
 
 it('groups all sizes once, preserving distinct foods and each variant', () => {
   const dishes = [{ ...dish, id: 'small', name: 'Masala Dosa (Regular)' }, { ...dish, id: 'large', name: 'Masala Dosa (Large)' }, { ...dish, id: 'idli', name: 'Idli Sambar' }];
@@ -21,7 +22,7 @@ it('keeps a descriptive food name when grouping its regular and special sizes', 
   expect(groupFoods(dishes)).toEqual([{ name: 'Veg Thali (Coastal)', dishes }]);
   expect(recommendedFoods(dishes)).toHaveLength(1);
   expect(foodPhoto(dishes[0].name)).toEqual(foodPhoto(dishes[1].name));
-  expect(foodPhoto(dishes[0].name).src).toBe('/food/veg-thali-coastal-800.webp');
+  expect(foodPhoto(dishes[0].name).src).toBe('/food/veg-thali-800.webp');
 });
 
 it('recommends the best rated variant of at most six different foods', () => {
@@ -80,5 +81,36 @@ it('keeps raw hex colours inside the token file only', () => {
     const source = readFileSync(`src/components/${path}`, 'utf8');
     const css = path === 'twiggy.css' ? source.replace(/:root\s*\{[^}]*\}/g, '') : source;
     expect(css).not.toMatch(/#[\da-f]{3,8}\b/i);
+  }
+});
+
+it.each([
+  'Veg Thali (Coastal)',
+  'Veg Thali (Coastal) (Regular)',
+  'Veg [Coastal] Thali (Special)',
+])('drops every bracketed part only from the photo slug: %s', name => {
+  expect(foodSlug(name)).toBe('veg-thali');
+  expect(foodPhoto(name)).toEqual({ src: '/food/veg-thali-800.webp', srcSet: '/food/veg-thali-320.webp 320w, /food/veg-thali-800.webp 800w' });
+});
+
+it('has both local photos and attribution for every distinct data dish and restaurant photo', () => {
+  const names = new Set<string>();
+  for (const file of readdirSync('data').filter(file => file.endsWith('.json'))) {
+    const rows = JSON.parse(readFileSync(`data/${file}`, 'utf8')) as { name?: string; restaurant_id?: string }[];
+    for (const row of rows) if (row.restaurant_id && row.name) names.add(row.name);
+  }
+  expect(names.size).toBeGreaterThan(0);
+  const credited = new Set(credits.map(credit => credit.slug));
+  for (const name of names) {
+    const photo = foodPhoto(name);
+    expect(existsSync(`public${photo.src}`), name).toBe(true);
+    for (const src of photo.srcSet.split(', ').map(candidate => candidate.split(' ')[0])) {
+      expect(existsSync(`public${src}`), name).toBe(true);
+    }
+    expect(credited.has(foodSlug(name)), name).toBe(true);
+  }
+  for (const slug of new Set(Object.values(photos))) {
+    for (const size of [320, 800]) expect(existsSync(`public/food/${slug}-${size}.webp`), slug).toBe(true);
+    expect(credited.has(slug), slug).toBe(true);
   }
 });

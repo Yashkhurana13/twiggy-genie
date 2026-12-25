@@ -16,7 +16,7 @@ beforeEach(() => {
     ? new Response('', { status: 401 })
     : Response.json({ city: 'Bengaluru', signed_in: false, restaurants: [{ restaurant, eta_minutes: 25, from_price: 180, matches: [] }], reason: null })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('lets a guest browse Bengaluru and choose among six cities', async () => {
   render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
@@ -270,4 +270,40 @@ it.each(['dosa & rice', 'no match'])('offers Genie after search results with the
   fireEvent.click(ask);
   expect(screen.getByText(words, { selector: 'output' })).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it('uses the approved Paneer and Biryani craving photos', async () => {
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  const region = await screen.findByRole('region', { name: "What's on your mind?" });
+  for (const [name, slug] of [['Paneer', 'kadai-paneer'], ['Biryani', 'veg-dum-biryani']]) {
+    expect(within(region).getByRole('link', { name }).querySelector('img')?.getAttribute('src')).toBe(`/food/${slug}-800.webp`);
+  }
+});
+
+it('scrolls top rated restaurants from the title controls', async () => {
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  const rail = await screen.findByLabelText('Top rated restaurants');
+  Object.defineProperty(rail, 'clientWidth', { value: 1200 });
+  rail.scrollBy = vi.fn();
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next top rated restaurants' }));
+  expect(rail.scrollBy).toHaveBeenLastCalledWith({ left: 1200, behavior: 'smooth' });
+  fireEvent.click(screen.getByRole('button', { name: 'Previous top rated restaurants' }));
+  expect(rail.scrollBy).toHaveBeenLastCalledWith({ left: -1200, behavior: 'smooth' });
+});
+
+it.each([['/', '69px'], ['/restaurants/R1', '0px']])('reserves only the phone search height for sticky content on %s', (pathname, expected) => {
+  navigation.pathname = pathname;
+  let phone = true;
+  vi.stubGlobal('matchMedia', () => ({ matches: phone }));
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, 375, this.tagName === 'FORM' ? 69 : this.tagName === 'HEADER' ? 133 : 0);
+  });
+  const view = render(<StoreProvider><Shell><main id="main">Food</main></Shell></StoreProvider>);
+  const frame = view.container.firstElementChild as HTMLElement;
+  expect(frame.style.getPropertyValue('--browse-sticky-top')).toBe(expected);
+  phone = false;
+  fireEvent(window, new Event('resize'));
+  expect(frame.style.getPropertyValue('--browse-sticky-top')).toBe('133px');
+  navigation.pathname = '/';
 });

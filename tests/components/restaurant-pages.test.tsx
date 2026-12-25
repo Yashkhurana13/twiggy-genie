@@ -53,7 +53,8 @@ it('shows profile safety, all duplicate dishes, and server menu details', async 
   const view = await mount();
   expect(screen.getByText('Checked for: vegetarian, no peanuts')).toBeTruthy();
   expect(screen.getByText('Some dishes are hidden because of your diet or allergies')).toBeTruthy();
-  expect(screen.getAllByRole('heading', { name: dish.name })).toHaveLength(2);
+  expect(screen.getAllByRole('heading', { level: 3, name: dish.name })).toHaveLength(2);
+  expect(screen.getAllByRole('heading', { level: 4, name: dish.name })).toHaveLength(2);
   expect(within(row()).getByText('Spicy')).toBeTruthy();
   expect(within(row()).getByText('Contains gluten')).toBeTruthy();
   expect(screen.getByText(/9–9/)).toBeTruthy();
@@ -74,7 +75,7 @@ it('groups sizes under one food photo and recommends only the highest rated size
   const full = screen.getByRole('region', { name: 'Full menu' });
   const food = within(full).getByRole('region', { name: 'Masala Dosa' });
   expect(within(food).getByText('2 options')).toBeTruthy();
-  expect(within(food).getByText('Regular')).toBeTruthy();
+  expect(within(food).getByRole('heading', { level: 4, name: 'Masala Dosa' })).toBeTruthy();
   expect(within(food).getByText('Large')).toBeTruthy();
   expect(within(food).getAllByText('Contains gluten')).toHaveLength(1);
   expect(food.querySelectorAll('.food-photo')).toHaveLength(1);
@@ -109,7 +110,8 @@ it('keeps an undeliverable menu readable after a guest signs in and offers resta
   expect(await screen.findByText("Dosa stall doesn't deliver to your address in Bengaluru.")).toBeTruthy();
   expect(screen.getByRole('link', { name: 'See restaurants in Bengaluru' }).getAttribute('href')).toBe('/');
   expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
-  expect(screen.getAllByRole('heading', { name: dish.name })).toHaveLength(2);
+  expect(screen.getAllByRole('heading', { level: 3, name: dish.name })).toHaveLength(2);
+  expect(screen.getAllByRole('heading', { level: 4, name: dish.name })).toHaveLength(2);
   expect(within(row()).getByText('₹343')).toBeTruthy();
   expect(mutations).toHaveLength(0);
 });
@@ -318,7 +320,9 @@ it.each([
   expect(within(header).getByLabelText('4.5 out of 5')).toBeTruthy();
   expect(within(header).getByText('20 min')).toBeTruthy();
   expect(within(header).getByText(expected)).toBeTruthy();
-  expect(header.querySelectorAll('p')).toHaveLength(1);
+  expect(header.querySelectorAll('.menu-restaurant-details')).toHaveLength(1);
+  expect(within(header).getByText('Checked for: vegetarian, no peanuts')).toBeTruthy();
+  expect(within(header).getByText('Some dishes are hidden because of your diet or allergies')).toBeTruthy();
   expect(within(header).getByText('20 minutes', { selector: '.sr-only' })).toBeTruthy();
   expect(document.title).toBe('Dosa stall · Twiggy');
 });
@@ -335,4 +339,40 @@ it.each([
   if (expected) expect(within(note).getByText(expected)).toBeTruthy();
   else expect(note.textContent).not.toContain('hidden');
   expect(note.textContent).not.toMatch(/\d+–\d+/);
+});
+
+it('distinguishes an unbracketed dish from its Regular variant in the full menu', async () => {
+  menu.dishes = [
+    { ...dish, name: 'Medu Vada', eta_minutes: 25 },
+    { ...dish, id: 'regular', name: 'Medu Vada (Regular)', eta_minutes: 25 },
+  ];
+  await mount();
+  const full = screen.getByRole('region', { name: 'Full menu' });
+  expect(within(full).getAllByRole('heading', { level: 4 }).map(heading => heading.textContent)).toEqual(['Medu Vada', 'Regular']);
+});
+
+it.each([
+  ['nonveg', ['peanut'], 'Checked for: no peanuts'],
+  ['nonveg', [], null],
+  ['veg', [], 'Checked for: vegetarian'],
+] as const)('only describes actual restrictions for %s, %s', async (diet, allergens, expected) => {
+  menu.profile_rules = { diet, allergens: [...allergens] };
+  menu.hidden_by_reason = { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 };
+  await mount();
+  if (expected) expect(screen.getByText(expected)).toBeTruthy();
+  else expect(screen.queryByText(/^Checked for:/)).toBeNull();
+  expect(screen.queryByText(/all diets/)).toBeNull();
+});
+
+it('scrolls Recommended from its title controls without changing menu filters', async () => {
+  await mount();
+  const rail = screen.getByLabelText('Recommended dishes');
+  Object.defineProperty(rail, 'clientWidth', { value: 800 });
+  rail.scrollBy = vi.fn();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next recommended dishes' }));
+  expect(rail.scrollBy).toHaveBeenLastCalledWith({ left: 800, behavior: 'instant' });
+  fireEvent.click(screen.getByRole('button', { name: 'Previous recommended dishes' }));
+  expect(rail.scrollBy).toHaveBeenLastCalledWith({ left: -800, behavior: 'instant' });
+  expect(screen.getByRole('region', { name: 'Recommended' })).toBeTruthy();
 });
