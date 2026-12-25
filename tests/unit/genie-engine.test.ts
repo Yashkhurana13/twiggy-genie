@@ -181,6 +181,117 @@ describe('Genie searches through the real catalogue', () => {
   });
 });
 
+describe('user food requests override model search and card omissions', () => {
+  function realSearch(p: Profile, rows: { dish: typeof dish; restaurant: typeof restaurant & { lat: number; lng: number } }[]) {
+    vi.spyOn(db, 'select').mockReturnValue({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: async () => rows.map(row => ({ ...row, dish: { ...row.dish, extra_allergens: [] } })) }) }) }) } as unknown as ReturnType<typeof db.select>);
+    const searches: Record<string, unknown>[] = [];
+    return mocks.open().then((connection: McpConnection) => {
+      const actual = connection.call;
+      connection.definitions.find(d => d.name === 'search_restaurants')!.inputSchema.properties!.cuisine = { type: 'string' };
+      connection.call = async (name, args) => {
+        if (name !== 'search_restaurants') return actual(name, args);
+        searches.push(args);
+        return searchRestaurants(p, args);
+      };
+      return searches;
+    });
+  }
+
+  it.each([
+    ['english', 'Order Mysore Masala Dosa from Chaat Hub 1'],
+    ['hinglish', 'Chaat Hub 1 se Mysore Masala Dosa chahiye'],
+    ['hindi', 'मुझे Chaat Hub 1 से Mysore Masala Dosa चाहिए।'],
+  ] as const)('replays the reported order against the seeded Chaat Hub 1 menu in %s', async (language, text) => {
+    state.language = language;
+    await realSearch(profile, dishData.map(d => {
+      const owner = restaurantData.find(r => r.id === d.restaurant_id)!;
+      return { dish: DishOut.parse(d), restaurant: { ...owner, ...RestaurantOut.parse({ ...owner, summary: '', deliverable: true }) } };
+    }));
+    const events = await collect({ text, via: 'typed' }, scriptedModel([
+      { calls: [{ name: 'search_restaurants', input: { query: 'Chaat Hub 1', cuisine: 'Chaat' } }] },
+      { calls: [{ name: 'show_options', input: { message: 'Choose one of these options.', options: [{ dish_id: 'D0007', reason: 'Highly rated.' }] } }] },
+    ]).model);
+    expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Choose one of these options.']);
+    const first = events.find(e => e.type === 'options')?.options[0];
+    expect(first?.dish.id).toBe('D0001'); expect(first?.restaurant.name).toBe('Chaat Hub 1');
+  });
+
+  describe.each([
+    ['english', 'Order Mysore Masala Dosa from Chaat Hub 1'],
+    ['hinglish', 'Chaat Hub 1 se Mysore Masala Dosa chahiye'],
+    ['hindi', 'मुझे Chaat Hub 1 से Mysore Masala Dosa चाहिए।'],
+  ] as const)('%s named dish', (language, text) => {
+    it.each(['wrong cuisine', 'missing query', 'omitted card'] as const)('puts the sold requested dish first after %s', async failure => {
+      state.language = language;
+      const owner = { ...restaurant, name: 'Chaat Hub 1', lat: profile.lat, lng: profile.lng };
+      const rows = ['Masala Dosa (Combo)', 'Idli Sambar', 'Medu Vada', 'Mysore Masala Dosa'].map((name, i) => ({
+        restaurant: owner, dish: { ...dish, id: `food-${i}`, name, price: 50 + i * 50, rating: 5 - i / 10 },
+      }));
+      const searches = await realSearch(profile, rows);
+      const events = await collect({ text, via: 'typed' }, scriptedModel([
+        { calls: [{ name: 'search_restaurants', input: failure === 'wrong cuisine' ? { query: 'Mysore Masala Dosa', cuisine: 'Dosa' }
+          : failure === 'missing query' ? { query: 'Chaat Hub 1' } : { query: 'dosa' } }] },
+        { calls: [{ name: 'show_options', input: { message: 'Choose one.', options: [{ dish_id: 'food-0', reason: 'Spicy.' }] } }] },
+      ]).model);
+      expect(events.find(e => e.type === 'options')?.options[0].dish.name).toBe('Mysore Masala Dosa');
+      expect(events.find(e => e.type === 'options')?.options[0].restaurant.name).toBe('Chaat Hub 1');
+      expect(events.filter(e => e.type === 'text').map(e => e.text).join(' ')).not.toMatch(/limit|सीमा|couldn.t find|nahi mila|नहीं मिला/);
+      expect(searches[0]).not.toHaveProperty('cuisine');
+      if (failure === 'missing query') {
+        expect(searches).toHaveLength(2);
+        expect(searches[1].query).toBe('Mysore Masala Dosa from Chaat Hub 1');
+      }
+      expect(realCart.items).toEqual([]);
+    });
+  });
+
+  it.each([
+    ['english', 'Order sushi', "I couldn't find sushi in Bengaluru. Here are some other dishes."],
+    ['hinglish', 'mujhe sushi chahiye', 'Bengaluru mein sushi nahi mila. Yeh kuch aur dishes hain.'],
+    ['hindi', 'मुझे sushi चाहिए।', 'Bengaluru में sushi नहीं मिला। ये कुछ दूसरी डिश हैं।'],
+  ] as const)('explains an unavailable named dish after an unrelated search in %s', async (language, text, expected) => {
+    state.language = language;
+    await realSearch(profile, [{ restaurant: { ...restaurant, lat: profile.lat, lng: profile.lng }, dish: { ...dish, id: 'safe', name: 'Idli Sambar' } }]);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([
+      { calls: [{ name: 'search_restaurants', input: { query: 'idli' } }] },
+      { text: 'Here are some dishes.' },
+    ]).model);
+    expect(events.filter(e => e.type === 'text').map(e => e.text)).toEqual([expected]);
+    expect(events.find(e => e.type === 'options')?.options[0].dish.name).toBe('Idli Sambar');
+  });
+
+  describe.each([
+    ['english', 'chinese food, I am allergic to soy', "I found Chinese in Chennai, but it doesn't fit your diet or allergies. Here are some other dishes."],
+    ['hinglish', 'kuch chinese chahiye, soy se allergy hai', 'Chennai mein Chinese milta hai, lekin aapki diet ya allergies ke hisaab se nahi hai. Yeh kuch aur dishes hain.'],
+    ['hindi', 'कुछ चाइनीज़ चाहिए, सोया से एलर्जी है', 'Chennai में Chinese मिलता है, लेकिन आपके खानपान या एलर्जी के हिसाब से नहीं है। ये कुछ दूसरी डिश हैं।'],
+    ['hindi', 'मुझे कुछ चाइनीज़ चाहिए, सोया से एलर्जी है', 'Chennai में Chinese मिलता है, लेकिन आपके खानपान या एलर्जी के हिसाब से नहीं है। ये कुछ दूसरी डिश हैं।'],
+  ] as const)('%s cuisine request', (language, text, expected) => {
+    it.each(['query omitted', 'wrong query', 'omitted matching card', 'matching card', 'not sold', 'plain reply'] as const)('explains only when no shown card matches: %s', async failure => {
+      state.language = language;
+      const p: Profile = { ...profile, city: 'Chennai', allergens: ['soy'] };
+      const owner = { ...restaurant, city: p.city, lat: p.lat, lng: p.lng };
+      const chinese = { ...owner, id: 'chinese', name: 'Wok Place', cuisine: 'Chinese' };
+      const rows = [{ restaurant: owner, dish: { ...dish, id: 'safe', name: 'Idli Sambar', allergens: [] } },
+        ...(failure === 'not sold' ? [] : [{ restaurant: chinese, dish: { ...dish, id: 'chinese-food', restaurant_id: chinese.id, name: 'Veg Noodles', allergens: failure === 'matching card' || failure === 'omitted matching card' ? [] : ['soy' as const] } }])];
+      await realSearch(p, rows);
+      const events: GenieEvent[] = [];
+      for await (const event of runTurn(p, { text, via: 'typed' }, { origin: 'http://127.0.0.1:3000', model: scriptedModel([
+        { calls: [{ name: 'search_restaurants', input: failure === 'wrong query' ? { query: 'idli' } : {} }] },
+        ...(failure === 'plain reply' ? [{ text: 'Here are a few safe, soy-free veg alternatives:' }] : [{ calls: [{ name: 'show_options', input: { message: 'Here are a few safe, soy-free veg alternatives:', options: [{ dish_id: failure === 'matching card' ? 'chinese-food' : 'safe', reason: 'A satisfying choice.' }] } }] }]),
+      ]).model })) events.push(event);
+      const spoken = events.filter(e => e.type === 'text').map(e => e.text);
+      if (failure === 'matching card') expect(spoken).toEqual(['Here are a few safe, soy-free veg alternatives:']);
+      else if (failure === 'not sold' || failure === 'omitted matching card') {
+        expect(spoken[0]).toContain('Chinese'); expect(spoken[0]).toContain('Chennai');
+        expect(spoken[0]).toMatch(/couldn.t find|nahi mila|नहीं मिला/);
+        expect(spoken[0]).not.toMatch(/diet|allerg|खानपान|एलर्जी/);
+      } else expect(spoken).toEqual([expected]);
+      expect(events.findIndex(e => e.type === 'text')).toBeLessThan(events.findIndex(e => e.type === 'options'));
+      expect(events.find(e => e.type === 'options')?.options.every(row => !row.dish.allergens.includes('soy'))).toBe(true);
+    });
+  });
+});
+
 describe('Genie turn coordinator with the actual AI SDK', () => {
   it('shows the three model picks from 24 Jain and gluten-free results without an order correction', async () => {
     const names = ['Paneer Combo', 'Idli Sambar', 'Jeera Rice'];

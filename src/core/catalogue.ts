@@ -296,6 +296,15 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
   const find = () => rows.filter(({ dish, restaurant }) => !excluded(dish) && matches(p, rules, f, dish, restaurant, partial))
     .map(({ dish, restaurant }) => ({ dish, restaurant, rank: textRank(dish, restaurant, f.query, partial), eta: cartEta([dish.prep_minutes], distanceKm(p, restaurant)) }));
   let found = find();
+  if (!found.length && originalQuery && f.cuisine && rows.some(({ dish, restaurant }) =>
+    textRank(dish, restaurant, originalQuery) >= 2)) {
+    const cuisine = f.cuisine;
+    const strict = f;
+    f = { ...f, cuisine: undefined };
+    found = find();
+    if (found.length) reason = `Ignored cuisine '${cuisine}' because it hid ${originalQuery}.`;
+    else f = strict;
+  }
   // Numbers remaining after quantity removal identify a restaurant; don't repair a conflicting id.
   if (!found.length && originalQuery && (namedIds.size || !words(originalQuery).some(word => /^\d+$/.test(word)))) {
     const known = knownQuery(originalQuery, vocabulary(catalogue));
@@ -344,7 +353,7 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
       result.relax_filter = 'query';
     }
   }
-  if (originalQuery && result.reason && !result.reason.includes('after excluding')) {
+  if (originalQuery && result.reason && !result.reason.includes('after excluding') && !result.reason.startsWith('Ignored cuisine ')) {
     const sold = rows.filter(({ dish, restaurant }) => textRank(dish, restaurant, originalQuery) > 0);
     if (sold.length) {
       const name = originalQuery[0].toUpperCase() + originalQuery.slice(1);

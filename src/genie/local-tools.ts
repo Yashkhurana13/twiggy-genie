@@ -15,9 +15,9 @@ import { cancellationQuestion, keptDecision, repeatQuestion, replacementQuestion
 import { checkSentence, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './reply-text';
-import { dropInventedFilters } from './search-evidence';
+import { dropInventedFilters, inventedLimit, matchesRequestedFood, requestedFood } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
-import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
+import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, unmatchedCardsReply, withoutSearchEcho } from './search-reply';
 import { containsName, knownSearchName, normalName, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 
@@ -72,6 +72,8 @@ export class TurnTools {
   private basicSearchFailures = 0;
   private turnDishIds = new Set<string>();
   private userMessages: Conversation['messages'];
+  private request: ReturnType<typeof requestedFood>;
+  private requestFeedback: Conversation['searchFeedback'] | undefined;
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
@@ -79,6 +81,7 @@ export class TurnTools {
     this.initialItems = this.itemSignature();
     this.previousQuestion = settings.state.pendingQuestion;
     this.userMessages = settings.state.messages.filter(message => message.role === 'user');
+    this.request = requestedFood(settings.text);
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
     settings.state.nothingFound = false;
@@ -113,6 +116,11 @@ export class TurnTools {
     this.ended = true;
     return true;
   }
+  async showRequestedOptions(): Promise<void> {
+    if (this.request && !this.ended && !this.itemsChanged && !this.asked && !this.state.pending && this.turnDishes.length) {
+      await showSearchOptions(this, this.lastAlternatives.length ? [] : this.turnDishes.filter(row => this.safe(row)));
+    }
+  }
   rejectBlock(text: string, checkCart = true): boolean {
     const reason = falseClaim(text, this.state.latestOrder);
     if ([claimReasons.order, claimReasons.status, claimReasons.cancelled].some(value => value === reason)
@@ -141,6 +149,7 @@ export class TurnTools {
   }
   checked(text: string, fallback: string, block?: string, optionReason = false): string {
     text = plainReply(text);
+    if (inventedLimit(text, this.userMessages)) return fallback;
     text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
     const check = checkSentence(text, { ...this.facts(), replyBlock: block, optionReason });
     if (check.ok) {
@@ -339,7 +348,9 @@ export class TurnTools {
       if (writes.has(name)) this.mutationAttempted = true;
       const found = name === 'search_restaurants' ? await searchWithAlternatives(
         filters => this.settings.mcp.call(name, filters), args, row => this.safe(row, typeof original.diet === 'string' ? original.diet : undefined),
+        this.requestFeedback === undefined ? this.request : undefined,
       ) : undefined;
+      if (found?.requestFeedback) this.requestFeedback = found.requestFeedback;
       const raw = found ? found.result : await this.settings.mcp.call(name, args);
       let result: unknown;
       let detail: Record<string, unknown> = {};
@@ -466,7 +477,14 @@ export class TurnTools {
     const parsed = showSchema.parse(input);
     const message = this.displayCopy(parsed.message, this.lines.picks);
     if (await this.recoverUnavailable(message)) return { shown: this.state.options.length };
-    const picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
+    let picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
+    const request = this.request;
+    if (request?.dish) {
+      const requested = this.turnDishes.filter(row => this.safe(row) && matchesRequestedFood(row, request));
+      picks = [...new Map([...requested.map(row => ({ dish_id: row.dish.id, reason: factualReasons(row, this.state.language)[0] })), ...picks]
+        .map(pick => [pick.dish_id, pick])).values()].slice(0, 3);
+      picks.sort((a, b) => Number(requested.some(row => row.dish.id === b.dish_id)) - Number(requested.some(row => row.dish.id === a.dish_id)));
+    }
     const used = new Set<string>();
     let rows = picks.map(pick => {
       const row = this.state.dishes.find(row => row.dish.id === pick.dish_id) ?? this.lastAlternatives.find(row => row.dish.id === pick.dish_id);
@@ -488,8 +506,13 @@ export class TurnTools {
     }
     this.state.options = rows;
     trimDishes(this.state, this.cart);
-    this.say((this.lastSearch.length ? partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language) : null)
-      ?? ((this.lastSearch.length || this.lastAlternatives.length) && !alreadySaidUnavailable(this.state.searchFeedback, this.replies)
+    const feedback = this.requestFeedback ?? this.state.searchFeedback;
+    const missing = request && !rows.some(row => matchesRequestedFood(row, request)) && !alreadySaidUnavailable(feedback, this.replies);
+    this.say((missing ? partialSearchReply(feedback, this.settings.profile.city, this.state.language)
+      ?? alternativeSearchReply(feedback, this.settings.profile.city, this.state.language, request.name)
+      ?? unmatchedCardsReply(request.name, this.settings.profile.city, this.state.language) : null)
+      ?? (!request && this.lastSearch.length ? partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language) : null)
+      ?? (!request && (this.lastSearch.length || this.lastAlternatives.length) && !alreadySaidUnavailable(this.state.searchFeedback, this.replies)
         ? alternativeSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text) : null)
       ?? message);
     this.settings.emit({ type: 'options', options: rows }); this.optionsShown = true; this.output = true; this.spoken = true; this.ended = true;

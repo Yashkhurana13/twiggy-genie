@@ -318,3 +318,41 @@ it('does not mistake a no-op write, price change or row reorder for changed dish
   expect(s.events.filter(e => e.type === 'text').map(e => e.text)).toEqual(['Your cart still has 2 × Plain Dosa, 1 × Mysore Masala Dosa.']);
   expect(s.events.some(e => e.type === 'preview')).toBe(true);
 });
+
+
+it.each([
+  ['Dosa', 'Order Mysore Masala Dosa from Chaat Hub 1', false],
+  ['Chaat', 'Order Mysore Masala Dosa from Chaat Hub 1', false],
+  ['Mysore', 'Order Mysore Masala Dosa from Chaat Hub 1', false],
+  ['Chinese', 'chinese food', true], ['South Indian', 'kuch south indian', true],
+  ['Chinese', 'कुछ चाइनीज़', true], ['Desserts', 'something sweet', true],
+  ['Biryani', 'Biryani Hub 96 se kuch', false], ['Biryani', 'Biryani Hub 96 se biryani food', true],
+])('requires cuisine evidence outside food and restaurant names: %s / %s', async (cuisine, text, supported) => {
+  const s = setup([{ role: 'user', text }]);
+  s.call.mockResolvedValue({ restaurants: [{ restaurant, dishes: [{ ...dish, eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+  await s.tools.call('search_restaurants', { cuisine });
+  expect(s.call).toHaveBeenNthCalledWith(1, 'search_restaurants', supported ? { cuisine } : {});
+});
+
+it.each(['user', 'assistant', 'tool'] as const)('takes earlier cuisine evidence only from a user: %s', async role => {
+  const s = setup([{ role, text: 'कुछ चाइनीज़', ...(role === 'tool' ? { name: 'search_restaurants' } : {}) }, { role: 'user', text: 'show me options' }]);
+  s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+  await s.tools.call('search_restaurants', { cuisine: 'Chinese' });
+  expect(s.call).toHaveBeenNthCalledWith(1, 'search_restaurants', role === 'user' ? { cuisine: 'Chinese' } : {});
+});
+
+
+it.each([
+  ['english', 'Try these within your cuisine limit.'],
+  ['hinglish', 'Yeh aapki cuisine limit mein hain.'],
+  ['hindi', 'ये आपकी पकवान की सीमा में हैं।'],
+  ['english', 'These fit your delivery time limit.'],
+  ['english', 'These fit your budget limit.'],
+  ['english', 'These fit your rating limit.'],
+  ['english', 'These fit your spice level limit.'],
+] as const)('does not attribute an invented limit to the user in %s', async (language, message) => {
+  const s = setup([{ role: 'user', text: 'Order Mysore Masala Dosa' }]); s.state.language = language;
+  s.state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
+  await s.tools.showOptions({ message, options: [{ dish_id: dish.id, reason: 'Spicy.' }] });
+  expect(s.events.filter(e => e.type === 'text').map(e => e.text).join(' ')).not.toMatch(/limit|सीमा/);
+});
