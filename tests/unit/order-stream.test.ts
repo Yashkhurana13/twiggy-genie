@@ -4,8 +4,10 @@ import * as orders from '@/core/orders';
 import { AppError } from '@/core/errors';
 import { OrderOut } from '@/core/schemas';
 import { GET as events } from '@/app/api/orders/[id]/events/route';
+import { after } from 'next/server';
 
 const { acquire, release } = vi.hoisted(() => ({ acquire: vi.fn(), release: vi.fn() }));
+vi.mock('next/server', () => ({ after: vi.fn() }));
 vi.mock('@/core/rate-limit', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/core/rate-limit')>(),
   hitLimit: vi.fn(async () => false),
@@ -18,6 +20,7 @@ describe('order stream without services', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
   function setup() {
     vi.useFakeTimers();
+    vi.mocked(after).mockReset();
     release.mockReset().mockResolvedValue(undefined);
     acquire.mockReset().mockResolvedValue(release);
     vi.spyOn(auth, 'authenticate').mockResolvedValue({ profile, kind: 'eval' });
@@ -26,6 +29,67 @@ describe('order stream without services', () => {
   async function open(signal?: AbortSignal) {
     return events(new Request(`http://twiggy.test/api/orders/${placed.id}/events`, { signal, headers: { authorization: 'Bearer test' } }), { params: Promise.resolve({ id: placed.id }) });
   }
+
+  it.each(['disconnect', 'reader cancel', 'DELIVERED', 'CANCELLED', 'initial DELIVERED', 'initial CANCELLED', 'error', 'lifetime', 'already aborted'] as const)(
+    'keeps cleanup alive with after until release finishes on %s', async (ending) => {
+      const track = setup().mockResolvedValue(placed);
+      const controller = new AbortController();
+      let releaseLease!: () => void;
+      release.mockReturnValue(new Promise<void>((resolve) => { releaseLease = resolve; }));
+      const status = ending.includes('DELIVERED') ? 'DELIVERED' : 'CANCELLED';
+      const final: OrderOut = { ...placed, status, can_cancel: false, timeline: [...placed.timeline, { status, at: '2026-12-25T00:04:00.000Z' }] };
+      if (ending.startsWith('initial')) track.mockResolvedValue(final);
+      else if (ending === 'DELIVERED' || ending === 'CANCELLED') track.mockResolvedValueOnce(placed).mockResolvedValue(final);
+      else if (ending === 'error') {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        track.mockResolvedValueOnce(placed).mockRejectedValue(new Error('poll failed'));
+      } else if (ending === 'already aborted') controller.abort();
+
+      // The handler returns while the lease release is still pending.
+      const response = await open(controller.signal);
+      expect(response.status).toBe(200);
+      expect(after).toHaveBeenCalledTimes(1);
+      const completion = vi.mocked(after).mock.calls[0][0];
+      expect(completion).toBeInstanceOf(Promise);
+      if (!(completion instanceof Promise)) throw new Error('Expected a completion promise');
+      let finished = false;
+      void completion.then(() => { finished = true; });
+      let cancellation: Promise<void> | undefined;
+      if (ending === 'disconnect') controller.abort();
+      else if (ending === 'reader cancel') cancellation = response.body!.cancel();
+      else if (ending === 'lifetime') await vi.advanceTimersByTimeAsync(300_000);
+      else if (!ending.startsWith('initial') && ending !== 'already aborted') await vi.advanceTimersByTimeAsync(1000);
+      await Promise.resolve();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(finished).toBe(false);
+
+      releaseLease();
+      await completion;
+      await cancellation;
+      if (ending !== 'reader cancel') await response.text();
+      expect(finished).toBe(true);
+      // A second ending must not release the same lease again.
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('settles the registered cleanup promise even if releasing the lease fails', async () => {
+    setup().mockResolvedValue(placed);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let failRelease!: (error: Error) => void;
+    release.mockReturnValue(new Promise<void>((_, reject) => { failRelease = reject; }));
+    const response = await open();
+    expect(after).toHaveBeenCalledTimes(1);
+    const completion = vi.mocked(after).mock.calls[0][0];
+    expect(completion).toBeInstanceOf(Promise);
+    const cancellation = response.body!.cancel();
+    failRelease(new Error('release failed'));
+    await expect(completion).resolves.toBeUndefined();
+    await cancellation;
+    expect(release).toHaveBeenCalledTimes(1);
+  });
 
   it.each(['DELIVERED', 'CANCELLED'] as const)('sends heartbeats and status changes, then closes at %s', async (status) => {
     const track = setup();
