@@ -7,6 +7,7 @@ import { reserveLimits, releaseLimits } from '@/core/rate-limit';
 import { CartOut, OrderOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
 import type { Turn } from '@/lib/chat-client';
+import { speechText } from '@/voice/speech-text';
 import { basicMode, showSearchOptions } from './basic-mode';
 import { confirmationGate } from './confirm-gate';
 import { addMessage, assertOwner, ConversationBusy, LockLost, modelMessages, readTurnRules, releaseConversation, saveConversation, takeConversation, trimDishes } from './conversation';
@@ -90,7 +91,9 @@ async function reserveAi(userId: string, ip: string) {
   return { allowed, refund };
 }
 
-async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, emit: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
+async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, send: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
+  const events: GenieEvent[] = [];
+  const emit = (event: GenieEvent) => { events.push(event); send(event); };
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
   const confirmationInput = { ...input };
@@ -176,6 +179,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         trimDishes(state, tools.cart);
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
+      state.speech = speechText(events, state.language);
       await saveConversation(profile.userId, owner, state);
     } finally {
       try { await mcp?.close(); }

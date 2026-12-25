@@ -10,6 +10,7 @@ const cookieEndpoints = new Set(['/api/auth/signup', '/api/auth/login']);
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const statuses: Partial<Record<ErrorCode, number>> = {
   INVALID_INPUT: 400, UNAUTHENTICATED: 401, FORBIDDEN: 403, NOT_FOUND: 404, RATE_LIMITED: 429, EMAIL_TAKEN: 409,
+  VOICE_UNAVAILABLE: 503, PAYLOAD_TOO_LARGE: 413, UNSUPPORTED_MEDIA_TYPE: 415,
 };
 
 function errorResponse(code: string, message: string, nextStep: string, status: number): Response {

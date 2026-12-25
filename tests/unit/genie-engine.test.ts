@@ -61,6 +61,40 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
+describe('saved voice reply', () => {
+  it('saves this turn’s spoken text before done reaches the caller', async () => {
+    state.speech = 'An older reply.';
+    let saved = false;
+    mocks.save.mockImplementationOnce(async (_id, _owner, savedState: Conversation) => {
+      expect(savedState.speech).not.toBe('An older reply.');
+      expect(savedState.speech).not.toBe(''); saved = true;
+    });
+    const events: GenieEvent[] = [];
+    for await (const event of runTurn(profile, { text: 'hello', via: 'voice' }, { origin: 'http://127.0.0.1:3000' })) {
+      if (event.type === 'done') expect(saved).toBe(true);
+      events.push(event);
+    }
+    expect(events.some(event => event.type === 'question')).toBe(true);
+    expect(state.speech).toBe('Hey! Good to see you. What sounds good today?');
+  });
+
+  it('clears the older speech after a turn that fails before producing any reply', async () => {
+    state.speech = 'Do not replay me.';
+    mocks.open.mockRejectedValue(new Error('Unavailable'));
+    const events = await collect({ text: 'Dosa please', via: 'voice' }, scriptedModel([]).model);
+    expect(events.map(event => event.type)).toEqual(['error', 'done']);
+    expect(state.speech).toBe(''); expect(mocks.save).toHaveBeenCalled();
+  });
+
+  it('keeps saved speech out of the model prompt and context', async () => {
+    state.speech = 'private-speech-never-send-to-the-model';
+    const fake = scriptedModel([{ text: 'I can help you choose dinner.' }]);
+    await collect({ text: 'Help me choose dinner', via: 'typed' }, fake.model);
+    expect(fake.inputs.length).toBeGreaterThan(0);
+    expect(JSON.stringify(fake.inputs)).not.toContain('private-speech-never-send-to-the-model');
+  });
+});
+
 describe('Genie searches through the real catalogue', () => {
   describe.each(['ai', 'basic'] as const)('%s food-rule partial matches', mode => {
     it.each([

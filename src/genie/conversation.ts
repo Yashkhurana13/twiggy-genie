@@ -16,6 +16,7 @@ export type Option = SavedDish & { reason: string; quantity?: number };
 export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string };
 export type Pending = { preview: PreviewOut; stage: 'first' | 'second'; bill: string };
 export type Conversation = {
+  speech: string;
   pendingQuestion: PendingQuestion | null; lastPlacedOrderId: string | null;
   nothingFound: boolean; searchFeedback: Pick<SearchOut, 'reason' | 'relax_filter'> | null;
   messages: RecentMessage[]; rules: OrderRules; language: ReplyLanguage; options: Option[];
@@ -26,7 +27,7 @@ export type VisibleConversation = {
 };
 
 export function freshConversation(): Conversation {
-  return { pendingQuestion: null, lastPlacedOrderId: null, nothingFound: false, searchFeedback: null, messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
+  return { speech: '', pendingQuestion: null, lastPlacedOrderId: null, nothingFound: false, searchFeedback: null, messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
 }
 
 export function readTurnRules(state: Conversation, text: string): boolean {
@@ -97,9 +98,10 @@ export function visibleConversation(state: Conversation, cart: CartOut): Visible
 }
 
 function fromRow(row: typeof conversations.$inferSelect): Conversation {
-  const facts = row.known_facts as { dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null };
+  const facts = row.known_facts as { speech?: string; dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null };
   const pending = row.pending_confirmation as Pending | null;
   return {
+    speech: typeof facts.speech === 'string' ? facts.speech : '',
     pendingQuestion: facts.pendingQuestion ?? null, lastPlacedOrderId: facts.lastPlacedOrderId ?? null,
     nothingFound: facts.nothingFound ?? false, searchFeedback: facts.searchFeedback ?? null,
     messages: row.messages as RecentMessage[], rules: row.order_rules, language: row.reply_language as ReplyLanguage,
@@ -133,7 +135,7 @@ export async function assertOwner(userId: string, owner: string): Promise<void> 
 export async function saveConversation(userId: string, owner: string, state: Conversation): Promise<void> {
   const [row] = await db.update(conversations).set({
     messages: state.messages.slice(-12), order_rules: state.rules, reply_language: state.language, options: state.options,
-    known_facts: { dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
+    known_facts: { speech: state.speech, dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
     clarify_streak: state.clarifyStreak, updated_at: sql`clock_timestamp()`,
   }).where(owned(userId, owner)).returning({ userId: conversations.user_id });
   if (!row) throw new LockLost();
