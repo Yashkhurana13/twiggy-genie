@@ -20,6 +20,52 @@ function setup(messages: RecentMessage[] = []) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('Genie local tools and checked replies', () => {
+  it.each([
+    ['one matching pick', 'Dosa Junction 7 ka Rasmalai', ['D0151'], ['D0151']],
+    ['two matching picks', 'Dosa Junction 7 ka Rasmalai', ['D0172', 'D0151'], ['D0172', 'D0151']],
+    ['mixed picks', 'Dosa Junction 7 ka Rasmalai', ['other-1', 'D0151', 'other-2'], ['D0151', 'other-1', 'other-2']],
+    ['no matching pick', 'Dosa Junction 7 ka Rasmalai', ['other-1'], ['D0151', 'D0171', 'D0172']],
+    ['the cheapest match', 'the cheapest Rasmalai from Dosa Junction 7', ['D0172'], ['D0172']],
+    ['duplicate picks', 'Dosa Junction 7 ka Rasmalai', ['D0151', 'D0151'], ['D0151']],
+    ['a fallback followed by a model pick', 'Idli Sambar from Dosa Junction 7', ['D0151'], ['other-1', 'D0151']],
+  ])('preserves model choices and reasons for %s', async (_case, text, ids, expected) => {
+    const s = setup([{ role: 'user', text }]);
+    const owner = { ...restaurant, name: 'Dosa Junction 7' };
+    const dishes = [
+      { ...dish, id: 'D0171', name: 'Rasmalai (Regular)', price: 150, eta_minutes: 25 },
+      { ...dish, id: 'D0172', name: 'Rasmalai (Large)', price: 60, eta_minutes: 25 },
+      { ...dish, id: 'D0151', name: 'Rasmalai', price: 80, eta_minutes: 25 },
+      { ...dish, id: 'other-1', name: 'Idli Sambar', eta_minutes: 25 },
+      { ...dish, id: 'other-2', name: 'Plain Dosa', eta_minutes: 25 },
+    ];
+    const tools = new TurnTools({ ...s.tools.settings, text, cart: { ...cart, restaurant: null, items: [], total: 0 } });
+    s.call.mockResolvedValue({ restaurant: owner, dishes, hidden_by_reason: { DIET_BLOCKED: 0, ALLERGEN_BLOCKED: 0 } });
+    await tools.call('get_menu', { restaurant_id: owner.id });
+    const reasons = ['A satisfying choice.', 'A tasty option.', 'Worth trying.'];
+    const options = ids.map((dish_id, i) => ({ dish_id, reason: reasons[i] }));
+    await tools.showOptions({ message: 'Choose one.', options });
+    const cards = s.events.find(event => event.type === 'options')?.options;
+    expect(cards?.map(row => row.dish.id)).toEqual(expected);
+    for (const row of cards ?? []) {
+      const pick = [...options].reverse().find(pick => pick.dish_id === row.dish.id);
+      if (pick) expect(row.reason).toBe(pick.reason);
+    }
+  });
+  it('keeps search order among fallback size variants, including beyond the first twelve results', async () => {
+    const text = 'Rasmalai from Dosa Junction 7';
+    const s = setup([{ role: 'user', text }]);
+    const tools = new TurnTools({ ...s.tools.settings, text, cart: { ...cart, restaurant: null, items: [], total: 0 } });
+    const dishes = Array.from({ length: 14 }, (_, i) => ({ ...dish, id: `rasmalai-${i}`, name: 'Rasmalai (Regular)', eta_minutes: 25 }));
+    dishes[0] = { ...dishes[0], name: 'Rasmalai' };
+    s.call.mockResolvedValue({ restaurants: Array.from({ length: 5 }, (_, i) => ({
+      restaurant: { ...restaurant, id: `R${i}`, name: 'Dosa Junction 7' },
+      dishes: dishes.slice(i * 3, i * 3 + 3).map(row => ({ ...row, restaurant_id: `R${i}` })),
+    })), profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await tools.call('search_restaurants', { query: text });
+    s.state.dishes.push({ dish: { ...dish, id: 'other' }, restaurant, eta_minutes: 25 });
+    await tools.showOptions({ message: 'Choose one.', options: [{ dish_id: 'other', reason: 'A satisfying choice.' }] });
+    expect(s.state.options.map(row => row.dish.id)).toEqual(['rasmalai-0', 'rasmalai-1', 'rasmalai-2']);
+  });
   it('keeps Jain and gluten-free cards when a reason describes quick delivery', async () => {
     const s = setup([{ role: 'user', text: 'jain food, gluten free' }]);
     readTurnRules(s.state, 'jain food, gluten free');
@@ -347,7 +393,6 @@ it.each([
   ['hinglish', 'Yeh aapki cuisine limit mein hain.'],
   ['hindi', 'ये आपकी पकवान की सीमा में हैं।'],
   ['english', 'These fit your delivery time limit.'],
-  ['english', 'These fit your budget limit.'],
   ['english', 'These fit your rating limit.'],
   ['english', 'These fit your spice level limit.'],
 ] as const)('does not attribute an invented limit to the user in %s', async (language, message) => {
@@ -355,4 +400,16 @@ it.each([
   s.state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
   await s.tools.showOptions({ message, options: [{ dish_id: dish.id, reason: 'Spicy.' }] });
   expect(s.events.filter(e => e.type === 'text').map(e => e.text).join(' ')).not.toMatch(/limit|सीमा/);
+});
+
+it.each([null, 500])('allows a budget-limit claim only with user evidence or a saved profile budget: %s', defaultBudget => {
+  const s = setup([{ role: 'user', text: 'Show dinner options.' }]);
+  const tools = new TurnTools({ ...s.tools.settings, profile: { ...profile, defaultBudget } });
+  expect(tools.checked('These fit your budget limit.', 'Choose one.')).toBe(defaultBudget === null ? 'Choose one.' : 'These fit your budget limit.');
+});
+
+it('allows a budget-limit claim backed by a user message without a profile budget', () => {
+  const s = setup([{ role: 'user', text: 'Dinner under 500.' }]);
+  const tools = new TurnTools({ ...s.tools.settings, profile: { ...profile, defaultBudget: null } });
+  expect(tools.checked('These fit your budget limit.', 'Choose one.')).toBe('These fit your budget limit.');
 });

@@ -149,7 +149,7 @@ export class TurnTools {
   }
   checked(text: string, fallback: string, block?: string, optionReason = false): string {
     text = plainReply(text);
-    if (inventedLimit(text, this.userMessages)) return fallback;
+    if (inventedLimit(text, this.userMessages, this.settings.profile.defaultBudget)) return fallback;
     text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
     const check = checkSentence(text, { ...this.facts(), replyBlock: block, optionReason });
     if (check.ok) {
@@ -480,10 +480,17 @@ export class TurnTools {
     let picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const request = this.request;
     if (request?.dish) {
-      const requested = this.turnDishes.filter(row => this.safe(row) && matchesRequestedFood(row, request));
-      picks = [...new Map([...requested.map(row => ({ dish_id: row.dish.id, reason: factualReasons(row, this.state.language)[0] })), ...picks]
-        .map(pick => [pick.dish_id, pick])).values()].slice(0, 3);
-      picks.sort((a, b) => Number(requested.some(row => row.dish.id === b.dish_id)) - Number(requested.some(row => row.dish.id === a.dish_id)));
+      const matching = new Set([...this.state.dishes, ...this.lastAlternatives].filter(row => matchesRequestedFood(row, request)).map(row => row.dish.id));
+      if (picks.some(pick => matching.has(pick.dish_id))) {
+        picks.sort((a, b) => Number(matching.has(b.dish_id)) - Number(matching.has(a.dish_id)));
+      } else {
+        const name = normalName(request.dish);
+        const searchOrder = new Map(this.lastSearch.map((row, i) => [row.dish.id, i]));
+        const requested = this.turnDishes.filter(row => this.safe(row) && matchesRequestedFood(row, request)).sort((a, b) =>
+          Number(normalName(b.dish.name) === name) - Number(normalName(a.dish.name) === name)
+          || (searchOrder.get(a.dish.id) ?? this.lastSearch.length) - (searchOrder.get(b.dish.id) ?? this.lastSearch.length));
+        picks = [...requested.map(row => ({ dish_id: row.dish.id, reason: factualReasons(row, this.state.language)[0] })), ...picks].slice(0, 3);
+      }
     }
     const used = new Set<string>();
     let rows = picks.map(pick => {
