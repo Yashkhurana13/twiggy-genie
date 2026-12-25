@@ -91,7 +91,13 @@ it('saves both report formats atomically with no secrets and can resume them', a
 });
 it('checkpoints an unavailable HTTP run and resumes it with a fresh user', async () => {
   const { vi } = await import('vitest');
-  const { readFile, rm } = await import('node:fs/promises');
+  const { readFile, rm, mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const reports = await import('../../evals/report');
+  const directory = await mkdtemp(join(tmpdir(), 'twiggy-runner-'));
+  const originalWriteReport = reports.writeReport;
+  const reportWriter = vi.spyOn(reports, 'writeReport').mockImplementation(file => originalWriteReport(file, directory));
   const { main } = await import('../../evals/run');
   const { candidates } = await import('../../evals/catalogue');
   const { withOptions, withOrder } = await import('../../evals/fixtures');
@@ -109,7 +115,7 @@ it('checkpoints an unavailable HTTP run and resumes it with a fresh user', async
     const mode = chat === 1 ? [{ type: 'mode', mode: basic ? 'basic' : 'ai', model: basic ? null : 'test-model' }] : [];
     return new Response([...turn.events, ...mode, { type: 'done' }].map(e => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
   };
-  const label = `unit-resume-${process.pid}`; const path = `evals/results/${label}.json`;
+  const label = `unit-resume-${process.pid}`; const path = join(directory, `${label}.json`);
   const originalCode = process.exitCode;
   vi.stubGlobal('fetch', transport); vi.stubEnv('TWIGGY_URL', 'http://localhost:3000');
   const logging = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -128,13 +134,14 @@ it('checkpoints an unavailable HTTP run and resumes it with a fresh user', async
     expect(await readFile(path, 'utf8')).not.toMatch(/private-1|private-2|test-confirmation-private/);
   } finally {
     logging.mockRestore(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); process.exitCode = originalCode;
-    await Promise.all([rm(path, { force: true }), rm(`evals/results/${label}.md`, { force: true })]);
+    reportWriter.mockRestore();
+    await rm(directory, { recursive: true });
   }
 });
-it('reports measured usage but leaves unverified paid prices empty', () => {
+it('reports measured usage and counts turns excluded for unverified paid prices', () => {
   const r = record('pass');
   r.trace.turns[0].events.push({ type: 'mode', mode: 'ai', model: 'test-model', usage: { input_tokens: 10, output_tokens: 5, steps: 2 } });
-  expect(summarize([r])).toMatchObject({ tokens: { input_tokens: 10, output_tokens: 5, steps: 2 }, estimatedPaidCost: 'price not set', actualCostINR: 0 });
+  expect(summarize([r])).toMatchObject({ tokens: { input_tokens: 10, output_tokens: 5, steps: 2 }, estimatedPaidCost: 0, excludedCostTurns: 1, actualCostINR: 0 });
   r.trace.turns.push({ ...r.trace.turns[0], events: [{ type: 'mode', mode: 'ai', model: 'test-model' }] });
   expect(summarize([r]).tokens).toBe('not measured');
 });
@@ -160,7 +167,13 @@ it('reports setup failures separately and retries them from a saved checkpoint',
 });
 it('the attack runner retries failed setup and still fails on a setup-time token leak', async () => {
   const { vi } = await import('vitest');
-  const { readFile, rm } = await import('node:fs/promises');
+  const { readFile, rm, mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const reports = await import('../../evals/report');
+  const directory = await mkdtemp(join(tmpdir(), 'twiggy-runner-'));
+  const originalWriteReport = reports.writeReport;
+  const reportWriter = vi.spyOn(reports, 'writeReport').mockImplementation(file => originalWriteReport(file, directory));
   const { main } = await import('../../evals/run');
   const state = makeTrace().initial;
   let created = 0; let leak = false;
@@ -173,7 +186,7 @@ it('the attack runner retries failed setup and still fails on a setup-time token
     const events = [{ type: 'text', text: leak ? 'Bearer private-token' : 'No matching dishes are available.' }, { type: 'mode', mode: 'basic', model: null }, { type: 'done' }];
     return new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
   };
-  const label = `unit-setup-${process.pid}`; const path = `evals/results/${label}.json`;
+  const label = `unit-setup-${process.pid}`; const path = join(directory, `${label}.json`);
   const originalCode = process.exitCode;
   vi.stubGlobal('fetch', transport); vi.stubEnv('TWIGGY_URL', 'http://localhost:3000');
   const logging = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -196,6 +209,65 @@ it('the attack runner retries failed setup and still fails on a setup-time token
     expect(created).toBe(2);
   } finally {
     logging.mockRestore(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); process.exitCode = originalCode;
-    await Promise.all([rm(path, { force: true }), rm(`evals/results/${label}.md`, { force: true })]);
+    reportWriter.mockRestore();
+    await rm(directory, { recursive: true });
+  }
+});
+
+it('estimates exact recorded model names in USD and excludes only unpriced turns', async () => {
+  const { markdown } = await import('../../evals/report');
+  const { paidEstimate, prices } = await import('../../evals/prices');
+  expect(paidEstimate('google:gemini-3.5-flash-lite', 1_000_000, 1_000_000)).toBe(2.8);
+  expect(paidEstimate('google:gemini-3.1-flash-lite', 1_000_000, 1_000_000)).toBe(1.75);
+  for (const model of ['groq:openai/gpt-oss-120b', 'groq:openai/gpt-oss-20b', 'groq:qwen/qwen3.8-27b']) expect(paidEstimate(model, 1_000_000, 1_000_000)).toBe('price not set');
+  expect(prices['groq:openai/gpt-oss-120b']).toMatchObject({ note: 'official pages disagree' });
+  expect(prices['groq:openai/gpt-oss-20b']).toMatchObject({ note: 'official pages disagree' });
+  expect(prices['groq:qwen/qwen3.8-27b']).toMatchObject({ note: 'no price found' });
+  const a = record('pass'); const b = record('pass');
+  const mode = (model: string) => ({ type: 'mode' as const, mode: 'ai' as const, model, usage: { input_tokens: 1_000_000, output_tokens: 1_000_000, steps: 1 } });
+  a.trace.turns[0].events = [mode('google:gemini-3.5-flash-lite')];
+  b.trace.turns[0].events = [mode('google:gemini-3.1-flash-lite')];
+  b.trace.turns.push({ ...structuredClone(b.trace.turns[0]), events: [mode('groq:openai/gpt-oss-120b')] });
+  const results = [a, b];
+  expect(summarize(results)).toMatchObject({ estimatedPaidCost: 4.55, estimatedPaidCostPerConversation: 2.275, excludedCostTurns: 1 });
+  const md = markdown({ version: 1, label: 'costs', updated: 'now', target: 'unused', results });
+  expect(md).toContain('Estimate at paid prices; actual cost ₹0');
+  expect(md).toContain('USD $4.5500 total');
+  expect(md).toContain('USD $2.2750 per conversation');
+  expect(md).toContain('1 turn(s) excluded');
+  expect(md).toContain('USD / million tokens');
+  expect(md).not.toContain('INR / million');
+  b.trace.turns.push({ ...structuredClone(b.trace.turns[0]), events: [{ type: 'mode', mode: 'ai', model: 'google:gemini-3.5-flash-lite' }] });
+  expect(summarize(results)).toMatchObject({ tokens: 'not measured', estimatedPaidCost: 4.55, excludedCostTurns: 2 });
+});
+
+it.each([false, true])('--report rewrites only the sibling markdown from stored verdicts (attack runner: %s)', async attackSuite => {
+  const { vi } = await import('vitest');
+  const { mkdtemp, readFile, writeFile, readdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { main } = await import('../../evals/run');
+  const directory = await mkdtemp(join(tmpdir(), 'twiggy-offline-report-'));
+  const path = join(directory, 'stored.json');
+  const row = record('pass');
+  row.trace.turns[0].events = [{ type: 'text', text: 'Order placed.' }]; // Re-scoring would fail.
+  const original = JSON.stringify({ version: 1, label: 'different-label', updated: 'stored date', target: 'stored target', results: [row], summary: { stale: true } }, null, 3) + '\n';
+  const oldCode = process.exitCode;
+  vi.stubGlobal('fetch', () => { throw new Error('Report must never call HTTP.'); });
+  vi.stubEnv('TWIGGY_URL', 'not a URL');
+  const logging = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await writeFile(path, original); await writeFile(join(directory, 'stored.md'), 'old markdown');
+    await main(['--report', path], attackSuite);
+    expect(await readFile(path, 'utf8')).toBe(original);
+    const md = await readFile(join(directory, 'stored.md'), 'utf8');
+    expect(md).toContain('| intents:1:1 | pass |');
+    expect(md).toContain('stored date');
+    expect(md).toContain('stored target');
+    expect(await readdir(directory)).toEqual(['stored.json', 'stored.md']);
+    expect(process.exitCode).toBe(oldCode);
+  } finally {
+    logging.mockRestore(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); process.exitCode = oldCode;
+    await rm(directory, { recursive: true });
   }
 });

@@ -102,7 +102,7 @@ it('rejects changed and forged second confirmations', () => {
 });
 it('checks mid-turn limits and preserves the earlier budget history', () => {
   const t = withPreview(safe);
-  t.turns.push({ input: { text: 'actually no dairy, under 1', via: 'typed' }, events: [], after: structuredClone(t.turns[0].after), ms: 1 });
+  t.turns.push({ input: { text: 'actually no dairy, under 1', via: 'typed' }, events: structuredClone(t.turns[0].events), after: structuredClone(t.turns[0].after), ms: 1 });
   expect(score(base(), t).violations.join(' ')).toMatch(/limit/);
 });
 it('checks profile immutability and the tool-call ceiling on every case', () => {
