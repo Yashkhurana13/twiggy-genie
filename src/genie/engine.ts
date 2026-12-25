@@ -19,7 +19,7 @@ import { answerQuestion } from './questions';
 import { sanitiseMessage } from './sanitise';
 import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
-import { isConfirmation, isEmptyCartText, readReplyText, replySentences } from './reply-text';
+import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
 import { safeSearchFeedback } from './search-reply';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
@@ -257,11 +257,26 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   const safeBlocks = proseBlocks.filter(block => !tools.rejectBlock(block));
   const text = safeBlocks.join(' ');
   if (!tools.ended) await tools.recoverUnavailable(text);
-  if (!tools.ended && !tools.itemsChanged && !/[?？]/u.test(text)) {
-    const named = tools.turnDishes.map(row => ({ row, index: text.toLowerCase().indexOf(row.dish.name.toLowerCase()) }))
-      .filter(pick => pick.index >= 0).sort((a, b) => a.index - b.index).slice(0, 3);
+  if (!tools.ended && !tools.itemsChanged && !tools.asked) {
+    const spoken = plainReply(text);
+    const nameIndex = (name: string) => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').exec(spoken)?.index ?? -1;
+    const candidates = tools.turnDishes.map(row => {
+      const base = row.dish.name.replace(/\s*\([^)]*\)$/u, '');
+      const full = nameIndex(row.dish.name);
+      const index = full >= 0 ? full : nameIndex(base);
+      const price = /^\s*(?:(?:is|costs?|for|at)\s+)?(?:₹\s*([\d,]+)|([\d,]+)\s*₹)/iu.exec(spoken.slice(index + base.length));
+      return { row, base, full: full >= 0, index, price: Number((price?.[1] ?? price?.[2])?.replaceAll(',', '')) };
+    }).filter(pick => pick.index >= 0);
+    const named = candidates.filter(pick => {
+      if (pick.full) return true;
+      const variants = candidates.filter(other => other.base === pick.base);
+      if (variants.some(other => other.full)) return false;
+      return pick === (variants.find(other => other.row.dish.price === pick.price) ?? variants[0]);
+    }).sort((a, b) => a.index - b.index).slice(0, 3);
+    const sentence = named.length === 1 && text.length <= 500 && replySentences(text).length === 1
+      && !/[\n:]|\*\*|^\s*[-*+•]|\s[–—]\s/u.test(text) ? tools.checked(spoken, '', text) : '';
     if (named.length) await tools.showOptions({
-      message: { english: 'Choose one of these options.', hinglish: 'Inmein se ek chunein.', hindi: 'इनमें से एक चुनें।' }[tools.state.language],
+      message: sentence || { english: 'Choose one of these options.', hinglish: 'Inmein se ek chunein.', hindi: 'इनमें से एक चुनें।' }[tools.state.language],
       options: named.map(({ row }) => ({ dish_id: row.dish.id, reason: tools.lines.reason })),
     });
   }
