@@ -12,6 +12,7 @@ describe('site metadata', () => {
   it('describes food ordering and Genie in page and sharing metadata', () => {
     const description = 'Order food online from restaurants in your city, with Genie to help you choose.';
     expect(layout).toMatchObject({
+      dynamic: 'force-dynamic',
       metadata: { description, openGraph: { title: 'Order food online · Twiggy', description } },
       viewport: { themeColor: '#4A2052' },
     });

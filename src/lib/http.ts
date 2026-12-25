@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { errorFields, log, requestId, withRequestLog } from '@/lib/log';
 import { authenticate } from '@/core/auth';
 import { AppError, type ErrorCode } from '@/core/errors';
 import { hitLimit } from '@/core/rate-limit';
@@ -13,8 +14,12 @@ const statuses: Partial<Record<ErrorCode, number>> = {
   VOICE_UNAVAILABLE: 503, PAYLOAD_TOO_LARGE: 413, UNSUPPORTED_MEDIA_TYPE: 415,
 };
 
-function errorResponse(code: string, message: string, nextStep: string, status: number): Response {
-  return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store' } });
+function errorResponse(req: Request, code: ErrorCode | 'INTERNAL_ERROR', message: string, nextStep: string, status: number, unexpected?: ReturnType<typeof errorFields>): Response {
+  const id = requestId(req);
+  log(unexpected === undefined ? 'warn' : 'error', 'http.error', {
+    route: '/api', ...(unexpected === undefined ? { code, status } : unexpected),
+  }, id);
+  return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store', 'x-request-id': id } });
 }
 
 function matchesOrigin(req: Request): boolean {
@@ -33,31 +38,34 @@ export async function optionalJson(req: Request): Promise<unknown> {
 }
 
 export function route(handler: RouteHandler): RouteHandler {
-  return async (req, context) => {
+  return (req, context) => withRequestLog(req, async () => {
     try {
       const url = new URL(req.url);
       const bearer = /^Bearer\s+\S+$/i.test(req.headers.get('authorization') ?? '');
       if (!safeMethods.has(req.method) && !bearer && (req.headers.has('cookie') || cookieEndpoints.has(url.pathname))
           && !matchesOrigin(req)) {
-        return errorResponse('INVALID_INPUT', 'Origin does not match.', 'Send the request from this website.', 403);
+        return errorResponse(req, 'INVALID_INPUT', 'Origin does not match.', 'Send the request from this website.', 403);
       }
       const response = await handler(req, context);
       response.headers.set('cache-control', 'no-store');
+      if (response.status >= 400) {
+        const id = requestId(req);
+        response.headers.set('x-request-id', id);
+        log('warn', 'http.error', { route: '/api', status: response.status }, id);
+      }
       return response;
     } catch (error) {
       if (error instanceof AppError) {
-        const response = errorResponse(error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
+        const response = errorResponse(req, error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
         if (error.code === 'RATE_LIMITED') response.headers.set('retry-after', String(error.retryAfter ?? 600));
         return response;
       }
       if (error instanceof z.ZodError || error instanceof SyntaxError) {
-        return errorResponse('INVALID_INPUT', 'Invalid request.', 'Check the JSON body and supported fields.', 400);
+        return errorResponse(req, 'INVALID_INPUT', 'Invalid request.', 'Check the JSON body and supported fields.', 400);
       }
-      // Database errors can contain bound passwords or other personal data.
-      console.error('Request failed.');
-      return errorResponse('INTERNAL_ERROR', 'Request could not be completed.', 'Try again shortly.', 500);
+      return errorResponse(req, 'INTERNAL_ERROR', 'Request could not be completed.', 'Try again shortly.', 500, errorFields(error));
     }
-  };
+  });
 }
 
 export function requestToken(req: Request, allowBearer = true): string {

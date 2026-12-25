@@ -206,7 +206,8 @@ describe('MCP boundaries without services', () => {
     vi.spyOn(carts, 'viewCart').mockRejectedValue(new Error('private-user-token-address'));
     const error = await toolError(connected, 'view_cart', {}, 'INTERNAL_ERROR');
     expect(JSON.stringify([error, messages])).not.toContain('private-user-token-address');
-    expect(messages.length).toBeGreaterThan(0);
+    expect(messages).toHaveLength(1);
+    expect(JSON.parse(messages[0][0] as string)).toMatchObject({ level: 'error', event: 'mcp.tool.error', status: 'Error', route: '/mcp', request_id: expect.stringMatching(/^[a-f0-9-]{36}$/) });
   });
 
   it('requires bearer credentials before parsing, refuses session tokens and ignores cookies', async () => {

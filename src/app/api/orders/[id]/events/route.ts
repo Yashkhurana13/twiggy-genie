@@ -1,3 +1,4 @@
+import { errorFields, log, requestId } from '@/lib/log';
 import { after } from 'next/server';
 import { TOKEN_KINDS } from '@/core/types';
 import { trackOrder } from '@/core/orders';
@@ -11,6 +12,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
 export const GET = route(async (req, context) => {
+  const id = requestId(req);
   const profile = await requireUser(req, { allowedKinds: TOKEN_KINDS });
   const { order_id } = CancelArgs.parse({ order_id: (await context?.params)?.id });
   const initial = OrderOut.parse(await trackOrder(profile, order_id));
@@ -33,7 +35,7 @@ export const GET = route(async (req, context) => {
     clearTimeout(timer);
     clearTimeout(deadline);
     req.signal.removeEventListener('abort', abort);
-    cleanup = release().catch(() => { console.error('Order stream lease release failed.'); }).finally(() => {
+    cleanup = release().catch((error: unknown) => { log('error', 'order_stream.release.error', { route: '/api/orders/[id]/events', ...errorFields(error) }, id); }).finally(() => {
       if (closeStream) controller.close();
     }).finally(finish);
     return cleanup;
@@ -66,9 +68,9 @@ export const GET = route(async (req, context) => {
             heartbeatAt = Date.now();
           }
           timer = setTimeout(poll, 1000);
-        } catch {
+        } catch (error) {
           if (ended) return;
-          console.error('Order stream failed.');
+          log('error', 'order_stream.error', { route: '/api/orders/[id]/events', ...errorFields(error) }, id);
           send(`event: error\ndata: ${JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Order status could not be refreshed.', next_step: 'Reconnect to the order stream.' })}\n\n`);
           await stop();
         }
@@ -77,5 +79,5 @@ export const GET = route(async (req, context) => {
     },
     cancel() { return stop(false); },
   });
-  return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
+  return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no', 'x-request-id': id } });
 });

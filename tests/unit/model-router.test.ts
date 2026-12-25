@@ -158,13 +158,14 @@ describe('model router', () => {
     await expect(router.doGenerate(call)).rejects.toBeInstanceOf(AllModelsBusy);
   });
 
-  it('logs only model id and status, excluding request data and provider errors', async () => {
-    const router = createRouter([candidate('first', { doGenerate: async () => { throw new APICallError({
+  it('logs only safe model identity and status, excluding request data and provider errors', async () => {
+    const router = createRouter([candidate('google:gemini-3.5-flash-lite', { doGenerate: async () => { throw new APICallError({
       message: 'SECRET MESSAGE', statusCode: 401, url: 'https://SECRET',
       requestBodyValues: { apiKey: 'SECRET KEY', prompt: 'SECRET REQUEST' }, responseBody: 'SECRET RESPONSE',
     }); } }), candidate('next')]);
     await router.doGenerate(call);
-    expect(console.warn).toHaveBeenCalledExactlyOnceWith({ model: 'first', status: 401 });
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(vi.mocked(console.warn).mock.calls[0][0])).toEqual({ level: 'warn', event: 'model.error', provider: 'google', model: 'gemini-3.5-flash-lite', status: 401 });
   });
 
   it.each([
