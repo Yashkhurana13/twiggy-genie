@@ -1,8 +1,8 @@
 import restaurantPhotos from './restaurant-photos.json';
 
 const variant = /\s*[([](Regular|Large|Combo|Special)[)\]]\s*$/i;
-// Preserve the existing restaurant-photo manifest's slug keys.
-const photoSuffix = /\s*[([]([^()[\]]+)[)\]]\s*$/;
+// Photos describe the food, independent of sizes and regional labels.
+const photoParts = /\([^)]*\)|\[[^\]]*\]/g;
 
 export function foodName(dishName: string): string {
   return dishName.replace(variant, '').trim();
@@ -34,11 +34,11 @@ function slugText(name: string): string {
 }
 
 export function foodSlug(dishName: string): string {
-  return slugText(dishName.replace(photoSuffix, '').trim());
+  return slugText(dishName.replace(photoParts, '').trim());
 }
 
 export function foodPhoto(dishName: string): { src: string; srcSet: string } {
-  const slug = slugText(foodName(dishName));
+  const slug = foodSlug(dishName);
   return { src: `/food/${slug}-800.webp`, srcSet: `/food/${slug}-320.webp 320w, /food/${slug}-800.webp 800w` };
 }
 

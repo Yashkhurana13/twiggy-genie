@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import type { BrowseOut } from '@/core/schemas';
 import { CITIES } from '@/core/types';
 import { useStore } from './store';
-import { Button, Chip, EmptyState, ErrorNotice, RatingBadge, Skeleton } from './ui';
+import { Button, Chip, EmptyState, ErrorNotice, RailArrows, RatingBadge, Skeleton } from './ui';
 import { FoodPhoto } from './food-photo';
 import { RestaurantCard } from './restaurant-card';
 import { DishCard } from './dish-card';
@@ -16,10 +16,10 @@ const cuisines = ['South Indian', 'North Indian', 'Biryani', 'Chinese', 'Street 
 // These flags describe the pictured food in our catalogue, including egg and Jain suitability.
 const cravings = [
   { label: 'Dosa', food: 'Masala Dosa', q: 'dosa', veg: true },
-  { label: 'Biryani', food: 'Paneer Biryani', q: 'biryani', veg: true },
+  { label: 'Biryani', food: 'Veg Dum Biryani', q: 'biryani', veg: true },
   { label: 'Pav Bhaji', food: 'Pav Bhaji', q: 'pav bhaji', veg: true },
   { label: 'Noodles', food: 'Veg Hakka Noodles', q: 'noodles', veg: true },
-  { label: 'Paneer', food: 'Chilli Paneer', q: 'paneer', veg: true },
+  { label: 'Paneer', food: 'Kadai Paneer', q: 'paneer', veg: true },
   { label: 'Pani Puri', food: 'Pani Puri', q: 'pani puri', veg: true },
   { label: 'Idli', food: 'Idli Sambar', q: 'idli', veg: true, jain: true },
   { label: 'Butter Chicken', food: 'Butter Chicken', q: 'butter chicken', veg: false },
@@ -39,6 +39,7 @@ export default function BrowseHome() {
   const { user, ready, openGenie } = useStore();
   const [draft, setDraft] = useState('');
   const cravingRow = useRef<HTMLDivElement>(null);
+  const topRatedRow = useRef<HTMLDivElement>(null);
   const city = user?.city ?? CITIES.find(city => city === params.get('city')) ?? 'Bengaluru';
   const q = params.get('q')?.trim().slice(0, 100) ?? '';
   const cuisine = cuisines.find(name => name === params.get('cuisine')) ?? '';
@@ -85,10 +86,10 @@ export default function BrowseHome() {
   return <main id="main" className="page-content browse-page">
     <div className="browse-heading"><div><h1 className={!q ? 'home-greeting' : undefined}>{q ? `Results for “${q}”` : `Order food in ${city}`}</h1>{user && <p className="muted">Delivering to {city} · <Link href="/account">Change</Link></p>}</div>{ready && !user && <label className="browse-city">City<select value={city} onChange={event => update('city', event.target.value)}>{CITIES.map(name => <option key={name}>{name}</option>)}</select></label>}</div>
     {!q && <>
-      <section aria-labelledby="cravings-title"><div className="browse-section-title"><h2 id="cravings-title">What&apos;s on your mind?</h2><div className="browse-rail-arrows"><Button variant="secondary" aria-label="Previous foods" onClick={() => cravingRow.current?.scrollBy({ left: -cravingRow.current.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })}><Icon name="arrow-left" /></Button><Button variant="secondary" aria-label="Next foods" onClick={() => cravingRow.current?.scrollBy({ left: cravingRow.current.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })}><Icon name="chevron-right" /></Button></div></div>
+      <section aria-labelledby="cravings-title"><div className="browse-section-title"><h2 id="cravings-title">What&apos;s on your mind?</h2><RailArrows rail={cravingRow} label="foods" /></div>
         <div ref={cravingRow} className="browse-cravings" tabIndex={0} aria-label="Food cravings">{cravings.filter(food => !user || (user.diet === 'jain' ? food.jain : user.diet === 'veg' ? food.veg : user.diet === 'eggetarian' ? food.veg || food.egg : true)).map((food, i) => <Link key={food.label} href={`/?${new URLSearchParams({ city, q: food.q })}`}><FoodPhoto food={food.food} ratio="1 / 1" sizes="(max-width: 760px) 76px, 112px" priority={i < 8} /><span>{food.label}</span></Link>)}</div>
       </section>
-      <section aria-labelledby="top-rated-title"><div className="browse-section-title"><h2 id="top-rated-title">Top rated in {city}</h2></div><div className="browse-restaurant-rail" tabIndex={0} aria-label="Top rated restaurants">{resource.loading ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} variant="restaurant-card" label="Loading top rated restaurants" />) : top.map((item, i) => <RestaurantCard key={item.restaurant.id} item={item} href={menuHref(item.restaurant.id)} layout="rail" priority={i < 4} />)}{!resource.loading && !top.length && <p className="muted">No open restaurants match your choices right now.</p>}</div></section>
+      <section aria-labelledby="top-rated-title"><div className="browse-section-title"><h2 id="top-rated-title">Top rated in {city}</h2><RailArrows rail={topRatedRow} label="top rated restaurants" /></div><div ref={topRatedRow} className="browse-restaurant-rail" tabIndex={0} aria-label="Top rated restaurants">{resource.loading ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} variant="restaurant-card" label="Loading top rated restaurants" />) : top.map((item, i) => <RestaurantCard key={item.restaurant.id} item={item} href={menuHref(item.restaurant.id)} layout="rail" priority={i < 4} />)}{!resource.loading && !top.length && <p className="muted">No open restaurants match your choices right now.</p>}</div></section>
       <section className="browse-genie" aria-labelledby="genie-band-title"><div className="browse-genie-title"><Icon name="spark" /><h2 id="genie-band-title">Tell Genie what you feel like</h2></div><form onSubmit={event => { event.preventDefault(); if (draft.trim()) openGenie(draft.trim()); }}><label className="sr-only" htmlFor="genie-craving">Tell Genie what you feel like</label><input id="genie-craving" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Something spicy under ₹300" maxLength={1000} /><Button variant="genie" type="submit" aria-label="Ask Genie" disabled={!draft.trim()}><Icon name="send" /></Button></form><div className="browse-genie-examples">{['Something spicy under ₹300', 'A quick vegetarian lunch', 'Something sweet'].map(example => <Chip key={example} onClick={() => openGenie(example)}>{example}</Chip>)}</div><p>Genie only suggests food that fits your diet, allergies and budget.</p></section>
     </>}
     <section aria-labelledby={q ? 'search-results-title' : 'open-restaurants'}>

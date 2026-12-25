@@ -7,7 +7,7 @@ import type { Allergen, Diet } from '@/core/types';
 import { ApiError, rupees } from '@/lib/chat-client';
 import { foodSlug, groupFoods, recommendedFoods, variantName } from '@/lib/food';
 import { useStore } from './store';
-import { Button, Chip, EmptyState, ErrorNotice, Price, RatingBadge, Skeleton, VegMark } from './ui';
+import { Button, Chip, EmptyState, ErrorNotice, Price, RailArrows, RatingBadge, Skeleton, VegMark } from './ui';
 import { useBrowseResource } from './browse-resource';
 import { DishAction } from './dish-action';
 import { DishCard } from './dish-card';
@@ -15,9 +15,9 @@ import { FoodPhoto } from './food-photo';
 import { Icon } from './icons';
 
 const allergens: Record<Allergen, string> = { peanut: 'peanuts', tree_nut: 'tree nuts', dairy: 'dairy', gluten: 'gluten', soy: 'soy', egg: 'egg', shellfish: 'shellfish', fish: 'fish' };
-const diets: Record<Diet, string> = { veg: 'vegetarian', jain: 'Jain', eggetarian: 'vegetarian and egg', nonveg: 'all diets' };
+const diets: Record<Diet, string> = { veg: 'vegetarian', jain: 'Jain', eggetarian: 'vegetarian and egg', nonveg: '' };
 function profileDescription(rules: NonNullable<BrowseMenuOut['profile_rules']>) {
-  return [diets[rules.diet], ...rules.allergens.map(allergen => `no ${allergens[allergen]}`)].join(', ');
+  return [diets[rules.diet], ...rules.allergens.map(allergen => `no ${allergens[allergen]}`)].filter(Boolean).join(', ');
 }
 
 export default function RestaurantMenu({ id }: { id: string }) {
@@ -33,9 +33,11 @@ export default function RestaurantMenu({ id }: { id: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuDialog = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
+  const recommendedRow = useRef<HTMLDivElement>(null);
   const clearFilters = () => { setQuery(''); setVegOnly(false); setSort('recommended'); };
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
   const data = resource.data;
+  const checkedFor = data?.signed_in && data.profile_rules ? profileDescription(data.profile_rules) : '';
   const hidden = data ? data.hidden_by_reason.DIET_BLOCKED + data.hidden_by_reason.ALLERGEN_BLOCKED : 0;
   // A dish can occur in both reason counts; the API does not supply the union.
   const hiddenMinimum = data ? Math.max(data.hidden_by_reason.DIET_BLOCKED, data.hidden_by_reason.ALLERGEN_BLOCKED) : 0;
@@ -96,11 +98,11 @@ export default function RestaurantMenu({ id }: { id: string }) {
     <Link href={back} className="menu-back"><Icon name="arrow-left" />Back to results</Link>
     {resource.loading ? <div><div className="menu-header-skeleton"><Skeleton label="Loading restaurant" variant="restaurant-header" /></div>{Array.from({ length: 3 }, (_, i) => <Skeleton key={i} label="Loading menu" variant="dish-card" />)}</div> : missing ? <section><h1>Restaurant not found</h1><EmptyState title="This restaurant is unavailable. Choose another place to order from." action={<Link className="button primary" href="/">Browse restaurants</Link>} /></section>
       : resource.error || !data ? <div><h1>Menu unavailable</h1><ErrorNotice message="The menu couldn't load. Check your connection and try again." /><Button variant="secondary" onClick={resource.retry}>Try again</Button></div> : <>
-        <header className="menu-restaurant-header"><FoodPhoto restaurantId={id} ratio="16 / 5" sizes="(max-width: 1200px) 100vw, 1200px" priority /><div className="menu-restaurant-description"><h1>{data.restaurant.name}</h1><p className="menu-restaurant-details"><span>{data.restaurant.cuisine}</span><RatingBadge rating={data.restaurant.rating} />{eta !== null && <span><Icon name="clock" size={16} /><span aria-hidden="true">{eta} min</span><span className="sr-only">{eta} minutes</span></span>}<span>{data.restaurant.is_open ? closingTime ? `Open until ${closingTime}` : data.restaurant.open_hours : `Closed now · ${data.restaurant.open_hours}`}</span></p></div></header>
+        <header className="menu-restaurant-header"><FoodPhoto restaurantId={id} ratio="4 / 3" sizes="(max-width: 760px) 100vw, 380px" priority /><div className="menu-restaurant-description"><h1>{data.restaurant.name}</h1><p className="menu-restaurant-details"><span>{data.restaurant.cuisine}</span><RatingBadge rating={data.restaurant.rating} />{eta !== null && <span><Icon name="clock" size={16} /><span aria-hidden="true">{eta} min</span><span className="sr-only">{eta} minutes</span></span>}<span>{data.restaurant.is_open ? closingTime ? `Open until ${closingTime}` : data.restaurant.open_hours : `Closed now · ${data.restaurant.open_hours}`}</span></p>{data.signed_in && data.profile_rules ? (checkedFor || hidden > 0) && <div className="menu-safety"><Icon name="shield-check" /><div>{checkedFor && <p>Checked for: {checkedFor}</p>}{hidden > 0 && <p>{hiddenLabel} because of your diet or allergies</p>}</div></div> : <p className="menu-guest"><Link href={signInPath(signInNext)}>Sign in</Link> to hide dishes that don&apos;t fit your diet or allergies.</p>}</div></header>
         {user && data.restaurant.deliverable === false && <div className="notice"><p>{data.restaurant.name} doesn&apos;t deliver to your address in {user.city}.</p><Link href="/">See restaurants in {user.city}</Link></div>}
-        {data.signed_in && data.profile_rules ? <div className="menu-safety"><Icon name="shield-check" /><div><p>Checked for: {profileDescription(data.profile_rules)}</p>{hidden > 0 && <p>{hiddenLabel} because of your diet or allergies</p>}</div></div> : <p className="menu-guest"><Link href={signInPath(signInNext)}>Sign in</Link> to hide dishes that don&apos;t fit your diet or allergies.</p>}
+
         <div className="menu-tools"><label className="menu-search"><span className="sr-only">Search within the menu</span><Icon name="search" /><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a dish" /></label><Chip selected={vegOnly} onClick={() => setVegOnly(value => !value)}>Veg only</Chip><label className="menu-sort"><span className="sr-only">Sort dishes</span><select value={sort} onChange={event => setSort(event.target.value)}><option value="recommended">Recommended</option><option value="rating">Rating</option><option value="price">Price low to high</option><option value="fastest">Delivery time</option></select></label></div>
-        {!filtering && recommended.length > 0 && <section className="menu-recommended" aria-labelledby="recommended-title"><h2 id="recommended-title">Recommended</h2><div className="menu-recommended-rail" tabIndex={0} aria-label="Recommended dishes">{recommended.map(dish => <DishCard key={dish.id} dish={dish} restaurant={data.restaurant} layout="row" signInNext={signInNext} />)}</div></section>}
+        {!filtering && recommended.length > 0 && <section className="menu-recommended" aria-labelledby="recommended-title"><div className="browse-section-title"><h2 id="recommended-title">Recommended</h2><RailArrows rail={recommendedRow} label="recommended dishes" /></div><div ref={recommendedRow} className="menu-recommended-rail" tabIndex={0} aria-label="Recommended dishes">{recommended.map(dish => <DishCard key={dish.id} dish={dish} restaurant={data.restaurant} layout="row" signInNext={signInNext} />)}</div></section>}
         <section className="menu-full" aria-labelledby="full-menu-title"><h2 id="full-menu-title">Full menu</h2>{!dishes.length ? <EmptyState title={data.dishes.length ? 'No dishes match your choices. Try a different menu search or turn off Veg only.' : 'No dishes are available for your current preferences. Browse another restaurant or check back later.'} action={data.dishes.length ? <Button variant="secondary" onClick={clearFilters}>Clear menu filters</Button> : <Link className="button secondary" href="/">Browse restaurants</Link>} /> : <div className="menu-layout">
           <nav className="menu-food-nav" aria-label="Foods in this menu">{foodLinks}</nav>
           <div className="menu-foods">{groups.map(group => {
@@ -109,12 +111,12 @@ export default function RestaurantMenu({ id }: { id: string }) {
             return <section key={group.id} id={group.id} className="menu-food-group" aria-labelledby={`${group.id}-title`}>
               {group.dishes.length === 1 ? <DishCard dish={group.dishes[0]} restaurant={data.restaurant} layout="row" signInNext={signInNext} headingId={`${group.id}-title`} /> : <>
                 <header className="menu-food-header"><FoodPhoto food={group.name} ratio="1 / 1" sizes="96px" /><div><div className="menu-food-name">{sameVeg && <VegMark type={group.dishes[0].veg_type} />}<h3 id={`${group.id}-title`} tabIndex={-1}>{group.name}</h3></div><p>{group.dishes.length} options</p>{commonAllergens && group.dishes[0].allergens.length > 0 && <p className="menu-allergens">Contains {group.dishes[0].allergens.map(allergen => allergens[allergen]).join(', ')}</p>}</div></header>
-                {group.dishes.map(dish => <article key={dish.id} className="menu-variant" aria-label={`${dish.name}, ${rupees(dish.price)}, rated ${dish.rating}`}><div className="menu-variant-info"><div className="menu-food-name">{!sameVeg && <VegMark type={dish.veg_type} />}<h4>{variantName(dish.name) ?? 'Regular'}</h4></div><div className="dish-card-meta"><RatingBadge rating={dish.rating} /><span><Icon name="clock" size={16} />{dish.eta_minutes} min</span>{dish.spice_level >= 3 && <span><Icon name="flame" size={16} />{dish.spice_level === 3 ? 'Spicy' : dish.spice_level === 4 ? 'Very spicy' : 'Extra hot'}</span>}</div>{!commonAllergens && dish.allergens.length > 0 && <p className="menu-allergens">Contains {dish.allergens.map(allergen => allergens[allergen]).join(', ')}</p>}</div><div className="menu-variant-action"><Price value={dish.price} /><DishAction dish={dish} isOpen={data.restaurant.is_open} deliverable={data.restaurant.deliverable} signInNext={signInNext} /></div></article>)}
+                {group.dishes.map(dish => <article key={dish.id} className="menu-variant" aria-label={`${dish.name}, ${rupees(dish.price)}, rated ${dish.rating}`}><div className="menu-variant-info"><div className="menu-food-name">{!sameVeg && <VegMark type={dish.veg_type} />}<h4>{variantName(dish.name) ?? dish.name}</h4></div><div className="dish-card-meta"><RatingBadge rating={dish.rating} /><span><Icon name="clock" size={16} />{dish.eta_minutes} min</span>{dish.spice_level >= 3 && <span><Icon name="flame" size={16} />{dish.spice_level === 3 ? 'Spicy' : dish.spice_level === 4 ? 'Very spicy' : 'Extra hot'}</span>}</div>{!commonAllergens && dish.allergens.length > 0 && <p className="menu-allergens">Contains {dish.allergens.map(allergen => allergens[allergen]).join(', ')}</p>}</div><div className="menu-variant-action"><Price value={dish.price} /><DishAction dish={dish} isOpen={data.restaurant.is_open} deliverable={data.restaurant.deliverable} signInNext={signInNext} /></div></article>)}
               </>}
             </section>;
           })}</div>
         </div>}</section>
-        {groups.length > 0 && <button ref={menuButton} className={`button primary menu-mobile-button ${count > 0 ? 'menu-mobile-button--with-cart' : ''}`} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><Icon name="sliders" />Menu</button>}
+        {groups.length > 0 && <button ref={menuButton} className={`button primary menu-mobile-button ${count > 0 ? 'menu-mobile-button--with-cart' : ''}`} aria-expanded={menuOpen} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><Icon name="chef-hat" />Menu</button>}
         {menuOpen && <div className="menu-dialog-backdrop" onClick={event => { if (event.target === event.currentTarget) setMenuOpen(false); }}><div ref={menuDialog} className="menu-dialog" role="dialog" aria-modal="true" aria-labelledby="menu-dialog-title"><div className="browse-section-title"><h2 id="menu-dialog-title">Menu</h2><Button variant="text" aria-label="Close menu" onClick={() => setMenuOpen(false)}><Icon name="close" /></Button></div><nav aria-label="Choose a food">{foodLinks}</nav></div></div>}
       </>}
     {user && count > 0 && cart && <div className="browse-cart-bar"><Link href="/cart"><strong>{count} {count === 1 ? 'item' : 'items'} · {rupees(cart.total)}</strong><span>View cart<Icon name="chevron-right" /></span></Link></div>}
