@@ -125,7 +125,7 @@ describe('Genie through the real HTTP MCP app', () => {
     expect(event(events, 'mode')?.mode).toBe(mode);
     expect(event(events, 'options')?.options.length).toBeGreaterThan(0);
     expect(event(events, 'options')!.options.every(row => !/chicken biryani/i.test(row.dish.name))).toBe(true);
-    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toContain('No chicken biryani is sold in Delhi.');
+    expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).toContain("I couldn't find chicken biryani in Delhi.");
     expect(event(events, 'error')).toBeUndefined();
   });
   it.each(['POST', 'GET', 'DELETE'])('accepts an eval bearer on %s /api/chat', async method => {

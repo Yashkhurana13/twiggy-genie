@@ -1,5 +1,5 @@
 import { readAnswer } from './confirm';
-import { emptySearchReply, alreadySaidUnavailable } from './search-reply';
+import { alternativeSearchReply, emptySearchReply, alreadySaidUnavailable, requestedSearchName } from './search-reply';
 import { basicParse } from './basic-parse';
 import type { SavedDish } from './conversation';
 import type { TurnTools } from './local-tools';
@@ -24,7 +24,10 @@ export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Pr
   if (tools.ended) return;
   const text = words[tools.state.language];
   if (!rows.length) {
-    if (!alreadySaidUnavailable(tools.state.searchFeedback, tools.replies)) tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);
+    if (!alreadySaidUnavailable(tools.state.searchFeedback, tools.replies)
+      && !(tools.lastAlternatives.length && alternativeSearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language, tools.settings.text))) {
+      tools.say(emptySearchReply(tools.state.searchFeedback, tools.settings.profile.city, tools.state.language) ?? text.none);
+    }
     rows = tools.lastAlternatives;
     if (!rows.length) return;
   }
@@ -65,6 +68,7 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
     parsedText = tools.cart.items.length ? 'view cart' : '';
   }
   const request = basicParse(parsedText);
+  if (request.query) request.query = requestedSearchName(request.query) ?? request.query;
   const swap = /^swap (?:the )?(.+?) for (.+?)[.!]?$/i.exec(text);
   if (swap && !request.replace_query) {
     request.intent = 'change_cart'; request.replace_query = swap[1]; request.query = swap[2];
@@ -118,7 +122,7 @@ export async function basicMode(tools: TurnTools, text: string): Promise<void> {
     tools.askUser({ question: tools.lines.question, choices: [] }); return;
   }
   const { query, cuisine, min_spice, max_spice, max_price, max_eta_minutes } = request;
-  const filters = Object.fromEntries(Object.entries({ query, cuisine, min_spice, max_spice, max_price, max_eta_minutes }).filter(([, value]) => value !== undefined));
+  const filters = Object.fromEntries(Object.entries({ query, cuisine: query && cuisine === 'Biryani' ? undefined : cuisine, min_spice, max_spice, max_price, max_eta_minutes }).filter(([, value]) => value !== undefined));
   const rows = await search(tools, filters);
   if (rows.length && (request.choice === 'any' || rows.length === 1)) { await choose(tools, rows[0], request.quantity ?? 1); return; }
   await showSearchOptions(tools, rows);

@@ -340,6 +340,14 @@ export async function searchRestaurants(p: Profile, f: SearchInput): Promise<Sea
       result.relax_filter = 'query';
     }
   }
+  if (originalQuery && result.reason && !result.reason.includes('after excluding')) {
+    const sold = rows.some(({ dish, restaurant }) => textRank(dish, restaurant, originalQuery) > 0);
+    if (sold && !/are closed\./.test(result.reason)) {
+      result.reason = `Matching '${originalQuery}' dishes in ${p.city} are blocked by your search limits.`;
+    } else if (!sold && /^No matching dishes are available/.test(result.reason)) {
+      result.reason = `No ${originalQuery} is sold in ${p.city}. Ask the user whether to try a different dish.`;
+    }
+  }
   return result;
 }
 

@@ -29,7 +29,7 @@ describe('empty-search alternatives', () => {
     const s = setup(args => !args.query);
     await s.tools.call('search_restaurants', { query: 'chicken biryani' });
     s.tools.say('Chicken soup is not available.'); await showSearchOptions(s.tools, []);
-    expect(s.events.some(event => event.type === 'text' && /No chicken biryani/.test(event.text))).toBe(true);
+    expect(s.events.some(event => event.type === 'text' && /couldn't find chicken biryani/.test(event.text))).toBe(true);
   });
   it.each(['english', 'hinglish', 'hindi'] as const)('gives three alternatives distinct, grounded reasons in %s', async language => {
     const s = setup(() => true); s.state.language = language;
@@ -79,7 +79,7 @@ describe('empty-search alternatives', () => {
     await basicMode(s.tools, 'chicken biryani');
     const spoken = s.events.filter(event => event.type === 'text').map(event => event.text).join(' ');
     expect(spoken).toContain('chicken biryani'); expect(spoken).toContain('Delhi');
-    expect(spoken).toMatch(language === 'hindi' ? /नहीं/ : language === 'hinglish' ? /nahi/ : /No/);
+    expect(spoken).toMatch(language === 'hindi' ? /नहीं/ : language === 'hinglish' ? /nahi/ : /couldn't find/);
     const options = s.events.find(event => event.type === 'options');
     expect(options?.type === 'options' && options.options[0].dish.name).toBe('Veg Biryani');
     expect(s.call.mock.calls.every(([name]) => name === 'search_restaurants')).toBe(true);

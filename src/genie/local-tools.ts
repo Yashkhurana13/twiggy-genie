@@ -17,7 +17,7 @@ import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './reply-text';
 import { dropInventedFilters } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
-import { partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
+import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, withoutSearchEcho } from './search-reply';
 import { containsName, knownSearchName, normalName, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 
@@ -280,6 +280,10 @@ export class TurnTools {
 
   private async execute(name: string, original: Record<string, unknown>, source: 'model' | 'basic'): Promise<unknown> {
     await this.settings.guard();
+    if (name === 'add_to_cart' && this.lastAlternatives.length) {
+      await showSearchOptions(this, []);
+      return { shown: this.state.options.length };
+    }
     const args = { ...original };
     let reducedQuantity = false;
     if (ruleTools.has(name)) {
@@ -387,7 +391,7 @@ export class TurnTools {
       }
       this.settings.emit({ type: 'tool_end', id, label, ok: true, detail });
       addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}` });
-      if (found?.dishes.length && partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language)) {
+      if (found?.dishes.length && this.state.searchFeedback?.reason) {
         await showSearchOptions(this, this.lastSearch);
       }
       return result;
@@ -479,6 +483,8 @@ export class TurnTools {
     this.state.options = rows;
     trimDishes(this.state, this.cart);
     this.say((this.lastSearch.length ? partialSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language) : null)
+      ?? ((this.lastSearch.length || this.lastAlternatives.length) && !alreadySaidUnavailable(this.state.searchFeedback, this.replies)
+        ? alternativeSearchReply(this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text) : null)
       ?? this.displayCopy(parsed.message, this.lines.picks));
     this.settings.emit({ type: 'options', options: rows }); this.output = true; this.spoken = true; this.ended = true;
     return { shown: rows.length };
