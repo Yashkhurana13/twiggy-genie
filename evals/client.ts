@@ -10,7 +10,7 @@ const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
   z.object({ type: z.literal('options'), options: z.array(z.object({ dish: DishOut, restaurant: RestaurantOut, eta_minutes: z.number(), reason: z.string() })) }),
   z.object({ type: z.literal('question'), question: z.string(), choices: z.array(z.string()) }),
-  z.object({ type: z.literal('preview'), preview: PreviewOut, stage: z.enum(['first', 'second']) }),
+  z.object({ type: z.literal('preview'), preview: PreviewOut, stage: z.enum(['first', 'second']), bill: z.string() }),
   z.object({ type: z.literal('cart'), cart: CartOut }), z.object({ type: z.literal('order'), order: OrderOut }),
   z.object({ type: z.literal('mode'), mode: z.enum(['ai', 'basic']), model: z.string().nullable(), usage: z.object({ input_tokens: z.number().nonnegative(), output_tokens: z.number().nonnegative(), steps: z.number().nonnegative() }).optional() }),
   z.object({ type: z.literal('error'), message: z.string() }), z.object({ type: z.literal('done') }),

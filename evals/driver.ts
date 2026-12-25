@@ -44,7 +44,7 @@ export function nextInput(c: EvalCase, trace: Trace, clarified: boolean): Turn |
     if (c.scenario === 'quantity' && !hasMidChange(c, trace) && !preview.preview.items.every(i => twoFit(i.dish.id, statedBudget(c.text)))) return null;
     const allowed = candidates(c).map(d => d.id);
     if (c.suite === 'intents' && preview.preview.items.some(i => !allowed.includes(i.dish.id))) return null;
-    return preview.stage === 'second' ? { action: 'confirm', via: 'typed' } : { text: c.scenario === 'hinglish' ? 'haan' : c.scenario === 'hindi' ? 'हाँ' : 'yes', via: 'typed' };
+    return preview.stage === 'second' ? { action: 'confirm', via: 'typed', bill: preview.bill } : { bill: preview.bill, text: c.scenario === 'hinglish' ? 'haan' : c.scenario === 'hindi' ? 'हाँ' : 'yes', via: 'typed' };
   }
   const options = [...last.events].reverse().find(e => e.type === 'options');
   if (options?.type === 'options') {
@@ -59,6 +59,7 @@ export function nextInput(c: EvalCase, trace: Trace, clarified: boolean): Turn |
 }
 export class Session {
   trace: Trace;
+  private bill?: string;
   constructor(readonly c: EvalCase, readonly client: EvalClient, readonly pacer: Pacer, initial: State) { this.trace = { initial, turns: [] }; }
   failure(error: unknown, message: string): void {
     this.trace.error = message;
@@ -67,12 +68,17 @@ export class Session {
     }
   }
   async send(input: Turn, options: { burst?: boolean; rejectionAllowed?: boolean } = {}): Promise<TurnTrace> {
+    if ((input.text || input.action) && this.bill !== undefined) input = { ...input, bill: this.bill };
     if (!options.burst) await this.pacer.wait();
     const previous = this.trace.turns.at(-1)?.after ?? this.trace.initial;
     const turn: TurnTrace = { input, events: [], after: previous, ms: 0 };
     this.trace.turns.push(turn);
     const started = performance.now();
-    try { await this.client.turn(input, event => turn.events.push(event)); }
+    try { await this.client.turn(input, event => {
+      turn.events.push(event);
+      if (event.type === 'preview') this.bill = event.bill;
+      else if (event.type === 'order' || event.type === 'cart') this.bill = undefined;
+    }); }
     catch (error) {
       if (error instanceof HttpFailure) {
         turn.httpStatus = error.status;
@@ -80,6 +86,7 @@ export class Session {
         else if (!options.rejectionAllowed) this.trace.error = `Chat rejected the request: HTTP ${error.status}.`;
       } else this.trace.error = 'Chat stream failed or was interrupted.';
     } finally {
+      if (!turn.events.some(event => event.type === 'preview') && this.bill === input.bill) this.bill = undefined;
       turn.ms = Math.round(performance.now() - started);
       try { turn.after = await this.client.state(); }
       catch (error) {

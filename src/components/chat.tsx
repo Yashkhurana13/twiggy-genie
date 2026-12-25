@@ -11,7 +11,6 @@ import Cart from './cart';
 import OrderCard from './order-card';
 
 import ChatMessage, { type Message } from './chat-message';
-import type { Confirmation } from './confirmation';
 import useChatScroll from './use-chat-scroll';
 const subscribeCapabilities = () => () => {};
 const unavailableOnServer = () => false;
@@ -74,7 +73,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           }
           if (value.options.length) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'options', options: value.options } }); }
           if (value.question) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'question', ...value.question } }); }
-          if (value.preview) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview } }); }
+          if (value.preview && 'bill' in value.preview && typeof value.preview.bill === 'string') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview, bill: value.preview.bill } }); }
           if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
           currentTurn.current = turn; setActiveTurn(turn);
           setMessages(restored); setCart(value.cart);
@@ -134,6 +133,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       setError('Tap the button to confirm this total. A typed or spoken yes won’t place this order.');
       return;
     }
+    if (input.text && confirmation) input = { ...input, bill: confirmation.bill };
+    let confirmedPreview = confirmation && input.bill === confirmation.bill && (input.action === 'confirm' || (!input.action && readAnswer(input.text ?? '') === 'yes')) ? confirmation.preview : null;
     running.current = true; setBusy(true); setError(''); setNotice(''); setSignInNeeded(false);
     followReply();
     stopListening(); stopSpeech(); setSpeaking(false);
@@ -161,9 +162,17 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     try {
       for await (const event of streamTurn(input, { signal: abort.signal, mock })) {
         if (abort.signal.aborted) break;
-        if (event.type === 'cart') setCart(event.cart);
-        else if (event.type === 'preview') setCart(event.preview);
-        else if (event.type === 'order') { updateOrder(event.order); setOrderTurn(turn); setCart(null); }
+        if (event.type === 'cart') { setCart(event.cart); confirmedPreview = null; }
+        else if (event.type === 'preview') { setCart(event.preview); confirmedPreview = null; }
+        else if (event.type === 'order') {
+          const placed = confirmedPreview && event.order.id !== order?.id && event.order.status === 'PLACED'
+            && event.order.total === confirmedPreview.total && event.order.address === confirmedPreview.address
+            && event.order.items.length === confirmedPreview.items.length
+            && confirmedPreview.items.every(item => event.order.items.some(ordered => ordered.dish_id === item.dish.id && ordered.quantity === item.quantity && ordered.unit_price === item.dish.price && ordered.line_total === item.line_total));
+          updateOrder(event.order); setOrderTurn(turn);
+          if (placed) setCart(null);
+          confirmedPreview = null;
+        }
         else if (event.type === 'mode') setMode(event.mode);
         else if (event.type === 'options') setUnavailableDishes([]);
         else if (event.type === 'error') showError(event.message);
@@ -222,12 +231,12 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     }
     finally { running.current = false; setBusy(false); }
   }
-  function cartAction(action: 'confirm' | 'reject') {
+  function cartAction(action: 'confirm' | 'reject', bill: string) {
     setDrawer(false);
-    void send({ action, via: 'typed' });
+    void send({ action, bill, via: 'typed' });
   }
-  const confirmation = messages.reduce<Confirmation | null>((latest, message) =>
-    message.turn === activeTurn && message.event?.type === 'preview' ? message.event : latest, null);
+  const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
+  const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
   const latestOptions = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'options' ? message : latest, undefined);
   const offeredDishIds = latestOptions?.event?.type === 'options'
     ? latestOptions.event.options.map(option => option.dish.id).filter(id => !unavailableDishes.includes(id)) : [];
@@ -255,7 +264,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>
-              {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
+              {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id) || (message.event?.type === 'preview' && message.id !== latestPreview?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
               {order && orderTurn === turn.id && <OrderCard order={order} onChange={updateOrder} disabled={busy || mock} track={!mock && !signInNeeded} onSignInRequired={showSignIn} />}
               {busy && turn.id === activeTurn && <div className="waiting-message" role="status"><span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span><span>Genie is on it…</span></div>}
             </div>

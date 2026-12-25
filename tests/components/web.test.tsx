@@ -55,13 +55,13 @@ describe('chat', () => {
   it('restores the waiting preview on reload and sends its confirmation', async () => {
     const original = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
-      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Dosa please' }, { role: 'assistant', text: 'Ready to confirm?' }], options: [], preview: { preview: { ...cart, address: 'MG Road', confirmation_id: 'saved-private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }, cart, order: null });
+      if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Dosa please' }, { role: 'assistant', text: 'Ready to confirm?' }], options: [], preview: { preview: { ...cart, address: 'MG Road', confirmation_id: 'saved-private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first', bill: 'saved-bill' }, cart, order: null });
       return original(url, init);
     });
     render(<Chat />);
     await screen.findByText('Dosa please');
     fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
-    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'saved-bill' })); await done();
   });
   it.each([
     { question: 'Your cart has items from Dosa stall. Replace them with Another kitchen?', choices: ['Yes, replace them', 'No, keep my cart'] },
@@ -113,12 +113,12 @@ describe('chat', () => {
     expect((choose as HTMLButtonElement).disabled).toBe(true);
     await done(); fireEvent.click(choose);
     await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: 'D0001', via: 'typed' }));
-    await emit({ type: 'cart', cart }, { type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_BUDGET'] }, stage: 'second' });
+    await emit({ type: 'cart', cart }, { type: 'preview', bill: 'screen-bill', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_BUDGET'] }, stage: 'second' });
     expect(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' })).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText(/Tap the button to confirm/)).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Check your order' })).getByText('No delivery fees or taxes.')).toBeTruthy();
     await done(); fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹343' }));
-    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' }));
     await done();
   });
   it('answers a clarification, cancels a preview and labels Basic mode', async () => {
@@ -126,9 +126,9 @@ describe('chat', () => {
     await emit({ type: 'mode', mode: 'basic', model: null }, { type: 'question', question: 'What sounds good?', choices: ['Dosa', 'Rice'] }); await done();
     expect(screen.getByText('Basic mode')).toBeTruthy(); fireEvent.click(screen.getByRole('button', { name: 'Dosa' }));
     await waitFor(() => expect(turnBody).toEqual({ text: 'Dosa', via: 'typed' }));
-    await emit({ type: 'preview', preview: { ...cart, address: 'MG Road', confirmation_id: 'id', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }); await done();
+    await emit({ type: 'preview', bill: 'screen-bill', preview: { ...cart, address: 'MG Road', confirmation_id: 'id', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] }, stage: 'first' }); await done();
     fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Cancel preview' }));
-    await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed' })); await done();
+    await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed', bill: 'screen-bill' })); await done();
   });
   it('opens a keyboard accessible cart drawer and restores focus on Escape', async () => {
     render(<Chat />);
@@ -227,6 +227,14 @@ describe('voice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     expect(Microphone.latest.lang).toBe('hi-IN');
   });
+  it('sends a spoken amendment with the bill shown in this tab', async () => {
+    vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />); await send();
+    await emit({ type: 'preview', bill: 'voice-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }); await done();
+    fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+    await act(async () => Microphone.latest.onresult?.({ results: [[{ transcript: 'make it two' }]] }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(turnBody).toEqual({ text: 'make it two', via: 'voice', bill: 'voice-bill' })); await done();
+  });
   it('reads decision questions aloud while keeping listening off', async () => {
     vi.stubGlobal('SpeechSynthesisUtterance', Utterance);
     const synthesis = { speaking: false, pending: false, cancel: vi.fn(), speak: vi.fn() };
@@ -238,7 +246,7 @@ describe('voice', () => {
   });
   it('keeps a spoken yes out of the second confirmation and leaves its tap button ready', async () => {
     vi.stubGlobal('SpeechRecognition', Microphone); render(<Chat />); await send();
-    await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
+    await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
     fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
     await act(async () => Microphone.latest.onresult?.({ results: [[{ transcript: 'haan' }]] }));
     const requests = vi.mocked(fetch).mock.calls.length;
@@ -368,7 +376,7 @@ describe('chat app feedback', () => {
     { reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] as const, reason: 'This order is above ₹2,000 and your usual budget.' },
   ])('makes the second confirmation explicit for $reasons', async ({ reasons, reason }) => {
     render(<Chat />); await send();
-    await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: [...reasons] } });
+    await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: true, reasons: [...reasons] } });
     const preview = screen.getByRole('region', { name: 'Check your order' });
     expect(within(preview).getByRole('heading', { name: 'One more yes for ₹2,340' })).toBeTruthy();
     expect(within(preview).getByText(reason)).toBeTruthy();
@@ -376,7 +384,7 @@ describe('chat app feedback', () => {
     const confirm = within(preview).getByRole('button', { name: 'Yes, order for ₹2,340' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
     await done(); fireEvent.click(confirm);
-    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' }));
     await done();
   });
   it('preserves the reading position until the user asks for new messages', async () => {
@@ -403,12 +411,12 @@ describe('chat app feedback', () => {
   });
   it('keeps a desktop cart confirmation connected to the current preview', async () => {
     render(<Chat />); await send();
-    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
     const cartPanel = screen.getByRole('complementary', { name: 'Live cart' });
     const confirm = within(cartPanel).getByRole('button', { name: 'Confirm order' });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
     await done(); fireEvent.click(confirm);
-    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' })); await done();
     expect(within(cartPanel).queryByRole('button', { name: 'Confirm order' })).toBeNull();
   });
   it('omits the footer from the chat screen', () => {
@@ -541,7 +549,7 @@ describe('reply follow behavior', () => {
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     fireEvent.click(screen.getByRole('button', { name: /Choose Mysore/ }));
     await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: dish.id, via: 'typed' }));
-    await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
+    await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
     expect(log.scrollTop).toBe(820);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
     const preview = screen.getByRole('region', { name: 'Check your order' });
@@ -550,7 +558,7 @@ describe('reply follow behavior', () => {
     await done();
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     fireEvent.click(within(preview).getByRole('button', { name: 'Confirm order' }));
-    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' }));
     await emit({ type: 'order', order }); await done();
     expect(log.scrollTop).toBe(1400);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
@@ -666,7 +674,7 @@ it('subdues earlier options while leaving still-offered dishes usable', async ()
   await emit({ type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'Quick and spicy' }] }); await done();
   const choose = screen.getByRole('button', { name: /Choose Mysore/ }) as HTMLButtonElement;
   fireEvent.click(choose);
-  await emit({ type: 'preview', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }); await done();
+  await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: false, reasons: [] } }); await done();
   expect(choose.closest('.option-list')?.classList.contains('previous-options')).toBe(true);
   expect(choose.disabled).toBe(false);
   fireEvent.click(choose);
@@ -718,13 +726,13 @@ it('retains a partial reply and draft after a lost connection, then accepts anot
 
 it('requires the second confirmation button even when a typed yes is sent', async () => {
   render(<Chat />); await send();
-  await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
+  await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
   const requests = vi.mocked(fetch).mock.calls.length;
   fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'yes' } }); fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
   expect(screen.getByRole('alert').textContent).toContain('Tap the button');
   expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
   fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹2,340' }));
-  await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+  await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' })); await done();
 });
 
 
@@ -785,7 +793,7 @@ it('keeps a chat draft if starting a new chat finds an expired session', async (
 
 it('keeps a second confirmation ready for a tap after the server reports a busy conversation', async () => {
   render(<Chat />); await send();
-  await emit({ type: 'preview', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
+  await emit({ type: 'preview', bill: 'screen-bill', stage: 'second', preview: { ...cart, total: 2340, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: true, reasons: ['ABOVE_2000'] } }); await done();
   const confirm = within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Yes, order for ₹2,340' }) as HTMLButtonElement;
   fireEvent.click(confirm);
   await emit({ type: 'error', message: 'I’m still finishing your last message. Please wait a moment and try again.' }); await done();
@@ -795,5 +803,80 @@ it('keeps a second confirmation ready for a tap after the server reports a busy 
   expect(screen.getByRole('alert').textContent).toContain('Tap the button');
   expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
   fireEvent.click(confirm);
-  await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed' })); await done();
+  await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' })); await done();
+});
+
+
+describe('bill binding and order cart state', () => {
+  const preview = (bill = 'bill-one', stage: 'first' | 'second' = 'first'): Extract<GenieEvent, { type: 'preview' }> => ({
+    type: 'preview', bill, stage,
+    preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600000).toISOString(), needs_acknowledgement: stage === 'second', reasons: [] },
+  });
+  it('sends the latest displayed bill with typed amendments, then omits it without a preview', async () => {
+    render(<Chat />); await send(); await emit(preview()); await done();
+    fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'make it two' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(turnBody).toEqual({ text: 'make it two', via: 'typed', bill: 'bill-one' }));
+    await emit({ type: 'text', text: 'What else?' }); await done();
+    await send();
+    expect(turnBody).toEqual({ text: 'spicy dosa', via: 'typed' }); await done();
+  });
+  it('disables an older card even if two previews arrive in the same turn', async () => {
+    render(<Chat />); await send(); await emit(preview('old'), preview('fresh')); await done();
+    const cards = screen.getAllByRole('region', { name: 'Check your order' });
+    expect((within(cards[0]).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(cards[1]).getByRole('button', { name: 'Confirm order' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'fresh' })); await done();
+  });
+  it('uses the refreshed stage code after a stale card is rejected by the server', async () => {
+    render(<Chat />); await send(); await emit(preview()); await done();
+    const old = screen.getByRole('region', { name: 'Check your order' });
+    fireEvent.click(within(old).getByRole('button', { name: 'Confirm order' }));
+    await emit({ type: 'text', text: 'Please check the fresh bill.' }, preview('stage-two', 'second')); await done();
+    expect((within(old).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Live cart' })).getByRole('button', { name: 'Yes, order for ₹343' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'stage-two' })); await done();
+  });
+  it('sends the card code for a drawer rejection', async () => {
+    render(<Chat />); await send(); await emit(preview()); await done();
+    fireEvent.click(screen.getByRole('button', { name: /Open cart/ }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel preview' }));
+    await waitFor(() => expect(turnBody).toEqual({ action: 'reject', via: 'typed', bill: 'bill-one' })); await done();
+  });
+  it.each(['PLACED', 'CANCELLED'] as const)('keeps a populated cart when an old order is %s', async status => {
+    render(<Chat />); await send(); await emit({ type: 'cart', cart }, { type: 'order', order: { ...order, status } }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
+    expect(within(screen.getByRole('complementary', { name: 'Live cart' })).getByText(dish.name)).toBeTruthy();
+    await send(); await emit({ type: 'cart', cart: { ...cart, items: [], total: 0 } }, { type: 'order', order }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 0 items' })).toBeTruthy();
+  });
+  it.each(['button', 'typed'] as const)('clears a newly placed order after a %s confirmation', async method => {
+    render(<Chat />); await send(); await emit(preview()); await done();
+    if (method === 'button') fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
+    else {
+      fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'yes' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    }
+    await emit({ type: 'order', order }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 0 items' })).toBeTruthy();
+  });
+  it('keeps the cart when a displayed bill is followed by a tracking request', async () => {
+    render(<Chat />); await send(); await emit(preview()); await done();
+    fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'track my order' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await emit({ type: 'order', order }); await done();
+    expect(screen.getByRole('button', { name: 'Open cart, 1 item' })).toBeTruthy();
+  });
+});
+
+
+it('does not restore actionable confirmation controls from a saved preview without a bill', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '/api/chat' && !init?.method) return Response.json({ messages: [{ role: 'user', text: 'Legacy saved chat' }], options: [], question: null, preview: { stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: '2099-01-01T00:00:00Z', needs_acknowledgement: false, reasons: [] } }, cart, order: null });
+    return original(url, init);
+  });
+  render(<Chat />); await screen.findByText('Legacy saved chat');
+  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull();
+  await send(); expect(turnBody).toEqual({ text: 'spicy dosa', via: 'typed' }); await done();
 });
