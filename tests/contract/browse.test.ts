@@ -50,7 +50,15 @@ describe('public browsing over HTTP', () => {
     expectPublic(menu);
   });
 
-  it.each(['/api/browse?unknown=1', '/api/browse?__proto__=x', '/api/browse?q=a&q=b', '/api/browse?veg_only=maybe', '/api/browse?min_rating=', '/api/browse?max_eta_minutes=1.5', '/api/browse?q=' + 'a'.repeat(101), '/api/browse/R001?unknown=1'])('rejects unsupported or malformed query parameters: %s', async path => {
+  it('ignores the __proto__ query parameter over HTTP', async () => {
+    // Next.js drops __proto__ query parameters before the route sees them.
+    const response = await fetch(new URL('/api/browse?__proto__=x', url));
+    const baseline = await fetch(new URL('/api/browse', url));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(await baseline.json());
+  });
+
+  it.each(['/api/browse?unknown=1', '/api/browse?constructor=x', '/api/browse?q=a&q=b', '/api/browse?veg_only=maybe', '/api/browse?min_rating=', '/api/browse?max_eta_minutes=1.5', '/api/browse?q=' + 'a'.repeat(101), '/api/browse/R001?unknown=1'])('rejects unsupported or malformed query parameters: %s', async path => {
     const response = await fetch(new URL(path, url));
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
