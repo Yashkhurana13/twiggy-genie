@@ -1,21 +1,55 @@
 'use client';
-import { Suspense, useEffect, type ReactNode } from 'react';
+import { Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useStore, useGenieSession } from './store';
 import Chat from './chat';
 import styles from './shell.module.css';
-import navStyles from './shell-navigation.module.css';
+import { CITIES } from '@/core/types';
+import { Icon } from './icons';
+import { ToastHost } from './ui';
 
-function NavIcon({ name }: { name: 'home' | 'genie' | 'orders' | 'cart' | 'account' }) {
-  const paths = {
-    home: 'm3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9',
-    genie: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z',
-    orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2V3Zm3 5h6m-6 4h6',
-    cart: 'M3 4h2l2 12h11l3-9H6M9 20h.1M17 20h.1',
-    account: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a8 6 0 0 1 16 0v2',
-  };
-  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+function DeliveryLocation() {
+  const { user } = useStore();
+  const params = useSearchParams();
+  const router = useRouter();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const city = CITIES.find(city => city === params.get('city')) ?? CITIES[0];
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open]);
+  if (user) return <Link className={styles.location} href="/account" aria-label={`Deliver to ${user.addressText}, ${user.city}`}><Icon name="pin" /><span><small>Deliver to</small><strong>{user.addressText || user.city}</strong></span><Icon name="chevron-down" size={16} /></Link>;
+  return <div className={styles.locationPicker} ref={container} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }} onKeyDown={event => {
+    if (event.key === 'Escape') { event.preventDefault(); setOpen(false); trigger.current?.focus(); }
+  }}>
+    <button ref={trigger} type="button" className={styles.location} aria-label={`Change city, ${city}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(value => !value)} onKeyDown={event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
+    }}><Icon name="pin" /><span><small>Your city</small><strong>{city}</strong></span><Icon name="chevron-down" size={16} /></button>
+    {open && <div ref={menu} id={id} className={styles.cityMenu} role="menu" aria-label="Choose your city" onKeyDown={event => {
+      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')];
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === 'ArrowDown' ? (index + 1) % items.length : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length : event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : -1;
+      if (next >= 0) { event.preventDefault(); items[next]?.focus(); }
+    }}>{CITIES.map(option => <button key={option} type="button" role="menuitemradio" aria-checked={city === option} tabIndex={city === option ? 0 : -1} onClick={() => {
+      setOpen(false); trigger.current?.focus(); router.push(`/?city=${encodeURIComponent(option)}`);
+    }}>{option}{city === option && <Icon name="check" size={16} />}</button>)}</div>}
+  </div>;
+}
+
+function CartBadge({ count }: { count: number }) {
+  return count > 0 ? <span key={count} className={styles.cartBadge} aria-label={`${count} items`}>{count}</span> : null;
 }
 
 function HeaderSearch() {
@@ -33,7 +67,7 @@ function HeaderSearch() {
     if (search) next.set('q', search);
     const query = [...next].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     router.push(query ? `/?${query}` : '/');
-  }}><label className="sr-only" htmlFor="site-search">Search food or restaurants</label><input key={q} id="site-search" name="q" type="search" defaultValue={q} placeholder="Search for a dish or restaurant" maxLength={100} /><button className="text-button" type="submit">Search</button></form>;
+  }}><label className="sr-only" htmlFor="site-search">Search food or restaurants</label><input key={q} id="site-search" name="q" type="search" defaultValue={q} placeholder="Search for a dish or restaurant" maxLength={100} /><button className="text-button" type="submit" aria-label="Search"><Icon name="search" /></button></form>;
 }
 
 function QueryActions() {
@@ -53,20 +87,28 @@ export default function Shell({ children }: { children: ReactNode }) {
   const current = (path: string) => pathname === path || (path !== '/' && pathname.startsWith(`${path}/`)) ? 'page' as const : undefined;
   const count = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
   const account = user ? '/account' : signInPath();
-  return <div className={`${styles.frame} ${navStyles.navigation} ${genieOpen ? styles.withGenie : ''}`}>
+  return <div className={`${styles.frame} ${genieOpen ? styles.withGenie : ''}`}>
     <Suspense><QueryActions /></Suspense>
     <div className={styles.page}>
       <a className="skip-link" href="#main">Skip to content</a>
       <header className={styles.header}>
         <Link href="/" className={styles.wordmark} aria-label="Twiggy home">twiggy</Link>
+        <Suspense><DeliveryLocation /></Suspense>
         <Suspense><HeaderSearch /></Suspense>
-        <button className={`button genie-button ${styles.askGenie}`} onClick={() => openGenie()}><NavIcon name="genie" />Ask Genie</button>
-        <nav className={styles.desktopNav} aria-label="Main navigation"><Link href="/" aria-current={current('/')}>Home</Link><Link href="/orders" aria-current={current('/orders')}>Orders</Link><Link href="/cart" aria-current={current('/cart')}>Cart{count > 0 && <span aria-label={`${count} items`}>{count}</span>}</Link><Link href={account} aria-current={current(user ? '/account' : '/signin')}>{ready && user ? 'Account' : 'Sign in'}</Link></nav>
+        <button className={`button genie-button ${styles.askGenie}`} aria-label="Ask Genie" onClick={() => openGenie()}><Icon name="spark" /><span className={styles.askLabel}>Ask Genie</span></button>
+        <nav className={styles.desktopNav} aria-label="Main navigation"><Link href="/orders" aria-current={current('/orders')}><Icon name="receipt" />Orders</Link><Link href="/cart" aria-current={current('/cart')}><Icon name="bag" />Cart<CartBadge count={count} /></Link><Link className={styles.accountLink} href={account} aria-current={current(user ? '/account' : '/signin')}><Icon name="user" />{ready && user ? 'Account' : 'Sign in'}</Link></nav>
       </header>
       <div className={styles.content}>{children}</div>
-      <footer className={styles.footer}>Preview release. Payments and deliveries are simulated.</footer>
-      <nav className={styles.bottomBar} aria-label="Mobile navigation"><Link className={navStyles.mobileItem} href="/" aria-current={current('/')}><NavIcon name="home" /><span>Home</span></Link><button className={navStyles.mobileItem} onClick={() => openGenie()} aria-expanded={genieOpen}><NavIcon name="genie" /><span>Genie</span></button><Link className={navStyles.mobileItem} href="/orders" aria-current={current('/orders')}><NavIcon name="orders" /><span>Orders</span></Link><Link className={navStyles.mobileItem} href="/cart" aria-current={current('/cart')}><NavIcon name="cart" /><span>Cart{count > 0 ? ` (${count})` : ''}</span></Link><Link className={navStyles.mobileItem} href={account} aria-current={current(user ? '/account' : '/signin')}><NavIcon name="account" /><span>Account</span></Link></nav>
+      <footer className={styles.footer}><span className={styles.wordmark}>twiggy</span><nav aria-label="Footer navigation"><Link href="/">Home</Link><Link href="/orders">Orders</Link><Link href="/credits">Photo credits</Link></nav><p>Photos show the kind of food, not the exact plate.</p><p>Preview release. Payments and deliveries are simulated.</p></footer>
+      <nav className={styles.bottomBar} aria-label="Mobile navigation">
+        <Link className={styles.mobileItem} href="/" aria-current={current('/')}><Icon name="home" /><span>Home</span></Link>
+        <Link className={styles.mobileItem} href="/orders" aria-current={current('/orders')}><Icon name="receipt" /><span>Orders</span></Link>
+        <button className={`${styles.mobileItem} ${styles.mobileGenie}`} onClick={() => openGenie()} aria-expanded={genieOpen}><Icon name="spark" /><span>Genie</span></button>
+        <Link className={styles.mobileItem} href="/cart" aria-label={count > 0 ? `Cart (${count})` : 'Cart'} aria-current={current('/cart')}><Icon name="bag" /><span>Cart</span><span className={styles.mobileBadge} aria-hidden="true"><CartBadge count={count} /></span></Link>
+        <Link className={styles.mobileItem} href={account} aria-current={current(user ? '/account' : '/signin')}><Icon name="user" /><span>Account</span></Link>
+      </nav>
     </div>
+    <ToastHost />
     <Chat key={`${epoch}-${mock}`} mock={mock} />
   </div>;
 }

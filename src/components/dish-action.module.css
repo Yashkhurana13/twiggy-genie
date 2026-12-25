@@ -1,6 +1,8 @@
-.action { display:flex; flex-direction:column; align-items:start; gap:8px; max-width:100%; }
-.error { color:var(--danger); font-size:14px; margin:0; max-width:30ch; overflow-wrap:anywhere; }
-.closed { color:var(--muted); padding-block:10px; }
-.overlay { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:20px; background:rgb(43 27 51 / .45); overflow-y:auto; }
-.dialog { width:min(440px,100%); padding:28px; border-radius:16px; background:var(--white); box-shadow:0 16px 64px rgb(43 27 51 / .2); overflow-wrap:anywhere; }
-.buttons { display:flex; flex-wrap:wrap; gap:12px; }
+.action { display:flex; flex-direction:column; align-items:start; gap:var(--s2); max-width:100%; }
+.action .add { width:var(--add-width); height:var(--add-height); min-height:var(--add-height); padding:var(--s2) var(--s4); background:var(--surface); color:var(--veg); border:1px solid var(--line); border-radius:var(--r-sm); box-shadow:var(--shadow-2); }
+.error { color:var(--danger); font:var(--type-small); margin:0; max-width:30ch; overflow-wrap:anywhere; }
+.closed { color:var(--ink-2); padding-block:var(--s2); font:var(--type-small); }
+.overlay { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:var(--s5); background:var(--overlay); overflow-y:auto; }
+.dialog { width:min(var(--dialog-width),100%); padding:var(--s5); border-radius:var(--r-lg); background:var(--surface); box-shadow:var(--shadow-3); overflow-wrap:anywhere; }
+.buttons { display:flex; flex-wrap:wrap; gap:var(--s3); }
+@media(hover:hover) and (pointer:fine) { .action .add:hover:not(:disabled) { background:var(--veg-soft); } }

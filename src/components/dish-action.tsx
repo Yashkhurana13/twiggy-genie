@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import type { DishOut } from '@/core/schemas';
 import { ApiError } from '@/lib/chat-client';
 import { useStore } from './store';
-import { QuantityStepper } from './ui';
+import { Button, QuantityStepper } from './ui';
 import styles from './dish-action.module.css';
 
 function ReplacementDialog({ restaurantName, onReplace, onKeep }: { restaurantName: string; onReplace(): void; onKeep(): void }) {
@@ -87,8 +87,8 @@ function DishActionForUser({ dish, isOpen, signInNext }: { dish: Pick<DishOut, '
   };
   return <div className={styles.action} aria-busy={pending} aria-describedby={error ? errorId : undefined}>
     {!isOpen ? <span className={styles.closed}>Closed now</span> : quantity > 0 && user
-      ? <QuantityStepper quantity={quantity} label={dish.name} disabled={pending || !ready} onChange={next => void change(next)} />
-      : <button className="button secondary" aria-label={`Add ${dish.name}`} disabled={pending || !ready} onClick={() => void change(1)}>Add</button>}
+      ? <QuantityStepper quantity={quantity} label={dish.name} disabled={!ready} busy={pending} onChange={next => void change(next)} />
+      : <Button variant="secondary" size="small" className={styles.add} aria-label={`Add ${dish.name}`} busy={pending} disabled={!ready} onClick={() => void change(1)}>ADD</Button>}
     {error && <p id={errorId} className={styles.error} role="alert">{error}</p>}
     {replacement !== null && <ReplacementDialog restaurantName={cart?.restaurant?.name ?? 'another restaurant'} onReplace={() => void change(replacement, true)} onKeep={() => setReplacement(null)} />}
   </div>;

@@ -391,7 +391,7 @@ it.each([{ name: 'signin', page: <SignIn demoAccount={DEMO_ACCOUNT} /> }, { name
   expect(outsideBox()).not.toMatch(/demo/i);
   if (demoBox) expect(demoBox.textContent).toContain('demo@twiggy.example');
   for (const input of container.querySelectorAll('input')) expect(input.value).not.toMatch(/demo/i);
-  expect(screen.getByRole('contentinfo').textContent).toBe('Preview release. Payments and deliveries are simulated.');
+  expect(screen.getByRole('contentinfo').textContent).toContain('Preview release. Payments and deliveries are simulated.');
   fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
   expect(outsideBox()).not.toMatch(/demo/i);
 });
