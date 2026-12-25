@@ -244,7 +244,8 @@ describe('Genie local tools and checked replies', () => {
     const event = s.events.find(e => e.type === 'options');
     expect(event?.type === 'options' && event.options).toHaveLength(1);
     expect(JSON.stringify(s.events)).not.toContain('99999');
-    expect(warning.mock.calls.flat().every(value => typeof value === 'object' && Object.keys(value).join() === 'reason')).toBe(true);
+    expect(warning).toHaveBeenCalled();
+    for (const [value] of warning.mock.calls) expect(JSON.parse(value)).toEqual({ level: 'warn', event: 'model.error' });
     warning.mockRestore();
     expect(s.tools.ended).toBe(true);
   });
@@ -304,7 +305,7 @@ describe('Genie local tools and checked replies', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     s.tools.say('Order placed.');
     expect(s.events).not.toContainEqual({ type: 'text', text: 'Order placed.' });
-    expect(warn).toHaveBeenCalledWith({ reason: 'No order exists.' }); warn.mockRestore();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ level: 'warn', event: 'model.error' })); warn.mockRestore();
   });
   it.each([
     ['production', undefined, false], ['production', '1', true], ['development', undefined, true],
@@ -312,7 +313,12 @@ describe('Genie local tools and checked replies', () => {
     vi.stubEnv('NODE_ENV', environment); vi.stubEnv('GENIE_DEBUG', debug);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     setup().tools.say('Costs ₹99999.');
-    expect(warning).toHaveBeenCalledWith(includeSentence ? { reason: 'Unknown price.', sentence: 'Costs ₹99999.' } : { reason: 'Unknown price.' });
+    expect(warning).toHaveBeenCalledWith(JSON.stringify({ level: 'warn', event: 'model.error' }));
+    if (includeSentence) expect(warning).toHaveBeenCalledWith({ reason: 'Unknown price.', sentence: 'Costs ₹99999.' });
+    else {
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warning.mock.calls)).not.toContain('Costs ₹99999.');
+    }
   });
   it('checks the full saved diet intersection before adding', async () => {
     const s = setup(); s.state.rules.diets = ['veg', 'jain'];

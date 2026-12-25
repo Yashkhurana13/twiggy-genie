@@ -26,7 +26,7 @@ async function handlePost(request: Request): Promise<Response> {
   const id = requestId(request);
   const respond = (response: Response) => {
     response.headers.set('x-request-id', id);
-    if (response.status >= 400 && response.status < 500) log('warn', 'mcp.error', { route: '/mcp', status: response.status }, id);
+    if (response.status >= 400 && response.status < 500 && response.status !== 401) log('warn', 'mcp.error', { route: '/mcp', status: response.status }, id);
     return cors(response);
   };
   try {

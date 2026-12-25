@@ -47,9 +47,12 @@ export async function openSpeech(text: string, options: VoiceEnvironment = {}): 
   signal?.throwIfAborted();
   const key = env.GOOGLE_GENERATIVE_AI_API_KEY;
   if (!key?.trim()) return null;
-  for (const model of ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts']) {
+  const deadline = Date.now() + 7000;
+  for (const model of ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview']) {
     if (!available(model, now)) continue;
-    const request = attempt(signal, 5000);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const request = attempt(signal, Math.min(3000, remaining));
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     const cancel = () => { void reader?.cancel().catch(() => {}); };
     request.signal.addEventListener('abort', cancel, { once: true });
@@ -59,7 +62,7 @@ export async function openSpeech(text: string, options: VoiceEnvironment = {}): 
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, signal: request.signal,
         body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } } }),
       }));
-      checkResponse(response);
+      await checkResponse(response, request);
       if (!response.body) throw new Error('Empty voice stream.');
       reader = response.body.getReader();
       const events = audioEvents(reader);

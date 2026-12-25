@@ -36,27 +36,94 @@ describe('streamed Gemini speech', () => {
     expect(String(fetch.mock.calls[1][0])).toContain('/gemini-3.8-flash-tts:');
   });
 
-  it('returns null without a key or after both providers fail', async () => {
+  it('returns null without a key or after all three models fail', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 500 }));
     expect(await openSpeech('Hello.', { env: {}, fetch })).toBeNull(); expect(fetch).not.toHaveBeenCalled();
-    expect(await openSpeech('Hello.', { env, fetch })).toBeNull(); expect(fetch).toHaveBeenCalledTimes(2);
+    expect(await openSpeech('Hello.', { env, fetch })).toBeNull(); expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it('rests 429 models until Retry-After and 5xx models for fifteen seconds', async () => {
     let time = 0;
-    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'retry-after': '90' } })).mockResolvedValueOnce(new Response(null, { status: 502 })).mockImplementation(async () => response(event([1, 2])));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'retry-after': '90' } })).mockResolvedValueOnce(new Response(null, { status: 502 })).mockResolvedValueOnce(new Response(null, { status: 502 })).mockImplementation(async () => response(event([1, 2])));
     const opts = { env, fetch, now: () => time };
     expect(await openSpeech('Hello.', opts)).toBeNull();
-    time = 14_999; expect(await openSpeech('Hello.', opts)).toBeNull(); expect(fetch).toHaveBeenCalledTimes(2);
+    time = 14_999; expect(await openSpeech('Hello.', opts)).toBeNull(); expect(fetch).toHaveBeenCalledTimes(3);
     time = 15_000; expect(await pcm(await openSpeech('Hello.', opts))).toEqual([1, 2]); expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-tts:');
     time = 90_000; await pcm(await openSpeech('Hello.', opts)); expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-lite-tts:');
+  });
+
+  it('uses Gemini RetryInfo for speech model cooldowns', async () => {
+    let time = 0;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '33s' }] } }, { status: 429 }))
+      .mockImplementation(async () => response(event([1, 2])));
+    const options = { env, fetch, now: () => time };
+    await pcm(await openSpeech('Hello.', options));
+    time = 32_999; await pcm(await openSpeech('Hello.', options));
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-tts:');
+    time = 33_000; await pcm(await openSpeech('Hello.', options));
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-lite-tts:');
+  });
+
+  it('keeps the 429 cooldown when a speech quota body stalls until the first-audio deadline', async () => {
+    vi.useFakeTimers(); let time = 0; const cancel = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 429 }))
+      .mockImplementation(async () => response(event([1, 2])));
+    const options = { env, fetch, now: () => time };
+    const pending = openSpeech('Hello.', options);
+    await vi.advanceTimersByTimeAsync(3000); await pcm(await pending);
+    expect(cancel).toHaveBeenCalledOnce();
+    time = 59_999; await pcm(await openSpeech('Hello.', options));
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-tts:');
+    time = 60_000; await pcm(await openSpeech('Hello.', options));
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain('/gemini-3.8-flash-lite-tts:');
   });
 
   it('deadlines cover the wait for first audio even when fetch has completed', async () => {
     vi.useFakeTimers(); let upstream: AbortSignal | undefined; const cancelled = vi.fn();
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementationOnce(async (_url, init) => { upstream = init?.signal as AbortSignal; return new Response(new ReadableStream({ cancel: cancelled })); }).mockImplementation(async () => response(event([1, 2])));
-    const pending = openSpeech('Hello.', { env, fetch }); await vi.advanceTimersByTimeAsync(5000);
+    const pending = openSpeech('Hello.', { env, fetch }); await vi.advanceTimersByTimeAsync(3000);
     expect(await pcm(await pending)).toEqual([1, 2]); expect(upstream?.aborted).toBe(true); expect(cancelled).toHaveBeenCalled();
+  });
+
+  it('tries the preview model third with the same request and audio format', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(response(event([9, 10])));
+    expect(await pcm(await openSpeech('Hello.', { env, fetch }))).toEqual([9, 10]);
+    expect(fetch.mock.calls.map(([url]) => String(url).split('/models/')[1].split(':')[0])).toEqual([
+      'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview',
+    ]);
+    expect(fetch.mock.calls.map(([, init]) => init?.body)).toEqual(Array(3).fill(fetch.mock.calls[0][1]?.body));
+  });
+
+  it('returns browser fallback by seven seconds with a three second first-audio limit per model', async () => {
+    vi.useFakeTimers();
+    const cancelled = [vi.fn(), vi.fn(), vi.fn()];
+    const signals: AbortSignal[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      signals.push(init!.signal as AbortSignal);
+      return new Response(new ReadableStream({ cancel: cancelled[signals.length - 1] }));
+    });
+    let result: ReadableStream<Uint8Array> | null | undefined;
+    const pending = openSpeech('Hello.', { env, fetch }).then(value => { result = value; });
+    await vi.advanceTimersByTimeAsync(2999); expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3000); expect(fetch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(999); expect(result).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1); await pending; expect(result).toBeNull();
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    for (const cancel of cancelled) expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps playing after the first-audio and overall startup deadlines', async () => {
+    vi.useFakeTimers();
+    const fetch: typeof globalThis.fetch = async () => response(event([1, 2]) + event([3, 4]));
+    const stream = await openSpeech('Hello.', { env, fetch });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await pcm(stream)).toEqual([1, 2, 3, 4]);
   });
 
   it('cancelling playback aborts the upstream request', async () => {
@@ -105,6 +172,6 @@ describe('streamed Gemini speech', () => {
     await reader.read();
     await expect(reader.read()).rejects.toThrow('Voice stream unavailable.');
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain(privateData);
-    expect(vi.mocked(console.warn).mock.calls[0][0]).toEqual({ provider: 'google', model: 'gemini-3.8-flash-lite-tts', status: null });
+    expect(JSON.parse(vi.mocked(console.warn).mock.calls[0][0])).toEqual({ level: 'warn', event: 'voice.error', provider: 'google', model: 'gemini-3.8-flash-lite-tts', status: 'SyntaxError' });
   });
 });

@@ -16,7 +16,7 @@ const statuses: Partial<Record<ErrorCode, number>> = {
 
 function errorResponse(req: Request, code: ErrorCode | 'INTERNAL_ERROR', message: string, nextStep: string, status: number, unexpected?: ReturnType<typeof errorFields>): Response {
   const id = requestId(req);
-  log(unexpected === undefined ? 'warn' : 'error', 'http.error', {
+  if (status !== 401) log(unexpected === undefined ? 'warn' : 'error', 'http.error', {
     route: '/api', ...(unexpected === undefined ? { code, status } : unexpected),
   }, id);
   return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store', 'x-request-id': id } });
@@ -51,7 +51,7 @@ export function route(handler: RouteHandler): RouteHandler {
       if (response.status >= 400) {
         const id = requestId(req);
         response.headers.set('x-request-id', id);
-        log('warn', 'http.error', { route: '/api', status: response.status }, id);
+        if (response.status !== 401) log('warn', 'http.error', { route: '/api', status: response.status }, id);
       }
       return response;
     } catch (error) {

@@ -3,6 +3,7 @@ import { dynamicTool, jsonSchema, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { MenuOut } from '@/core/catalogue';
 import { AppError } from '@/core/errors';
+import { log } from '@/lib/log';
 import { checkDish, mergeRules } from '@/core/guardrails';
 import { CartOut, OrderOut, PreviewOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
@@ -159,7 +160,8 @@ export class TurnTools {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
       return text;
     }
-    console.warn({ reason: check.reason, ...(process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1' ? { sentence: text } : {}) });
+    log('warn', 'model.error');
+    if (process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1') console.warn({ reason: check.reason, sentence: text });
     if (optionReason) return fallback;
     if (check.reason === claimReasons.privateDetails) this.blockedReply = 'address';
     if (check.reason === claimReasons.cart) this.blockedReply = 'cart';

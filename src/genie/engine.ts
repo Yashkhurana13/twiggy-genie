@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { streamText, isStepCount, type LanguageModel, type ModelMessage } from 'ai';
 import { AppError } from '@/core/errors';
+import { errorFields, log } from '@/lib/log';
 import { checkDish } from '@/core/guardrails';
 import { usualOrders } from '@/core/orders';
 import { reserveLimits, releaseLimits } from '@/core/rate-limit';
@@ -57,8 +58,7 @@ export async function* runTurn(profile: Profile, input: Turn, environment?: Turn
   const reportError = (error: unknown) => {
     if (loggedError) return;
     loggedError = true;
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-    console.warn(JSON.stringify({ name: error instanceof Error ? error.name : 'UnknownError', ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}) }));
+    log('warn', 'model.error', errorFields(error));
   };
   const emit = (event: GenieEvent) => { queue.push(event); wake?.(); wake = undefined; };
   const work = executeTurn(profile, input, { ...environment, origin: environment?.origin ?? process.env.APP_URL ?? 'http://127.0.0.1:3000', signal }, emit, reportError)

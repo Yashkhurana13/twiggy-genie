@@ -56,7 +56,7 @@ describe('voice transcription', () => {
     });
     expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toBe('Dosa please');
     expect(models).toEqual(['whisper-large-v3', 'whisper-large-v3-turbo', 'gemini-3.1-flash-lite']);
-    for (const [entry] of vi.mocked(console.warn).mock.calls) expect(Object.keys(entry).sort()).toEqual(['model', 'provider', 'status']);
+    for (const [entry] of vi.mocked(console.warn).mock.calls) expect(JSON.parse(entry)).toMatchObject({ level: 'warn', event: 'voice.error', provider: 'groq', status: 503 });
   });
 
   it('skips missing keys and returns VOICE_UNAVAILABLE when all providers fail', async () => {
@@ -107,6 +107,41 @@ describe('voice transcription', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
     time = duration; await transcribe(audio, 'audio/webm', 'en-IN', options);
     expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ['GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 33_000],
+    ['GenerateRequestsPerDayPerProjectPerModel-FreeTier', 3_600_000],
+  ])('reads Gemini transcription quota details for %s', async (quotaId, duration) => {
+    let time = 0;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ error: {
+      message: 'private transcription payload', details: [
+        { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '33s' },
+        { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId }] },
+      ],
+    } }, { status: 429 })).mockImplementation(async () => Response.json({ candidates: [{ content: { parts: [{ text: 'Dosa' }] } }] }));
+    const options = { env: { GOOGLE_GENERATIVE_AI_API_KEY: 'key' }, fetch, now: () => time };
+    await expect(transcribe(audio, 'audio/webm', 'en-IN', options)).rejects.toMatchObject({ code: 'VOICE_UNAVAILABLE' });
+    time = duration - 1;
+    await expect(transcribe(audio, 'audio/webm', 'en-IN', options)).rejects.toMatchObject({ code: 'VOICE_UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    time = duration; expect(await transcribe(audio, 'audio/webm', 'en-IN', options)).toBe('Dosa');
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain('private transcription payload');
+  });
+
+  it('keeps the default 429 cooldown after a Gemini transcription quota body times out', async () => {
+    vi.useFakeTimers(); let time = 0; const cancel = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 429 }))
+      .mockImplementation(async () => Response.json({ candidates: [{ content: { parts: [{ text: 'Dosa' }] } }] }));
+    const options = { env: { GOOGLE_GENERATIVE_AI_API_KEY: 'key' }, fetch, now: () => time };
+    const pending = expect(transcribe(audio, 'audio/webm', 'en-IN', options)).rejects.toMatchObject({ code: 'VOICE_UNAVAILABLE' });
+    await vi.advanceTimersByTimeAsync(8000); await pending;
+    expect(cancel).toHaveBeenCalledOnce();
+    time = 59_999;
+    await expect(transcribe(audio, 'audio/webm', 'en-IN', options)).rejects.toMatchObject({ code: 'VOICE_UNAVAILABLE' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    time = 60_000; expect(await transcribe(audio, 'audio/webm', 'en-IN', options)).toBe('Dosa');
   });
 
   it('times out after eight seconds, aborts the request, and rests it for fifteen seconds', async () => {

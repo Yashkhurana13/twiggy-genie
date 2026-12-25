@@ -82,7 +82,9 @@ describe('voice routes with real authentication and storage', () => {
 
   it('reads legacy conversations without speech as silent', async () => {
     const { token, profile } = await caller();
-    await db.insert(conversations).values({ user_id: profile.userId, known_facts: {} });
+    await db.update(conversations).set({ known_facts: {} }).where(eq(conversations.user_id, profile.userId));
+    const [legacy] = await db.select().from(conversations).where(eq(conversations.user_id, profile.userId));
+    expect(legacy.known_facts).not.toHaveProperty('speech');
     expect((await readConversation(profile.userId)).speech).toBe('');
     expect((await speak(request('voice/speak', token), context)).status).toBe(204);
     expect(freshConversation().speech).toBe('');

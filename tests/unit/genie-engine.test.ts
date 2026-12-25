@@ -1300,7 +1300,8 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     const events = await collect({ text: 'kuch chahiye', via: 'typed' }, fake.model);
     expect(events.filter(e => e.type === 'text').map(e => e.text).join(' ')).not.toMatch(/Order placed|99999/);
     expect(events.some(e => e.type === 'text' && e.text.includes('batayein'))).toBe(true);
-    expect(warn).toHaveBeenCalledWith({ reason: 'No order exists.' });
+    expect(warn).toHaveBeenCalledWith(JSON.stringify({ level: 'warn', event: 'model.error' }));
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/Order placed|99999/);
   });
   it('previews a real cart change even when the model forgets', async () => {
     state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
@@ -1335,13 +1336,13 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const failure = Object.assign(new Error('Private user data must never be logged'), { name: 'ProviderFailure', code: 'BUSY' });
     await collect({ text: 'spicy food', via: 'typed' }, scriptedModel([{ fail: failure }]).model);
-    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ name: 'ProviderFailure', code: 'BUSY' }));
+    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ level: 'warn', event: 'model.error', status: 'UnknownError' }));
   });
   it('logs metadata only when a turn ends before reaching a model', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const events = await collect({ choose_dish_id: 'unseen', via: 'typed' }, scriptedModel([]).model);
     expect(events.some(event => event.type === 'error')).toBe(true);
-    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ name: 'AppError', code: 'INVALID_INPUT' }));
+    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ level: 'warn', event: 'model.error', status: 'AppError', code: 'INVALID_INPUT' }));
   });
   it('logs an automatic preview failure without its message or user data', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1354,7 +1355,7 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     const fake = scriptedModel([{ calls: [{ name: 'add_to_cart', input: { dish_id: dish.id, quantity: 1 } }] }, { text: 'Here you go.' }]);
     const events = await collect({ text: 'add the dish', via: 'typed' }, fake.model);
     expect(events.some(event => event.type === 'error')).toBe(true);
-    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ name: 'AppError', code: 'OVER_MAX_TOTAL' }));
+    expect(warning).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ level: 'warn', event: 'model.error', status: 'AppError', code: 'OVER_MAX_TOTAL' }));
   });
   it('silences AI SDK provider warnings including thoughtSignature on the server', async () => {
     const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
