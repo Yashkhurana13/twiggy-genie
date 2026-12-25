@@ -288,7 +288,7 @@ describe('Genie in the page frame', () => {
     await frame(<><Orders /><ReadCart /></>); await screen.findByText('No orders yet'); await startTurn();
     const preview = { ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] };
     await emit({ type: 'preview', bill: 'bill', stage: 'first', preview }, { type: 'done' });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+    fireEvent.click(screen.getByRole('button', { name: /Place order · ₹/ }));
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/chat' && init?.method === 'POST')).toHaveLength(2));
     const pending = deferred<Response>(); orders = [order]; serverCart = { ...cart, items: [{ ...cart.items[0], quantity: 2, line_total: 686 }], total: 686 };
     vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? pending.promise : url === '/api/orders' ? Response.json(orders) : original(url, init));

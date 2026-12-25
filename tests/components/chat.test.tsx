@@ -80,6 +80,24 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it.each([
+  ['Something spicy under ₹300', 'mysore-masala-dosa'],
+  ['Quick South Indian breakfast', 'idli-sambar'],
+  ['Light and healthy lunch', 'quinoa-salad'],
+  ['Sweet after dinner', 'gulab-jamun'],
+])('sends the suggestion text from the %s photo card', async (text, photo) => {
+  await mount();
+  expect(screen.getByText('Speaks English, हिन्दी and Hinglish')).toBeTruthy();
+  const suggestion = screen.getByRole('button', { name: text });
+  expect(suggestion.querySelector('img')?.getAttribute('src')).toBe(`/food/${photo}-800.webp`);
+  fireEvent.click(suggestion);
+  await waitFor(() => expect(emit).toBeTypeOf('function'));
+  const request = vi.mocked(fetch).mock.calls.find(([url, init]) => url === '/api/chat' && init?.method === 'POST');
+  expect(JSON.parse(request![1]!.body as string)).toEqual({ text, via: 'typed' });
+  expect(screen.getByRole('log').textContent).toContain(text);
+  await reply({ type: 'done' });
+});
+
 it('answers no and closes only the order cancellation dialog on the first Escape, then closes Genie on the second', async () => {
   class Events extends EventTarget { close = vi.fn(); }
   vi.stubGlobal('EventSource', Events);

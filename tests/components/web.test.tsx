@@ -85,7 +85,7 @@ describe('chat', async () => {
     });
     await render(<Chat />);
     await screen.findByText('Dosa please');
-    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: /Place order · ₹/ }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'saved-bill' })); await done();
   });
   it.each([
@@ -393,7 +393,7 @@ describe('development fixture', async () => {
       await waitFor(() => expect((option as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(option);
       const preview = await screen.findByRole('region', { name: 'Check your order' });
-      const confirm = within(preview).getByRole('button', { name: 'Confirm order' });
+      const confirm = within(preview).getByRole('button', { name: /Place order · ₹/ });
       await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(confirm); await screen.findByText('That’s the sample journey. No real order was sent.');
       expect(container.textContent).not.toMatch(/demo/i);
@@ -417,21 +417,21 @@ describe('chat app feedback', async () => {
   it('removes the welcome and suggestions as soon as the first message is sent', async () => {
     await render(<Chat />);
     expect(screen.getByRole('heading', { name: 'What do you feel like eating?' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Help me pick dinner' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Light and healthy lunch' })).toBeTruthy();
     await send();
     expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Help me pick dinner' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Light and healthy lunch' })).toBeNull();
     await done();
     expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
   });
   it('shows a waiting message in the conversation before the first server event', async () => {
     await render(<Chat />); await send();
     const log = screen.getByRole('log');
-    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    expect(within(log).getByRole('status').textContent).toContain('Genie is looking');
     await emit({ type: 'tool_start', id: 'search', label: 'Finding dinner' });
-    expect(within(log).getByRole('status').textContent).toContain('Genie is on it');
+    expect(within(log).getByRole('status').textContent).toContain('Genie is looking');
     await done();
-    expect(within(log).queryByText(/Genie is on it/)).toBeNull();
+    expect(within(log).queryByText(/Genie is looking/)).toBeNull();
   });
   it('explains Basic mode when a basic mode event arrives', async () => {
     await render(<Chat />); await send();
@@ -483,11 +483,11 @@ describe('chat app feedback', async () => {
     await render(<Chat />); await send();
     await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
     const cartPanel = screen.getAllByRole('region', { name: 'Check your order' }).at(-1)!;
-    const confirm = within(cartPanel).getByRole('button', { name: 'Confirm order' });
+    const confirm = within(cartPanel).getByRole('button', { name: /Place order · ₹/ });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
     await done(); fireEvent.click(confirm);
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' })); await done();
-    expect((within(cartPanel).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(cartPanel).getByRole('button', { name: /Place order · ₹/ }) as HTMLButtonElement).disabled).toBe(true);
   });
   it('leaves footer ownership to the root frame', async () => {
     await render(<Chat />); expect(screen.queryByRole('contentinfo')).toBeNull();
@@ -627,7 +627,7 @@ describe('reply follow behavior', async () => {
     expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(log.clientHeight);
     await done();
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
-    fireEvent.click(within(preview).getByRole('button', { name: 'Confirm order' }));
+    fireEvent.click(within(preview).getByRole('button', { name: /Place order · ₹/ }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' }));
     await emit({ type: 'order', order }); await done();
     expect(log.scrollTop).toBe(1400);
@@ -895,16 +895,16 @@ describe('bill binding and order cart state', async () => {
   it('disables an older card even if two previews arrive in the same turn', async () => {
     await render(<Chat />); await send(); await emit(preview('old'), preview('fresh')); await done();
     const cards = screen.getAllByRole('region', { name: 'Check your order' });
-    expect((within(cards[0]).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(within(cards[1]).getByRole('button', { name: 'Confirm order' }));
+    expect((within(cards[0]).getByRole('button', { name: /Place order · ₹/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(cards[1]).getByRole('button', { name: /Place order · ₹/ }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'fresh' })); await done();
   });
   it('uses the refreshed stage code after a stale card is rejected by the server', async () => {
     await render(<Chat />); await send(); await emit(preview()); await done();
     const old = screen.getByRole('region', { name: 'Check your order' });
-    fireEvent.click(within(old).getByRole('button', { name: 'Confirm order' }));
+    fireEvent.click(within(old).getByRole('button', { name: /Place order · ₹/ }));
     await emit({ type: 'text', text: 'Please check the fresh bill.' }, preview('stage-two', 'second')); await done();
-    expect((within(old).getByRole('button', { name: 'Confirm order' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(old).getByRole('button', { name: /Place order · ₹/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(within(screen.getAllByRole('region', { name: 'Check your order' }).at(-1)!).getByRole('button', { name: 'Yes, order for ₹343' }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'stage-two' })); await done();
   });
@@ -922,7 +922,7 @@ describe('bill binding and order cart state', async () => {
   });
   it.each(['button', 'typed'] as const)('clears a newly placed order after a %s confirmation', async method => {
     await render(<Chat />); await send(); await emit(preview()); await done();
-    if (method === 'button') fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: 'Confirm order' }));
+    if (method === 'button') fireEvent.click(within(screen.getByRole('region', { name: 'Check your order' })).getByRole('button', { name: /Place order · ₹/ }));
     else {
       fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'yes' } });
       fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
@@ -947,6 +947,6 @@ it('does not restore actionable confirmation controls from a saved preview witho
     return original(url, init);
   });
   await render(<Chat />); await screen.findByText('Legacy saved chat');
-  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Place order · ₹/ })).toBeNull();
   await send(); expect(turnBody).toEqual({ text: 'spicy dosa', via: 'typed' }); await done();
 });
