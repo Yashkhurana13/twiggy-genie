@@ -32,7 +32,7 @@ let unavailable: string;
 const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => url === '/api/orders' && init?.method === 'POST');
 function Shared() { const store = useStore(); return <><button onClick={() => store.setCart({ ...cart, total: 686 })}>Genie changes cart</button><output data-testid="total">{store.cart?.total ?? 'empty'}</output></>; }
 async function mount(page = <Cart />) { const view = render(<StoreProvider>{page}<Shared /></StoreProvider>); await waitFor(() => expect(screen.getByTestId('total').textContent).not.toBe('empty')); return view; }
-async function review() { fireEvent.click(await screen.findByRole('button', { name: 'Review order' })); await screen.findByRole('region', { name: 'Review your order' }); }
+async function review() { fireEvent.click(await screen.findByRole('button', { name: /^Review order · ₹/ })); await screen.findByRole('region', { name: 'Review your order' }); }
 function error(code: string) { return Response.json({ error: { code, message: code, next_step: 'Review again.' } }, { status: 409 }); }
 beforeEach(() => {
   installDialogSupport();
@@ -79,7 +79,7 @@ it.each([
   expect(document.activeElement).toBe(heading);
   expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   view.rerender(<StoreProvider><Cart /><Shared /></StoreProvider>);
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
   expect(screen.getByRole('button', { name: 'Yes, order for ₹2,345' })).toBeTruthy();
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
   expect(focus).toHaveBeenCalledTimes(1);
@@ -99,19 +99,19 @@ it.each(['Genie', 'quantity', 'other tab', 'focus'])('throws the bill away on a 
   if (source === 'focus') { serverCart = { ...cart, total: 400 }; await act(async () => window.dispatchEvent(new Event('focus'))); }
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Review your order' })).toBeNull());
   expect(posts()).toHaveLength(0); expect(await screen.findByText(/Review your order again/)).toBeTruthy();
-  if (source === 'quantity') await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review order' })));
+  if (source === 'quantity') await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Review order · ₹/ })));
 });
 it('rejects a pending preview if the cart changed before its response', async () => {
   let finish!: (response: Response) => void;
   previewResponse = () => new Promise(resolve => { finish = resolve; });
-  await mount(); fireEvent.click(await screen.findByRole('button', { name: 'Review order' }));
+  await mount(); fireEvent.click(await screen.findByRole('button', { name: /^Review order · ₹/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Genie changes cart' }));
   await act(async () => finish(Response.json(preview)));
-  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Place order · ₹/ })).toBeNull();
 });
 it('sends the exact acknowledgement total only from the second confirmation button', async () => {
   preview = { ...preview, total: 2345, needs_acknowledgement: true, reasons: ['ABOVE_2000', 'ABOVE_BUDGET'] };
-  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
   expect(posts()).toHaveLength(0); expect(screen.getByText('This order is above ₹2,000 and your usual budget.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Yes, order for ₹2,345' }));
   await waitFor(() => expect(posts()).toHaveLength(1));
@@ -119,7 +119,7 @@ it('sends the exact acknowledgement total only from the second confirmation butt
 });
 it('double tapping Confirm sends one request and success reads the shared cart', async () => {
   let finish!: (response: Response) => void; place = () => new Promise(resolve => { finish = resolve; });
-  await mount(); await review(); const button = screen.getByRole('button', { name: 'Confirm order' });
+  await mount(); await review(); const button = screen.getByRole('button', { name: /^Place order · ₹/ });
   fireEvent.click(button); fireEvent.click(button); expect(posts()).toHaveLength(1);
   expect(JSON.parse(posts()[0][1]!.body as string)).toEqual({ confirmation_id: preview.confirmation_id });
   serverCart = { ...cart, items: [], total: 0 };
@@ -129,7 +129,7 @@ it('double tapping Confirm sends one request and success reads the shared cart',
 it('keeps items added while the order reply is delayed and navigates before the cart read finishes', async () => {
   let finishOrder!: (response: Response) => void, finishCart!: (response: Response) => void;
   place = () => new Promise(resolve => { finishOrder = resolve; });
-  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
   serverCart = { ...cart, items: [{ ...cart.items[0], dish: { ...cart.items[0].dish, id: 'D0002', name: 'Fresh idli' } }], total: 343 };
   fireEvent.click(screen.getByRole('button', { name: 'Genie changes cart' }));
   const original = vi.mocked(fetch).getMockImplementation()!;
@@ -151,27 +151,27 @@ it('hides ordered items when the post-order cart read fails', async () => {
   await mount(); await review();
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/cart' ? new Response('', { status: 503 }) : original(url, init));
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
   await waitFor(() => expect(nav.push).toHaveBeenCalledWith('/orders/O1'));
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Cart items' })).toBeNull());
   expect(screen.getByTestId('total').textContent).toBe('empty');
 });
 it('does not retry a lost confirmation and links to orders without calling it a failure', async () => {
   place = async () => { throw new TypeError('Failed to fetch'); };
-  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
+  await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
   expect(await screen.findByText("We couldn't confirm whether your order went through. Check your orders before trying again.")).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Check your orders' }).getAttribute('href')).toBe('/orders');
-  expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull(); expect(posts()).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: /^Place order · ₹/ })).toBeNull(); expect(posts()).toHaveLength(1);
   expect(screen.getByTestId('total').textContent).toBe('343');
 });
 it.each(['CONFIRMATION_EXPIRED', 'CART_CHANGED', 'CONFIRMATION_USED', 'CONFIRMATION_INVALID'])('discards %s and keeps the cart for a new review', async code => {
-  place = async () => error(code); await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: 'Confirm order' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm order' })).toBeNull());
+  place = async () => error(code); await mount(); await review(); fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^Place order · ₹/ })).toBeNull());
   expect(screen.getByText(/Review your order again/)).toBeTruthy(); expect(screen.getByTestId('total').textContent).toBe('343'); expect(posts()).toHaveLength(1);
 });
 it('expires the bill before sending a confirmation', async () => {
   preview.expires_at = new Date(Date.now() - 1).toISOString(); await mount();
-  fireEvent.click(await screen.findByRole('button', { name: 'Review order' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Review order · ₹/ }));
   expect(await screen.findByText(/expired.*Review your order again/)).toBeTruthy(); expect(posts()).toHaveLength(0);
 });
 it('uses a safe dialog before clearing and returns focus on Escape', async () => {
@@ -337,12 +337,12 @@ it('shows a recoverable cart load error', async () => {
   render(<StoreProvider><Cart /></StoreProvider>);
   expect(await screen.findByText('Couldn’t load your cart. Try again.')).toBeTruthy();
   vi.mocked(fetch).mockImplementation(original); fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-  expect(await screen.findByRole('button', { name: 'Review order' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /^Review order · ₹/ })).toBeTruthy();
 });
 it('does not discard a bill just because an unchanged cart was refreshed', async () => {
   await mount(); await review(); await act(async () => window.dispatchEvent(new Event('focus')));
   expect(screen.getByRole('region', { name: 'Review your order' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm order' })); await waitFor(() => expect(posts()).toHaveLength(1));
+  fireEvent.click(screen.getByRole('button', { name: /^Place order · ₹/ })); await waitFor(() => expect(posts()).toHaveLength(1));
 });
 it('shows the saved profile limits even when no extra order limits are present', async () => {
   serverCart = { ...cart, rules: { diets: [], allergens: [], max_total: null } }; await mount();
@@ -372,14 +372,16 @@ it('keeps quantity changes queued when another change is requested during a pend
   expect(fetch).toHaveBeenCalledWith('/api/cart/items/D0001', expect.objectContaining({ method: 'PATCH', body: '{"quantity":2}' }));
 });
 
-it('replaces the summary with one bill total, keeps items visible and moves focus back', async () => {
+it('shows one reviewed bill, keeps items visible and moves focus back', async () => {
   await mount(); await review();
-  expect(screen.getAllByText('Total')).toHaveLength(1);
+  const bill = screen.getByRole('region', { name: 'Review your order' });
+  expect(screen.getAllByRole('region', { name: 'Review your order' })).toHaveLength(1);
+  expect(within(bill).getByText('To pay').parentElement?.querySelector('dd')?.textContent).toBe('₹343');
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Review your order' }));
   expect(screen.getByRole('region', { name: 'Cart items' })).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Delivery address' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Edit cart' }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review order' })));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Review order · ₹/ })));
 });
 it('never lowers an existing cart quantity when ordering again', async () => {
   serverCart = { ...cart, items: [{ ...cart.items[0], quantity: 5, line_total: 1715 }], total: 1715 };
@@ -393,8 +395,9 @@ it('uses the status as the page heading and India time in the order reference', 
   detail = { ...order, status: 'PREPARING', placed_at: '2026-12-25T08:26:00Z' };
   await mount(<OrderDetail id="O1" />);
   expect(await screen.findByRole('heading', { level: 1, name: 'Your food is being prepared' })).toBeTruthy();
-  expect(screen.getByText(/Order O1 ·/).textContent).toBe('Order O1 · 25 Dec, 1:56 pm');
-  expect(screen.getByRole('link', { name: '← All orders' })).toBeTruthy();
+  expect(screen.getByText('Order O1')).toBeTruthy();
+  expect(screen.getByText('25 Dec, 1:56 pm')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'All orders' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'View cart' })).toBeNull();
 });
 
@@ -418,5 +421,7 @@ it('shows the server bill items when they differ from the previously loaded cart
   await mount(); await review();
   const items = screen.getByRole('region', { name: 'Cart items' });
   expect(within(items).getByRole('group', { name: 'Mysore Masala Dosa quantity' }).querySelector('output')?.textContent).toBe('2');
-  expect(within(screen.getByRole('complementary', { name: 'Order summary' })).getByText('₹686')).toBeTruthy();
+  const bill = screen.getByRole('region', { name: 'Review your order' });
+  expect(within(bill).getByText('To pay').parentElement?.querySelector('dd')?.textContent).toBe('₹686');
+  expect(screen.getByRole('button', { name: 'Place order · ₹686' })).toBeTruthy();
 });

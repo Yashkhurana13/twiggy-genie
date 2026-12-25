@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import styles from './confirm-dialog.module.css';
+import { Button } from './ui';
 
 type Question = { heading: string; message: string; action: string; safe: string; opener?: HTMLElement | null };
 type Request = Question & { answer: (approved: boolean) => void };
@@ -30,7 +31,7 @@ export function ConfirmDialog({ request }: { request: Request }) {
     <h2 id={title}>{request.heading}</h2><p id={description}>{request.message}</p>
     <div className={styles.actions}>
       <button ref={safe} type="button" className="button secondary" onClick={() => answer(false)}>{request.safe}</button>
-      <button type="button" className="button primary" onClick={() => answer(true)}>{request.action}</button>
+      <Button className={styles.danger} onClick={() => answer(true)}>{request.action}</Button>
     </div>
   </dialog>;
 }
