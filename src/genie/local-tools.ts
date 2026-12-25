@@ -581,5 +581,5 @@ export function compactCart(cart: CartOut) {
 }
 
 export function compactOrder(order: OrderOut) {
-  return { id: order.id, status: order.status, total: order.total, eta: order.eta_minutes, items: order.items };
+  return { id: order.id, restaurant: order.restaurant, status: order.status, total: order.total, eta: order.eta_minutes, items: order.items };
 }

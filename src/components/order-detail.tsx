@@ -8,9 +8,8 @@ import { useOrderChanges, useStore } from './store';
 import OrderCard, { useOrderAgain } from './order-card';
 import { Button, EmptyState, ErrorNotice, Skeleton } from './ui';
 import { Icon } from './icons';
-import type { OrderCatalogue } from './order-card.catalogue';
 import styles from './order-detail.module.css';
-export default function OrderDetail({ id, catalogue }: { id: string; catalogue?: OrderCatalogue }) {
+export default function OrderDetail({ id }: { id: string }) {
   const router = useRouter();
   const { signInPath } = useStore();
   const [order, setOrder] = useState<OrderOut | null>(null);
@@ -41,7 +40,7 @@ export default function OrderDetail({ id, catalogue }: { id: string; catalogue?:
   return <main id="main" className={`page-content ${styles.page}`}><Link href="/orders" className={styles.back}><Icon name="arrow-left" />All orders</Link>{!order && <h1>Your order</h1>}
     {loading ? <Skeleton variant="dish-card" label="Getting your order…" /> : missing ? <EmptyState title="We couldn’t find that order" action={<Link className="button primary" href="/orders">View your orders</Link>} /> : <>
       <ErrorNotice message={error || reorderError} />{!order ? <button className="button secondary" onClick={() => { setError(''); setLoading(true); setRetry(n => n + 1); }}>Try again</button> : <>
-        <OrderCard key={order.id} order={order} catalogue={catalogue} onChange={update} expanded detail disabled={busy} onSignInRequired={signIn}
+        <OrderCard key={order.id} order={order} onChange={update} expanded detail disabled={busy} onSignInRequired={signIn}
           actions={<Button variant={['DELIVERED', 'CANCELLED'].includes(order.status) ? 'primary' : 'secondary'} busy={busy} disabled={!order.items.length} onClick={event => void again(event.currentTarget)}>Order again</Button>} />
         {busy && <p role="status">Adding dishes to your cart…</p>}
       </>}

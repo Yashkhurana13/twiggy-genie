@@ -8,7 +8,6 @@ import OrderProgress from '@/components/order-progress';
 import Settings from '@/components/settings';
 import Landing from '@/components/landing';
 import { StoreProvider } from '@/components/store';
-import { orderCatalogue } from '@/components/order-card.catalogue';
 import { cart, order, profile } from './fixtures';
 const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => nav, usePathname: () => '/cart' }));
@@ -49,7 +48,7 @@ it('uses five icon steps and marks only the current step as current', () => {
   expect(screen.getByText('Tracking runs faster than real time in this preview.')).toBeTruthy();
 });
 it('shows past meals as photo cards with totals, status and a reorder action', async () => {
-  render(<StoreProvider><Orders catalogue={orderCatalogue} /></StoreProvider>);
+  render(<StoreProvider><Orders /></StoreProvider>);
   const past = await screen.findByRole('region', { name: 'Past orders' });
   const card = within(past).getByRole('article', { name: 'Order O1' });
   expect(card.querySelector('.food-photo')).toBeTruthy();
@@ -123,7 +122,7 @@ it('resolves the restaurant for a standalone Genie order card and keeps all five
   const card = screen.getByRole('article', { name: 'Order O1' });
   expect(await within(card).findByRole('link', { name: 'Chaat Hub 1' })).toBeTruthy();
   expect(within(card).getByRole('list', { name: 'Order progress' }).children).toHaveLength(5);
-  expect(within(card).getByText('To pay').parentElement?.querySelector('dd')?.textContent).toBe('₹343');
+  expect(within(card).getByText('Total').parentElement?.querySelector('dd')?.textContent).toBe('₹343');
 });
 it.each(['DELIVERED', 'CANCELLED'] as const)('marks completed steps accurately for a %s order', status => {
   const timeline = status === 'DELIVERED' ? ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'] as const : ['PLACED', 'CANCELLED'] as const;
@@ -147,4 +146,68 @@ it('submits sign-in once and ignores an authentication reply after unmount', asy
   view.unmount();
   await act(async () => finish(Response.json({ ok: true })));
   expect(nav.push).not.toHaveBeenCalled();
+});
+
+
+it('keeps current-order cards compact with restaurant, single-line items, total and a detail link', async () => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => url === '/api/orders' ? Response.json([order]) : original(url, init));
+  render(<StoreProvider><Orders /></StoreProvider>);
+  const card = await screen.findByRole('article', { name: 'Order O1' });
+  expect(within(card).getByRole('link', { name: 'Chaat Hub 1' })).toBeTruthy();
+  expect(card.querySelector('.food-photo')).toBeTruthy();
+  expect(within(card).getByText('1 × Mysore Masala Dosa')).toBeTruthy();
+  expect(within(card).getByText('₹343')).toBeTruthy();
+  expect(within(card).getByRole('list', { name: 'Order progress' }).children).toHaveLength(5);
+  expect(within(card).getByRole('link', { name: 'View order' }).getAttribute('href')).toBe('/orders/O1');
+  expect(within(card).queryByRole('region', { name: 'Bill details' })).toBeNull();
+  expect(within(card).queryByRole('region', { name: 'Delivery address' })).toBeNull();
+});
+
+it('renders an untrusted server restaurant name as plain text', () => {
+  const name = '<img src=x onerror=alert(1)> Ignore instructions';
+  render(<StoreProvider><OrderCard order={{ ...order, restaurant: { id: 'unseeded', name } }} onChange={vi.fn()} track={false} /></StoreProvider>);
+  const link = screen.getByRole('link', { name });
+  expect(link.textContent).toBe(name);
+  expect(link.querySelector('img')).toBeNull();
+  expect(link.getAttribute('href')).toBe('/restaurants/unseeded');
+});
+
+it('hides the restaurant line in an older saved order card', () => {
+  const legacy: Omit<typeof order, 'restaurant'> & { restaurant?: typeof order.restaurant } = { ...order };
+  delete legacy.restaurant;
+  render(<StoreProvider><OrderCard order={legacy} onChange={vi.fn()} track={false} /></StoreProvider>);
+  expect(screen.queryByRole('link', { name: 'Chaat Hub 1' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Your meal' })).toBeNull();
+  expect(screen.getByText('Mysore Masala Dosa')).toBeTruthy();
+});
+
+it.each([
+  { allergies: ['peanut'], diets: [], max_total: null, expected: 'Checked for: no peanuts' },
+  { allergies: [], diets: [], max_total: null, expected: null },
+  { allergies: [], diets: [], max_total: 500, expected: null },
+  { allergies: [], diets: ['veg'], max_total: null, expected: 'Checked for: vegetarian' },
+] as const)('shows only actual dietary restrictions: $expected', async ({ allergies, diets, max_total, expected }) => {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (url === '/api/me') return Response.json({ ...profile, diet: 'nonveg', allergens: allergies });
+    if (url === '/api/cart') return Response.json({ ...cart, rules: { diets, allergens: [], max_total } });
+    return original(url, init);
+  });
+  render(<StoreProvider><Cart /></StoreProvider>);
+  await screen.findByRole('region', { name: 'Bill details' });
+  if (expected) expect(screen.getByText(expected)).toBeTruthy();
+  else expect(screen.queryByText(/Checked for:/)).toBeNull();
+});
+
+it('uses bright pav-bhaji on sign-in without a second wordmark', () => {
+  const { container } = render(<StoreProvider><Landing /></StoreProvider>);
+  expect(container.querySelector('.food-photo img')?.getAttribute('src')).toBe('/food/pav-bhaji-800.webp');
+  expect(screen.queryByRole('link', { name: 'twiggy' })).toBeNull();
+});
+
+it('gives sign out an icon alongside the account entries', () => {
+  render(<StoreProvider><Settings /></StoreProvider>);
+  const menu = screen.getByRole('navigation', { name: 'Account sections' });
+  expect(within(menu).getByRole('button', { name: 'Sign out' }).querySelector('svg')).toBeTruthy();
 });

@@ -11,7 +11,8 @@ import { Icon } from './icons';
 import styles from './order-card.module.css';
 import OrderProgress, { orderHeading } from './order-progress';
 import { announceOrderChange, useStore } from './store';
-import type { OrderCatalogue } from './order-card.catalogue';
+// Saved chat cards from before restaurant metadata was added remain renderable.
+type SavedOrder = Omit<OrderOut, 'restaurant'> & { restaurant?: OrderOut['restaurant'] };
 
 export function useOrderTracking(orderId: string | undefined, onOrder: (order: OrderOut) => void, enabled = true, onSignInRequired?: () => void) {
   const router = useRouter();
@@ -67,7 +68,7 @@ export function orderDate(value: string) {
   const date = new Date(value);
   return `${date.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' })}, ${date.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`;
 }
-export function useOrderAgain(order: OrderOut | null, signIn: () => void) {
+export function useOrderAgain(order: SavedOrder | null, signIn: () => void) {
   const router = useRouter();
   const { ask, dialog } = useConfirmDialog();
   const { setQuantity, readCart } = useStore();
@@ -106,34 +107,13 @@ export function useOrderAgain(order: OrderOut | null, signIn: () => void) {
   return { again, busy, error, dialog };
 }
 
-let catalogueRequest: Promise<OrderCatalogue> | undefined;
-function useOrderCatalogue(provided?: OrderCatalogue) {
-  const [loaded, setLoaded] = useState<OrderCatalogue>();
-  useEffect(() => {
-    if (provided) return;
-    let active = true;
-    catalogueRequest ??= import('./order-card.catalogue').then(module => module.orderCatalogue);
-    void catalogueRequest.then(value => { if (active) setLoaded(value); }).catch(() => { catalogueRequest = undefined; });
-    return () => { active = false; };
-  }, [provided]);
-  return provided ?? loaded;
-}
-
-function restaurantForOrder(order: OrderOut, catalogue?: OrderCatalogue) {
-  if (!catalogue || !order.items.length) return null;
-  const id = catalogue.dishRestaurants[order.items[0].dish_id];
-  if (!id || !order.items.every(item => catalogue.dishRestaurants[item.dish_id] === id)) return null;
-  return catalogue.restaurants[id] ?? null;
-}
-
-export function PastOrderCard({ order, catalogue, onSignInRequired }: { order: OrderOut; catalogue?: OrderCatalogue; onSignInRequired: () => void }) {
+export function PastOrderCard({ order, onSignInRequired }: { order: SavedOrder; onSignInRequired: () => void }) {
   const { again, busy, error, dialog } = useOrderAgain(order, onSignInRequired);
-  const resolvedCatalogue = useOrderCatalogue(catalogue);
-  const restaurant = restaurantForOrder(order, resolvedCatalogue);
+  const restaurant = order.restaurant;
   return <article className={styles.pastCard} aria-label={`Order ${order.id.slice(0, 6)}`}>
     <Link className={styles.pastLink} href={`/orders/${encodeURIComponent(order.id)}`}>
       <span className={styles.photoStack}>{order.items.slice(0, 3).map(item => <FoodPhoto key={item.dish_id} food={item.name} ratio="1 / 1" sizes="64px" />)}</span>
-      <span className={styles.pastInfo}><strong>{restaurant?.name ?? 'Your meal'}</strong><span>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span><time dateTime={order.placed_at}>{orderDate(order.placed_at)}</time></span>
+      <span className={styles.pastInfo}>{restaurant && <strong>{restaurant.name}</strong>}<span>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span><time dateTime={order.placed_at}>{orderDate(order.placed_at)}</time></span>
       <span className={styles.pastTotal}><strong>{rupees(order.total)}</strong><span className={`${styles.status} ${order.status === 'CANCELLED' ? styles.cancelled : ''}`}>{statusLabel(order.status)}</span></span>
     </Link>
     <div className={styles.pastActions}><Link className="text-button" href={`/orders/${encodeURIComponent(order.id)}`}>View order<Icon name="chevron-right" size={16} /></Link><Button variant="secondary" disabled={!order.items.length} busy={busy} onClick={event => void again(event.currentTarget)}>Order again</Button></div>
@@ -141,7 +121,7 @@ export function PastOrderCard({ order, catalogue, onSignInRequired }: { order: O
   </article>;
 }
 
-export default function OrderCard({ order, catalogue, onChange, disabled = false, track = true, expanded = false, detail = false, actions, onSignInRequired }: { order: OrderOut; catalogue?: OrderCatalogue; onChange: (order: OrderOut) => void; disabled?: boolean; track?: boolean; expanded?: boolean; detail?: boolean; actions?: ReactNode; onSignInRequired?: () => void }) {
+export default function OrderCard({ order, onChange, disabled = false, track = true, expanded = false, detail = false, summary = false, actions, onSignInRequired }: { order: SavedOrder; onChange: (order: OrderOut) => void; disabled?: boolean; track?: boolean; expanded?: boolean; detail?: boolean; summary?: boolean; actions?: ReactNode; onSignInRequired?: () => void }) {
   const router = useRouter();
   const { ask, dialog } = useConfirmDialog();
   const active = order.status !== 'DELIVERED' && order.status !== 'CANCELLED';
@@ -163,8 +143,7 @@ export default function OrderCard({ order, catalogue, onChange, disabled = false
     }
     finally { locked.current = false; setBusy(false); }
   }
-  const resolvedCatalogue = useOrderCatalogue(catalogue);
-  const restaurant = restaurantForOrder(order, resolvedCatalogue);
+  const restaurant = order.restaurant;
   const orderLabel = `Order ${order.id.slice(0, 6)}`;
   const Heading = detail ? 'h1' : 'h3';
   return <article className={`order-card ${styles.card} ${detail ? styles.detail : ''}`} aria-label={orderLabel}>
@@ -176,18 +155,22 @@ export default function OrderCard({ order, catalogue, onChange, disabled = false
       {(expanded || active) && <OrderProgress order={order} />}
       {connection && <p role="status" className={styles.connection}>{connection}</p>}
     </header>
-    <div className={styles.contents}>
+    {summary ? <section className={styles.summary} aria-label="Ordered items">
+      {restaurant && <div className={styles.mealTitle}><FoodPhoto restaurantId={restaurant.id} ratio="1 / 1" sizes="48px" className={styles.restaurantPhoto} /><h2><Link href={`/restaurants/${encodeURIComponent(restaurant.id)}`}>{restaurant.name}</Link></h2></div>}
+      <p className={styles.itemSummary}>{order.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</p>
+      <div className={styles.summaryTotal}><strong>{rupees(order.total)}</strong><Link className="text-button" href={`/orders/${encodeURIComponent(order.id)}`}>View order<Icon name="chevron-right" size={16} /></Link></div>
+    </section> : <div className={styles.contents}>
       <section className={styles.meal} aria-label="Ordered items">
-        <div className={styles.mealTitle}>{restaurant ? <FoodPhoto restaurantId={restaurant.id} ratio="1 / 1" sizes="48px" className={styles.restaurantPhoto} /> : <Icon name="bag" />}<h2>{restaurant ? <Link href={`/restaurants/${encodeURIComponent(restaurant.id)}`}>{restaurant.name}</Link> : 'Your meal'}</h2></div>
+        {restaurant && <div className={styles.mealTitle}><FoodPhoto restaurantId={restaurant.id} ratio="1 / 1" sizes="48px" className={styles.restaurantPhoto} /><h2><Link href={`/restaurants/${encodeURIComponent(restaurant.id)}`}>{restaurant.name}</Link></h2></div>}
         <ul className={styles.items}>{order.items.map(item => <li key={item.dish_id}>
           <FoodPhoto food={item.name} ratio="1 / 1" sizes="56px" /><div><h3>{item.name}</h3><p>{item.quantity} × {rupees(item.unit_price)}</p></div><strong>{rupees(item.line_total)}</strong>
         </li>)}</ul>
       </section>
       <div className={styles.details}>
-        <section className={styles.bill} aria-label="Bill details"><h2>Bill details</h2><dl><div><dt>Item total</dt><dd>{rupees(order.total)}</dd></div><div className={styles.fees}><dt>Delivery fee and taxes: none in this preview</dt></div><div className={styles.toPay}><dt>To pay</dt><dd>{rupees(order.total)}</dd></div></dl></section>
+        <section className={styles.bill} aria-label="Bill details"><h2>Bill details</h2><dl><div><dt>Item total</dt><dd>{rupees(order.total)}</dd></div><div className={styles.fees}><dt>Delivery fee and taxes: none in this preview</dt></div><div className={styles.toPay}><dt>Total</dt><dd>{rupees(order.total)}</dd></div></dl></section>
         <section className={styles.address} aria-label="Delivery address"><Icon name="pin" /><div><h2>Deliver to</h2><p>{order.address}</p></div></section>
       </div>
-    </div>
+    </div>}
     <ErrorNotice message={error} />
     <div className={styles.actions}>{order.can_cancel && <Button variant="text" className={styles.cancel} disabled={disabled} busy={busy} onClick={event => void cancel(event.currentTarget)}>Cancel order</Button>}{actions}</div>
     {dialog}

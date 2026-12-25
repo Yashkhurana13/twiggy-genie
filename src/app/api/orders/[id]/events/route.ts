@@ -45,20 +45,20 @@ export const GET = route(async (req, context) => {
       req.signal.addEventListener('abort', abort, { once: true });
       deadline = setTimeout(() => { void stop(); }, ORDER_STREAM_LIFETIME_MS);
       const send = (text: string) => { controller.enqueue(encoder.encode(text)); };
-      const sendStatus = (event: OrderOut['timeline'][number]) => {
-        send(`event: status\ndata: ${JSON.stringify({ order_id, ...event })}\n\n`);
+      const sendStatus = (event: OrderOut['timeline'][number], order: OrderOut) => {
+        send(`event: status\ndata: ${JSON.stringify({ order_id, ...event, order })}\n\n`);
       };
       let seen = initial.timeline.length;
       let heartbeatAt = Date.now();
       send(': heartbeat\n\n');
-      sendStatus(initial.timeline.at(-1) ?? { status: initial.status, at: initial.placed_at });
+      sendStatus(initial.timeline.at(-1) ?? { status: initial.status, at: initial.placed_at }, initial);
       if (initial.status === 'DELIVERED' || initial.status === 'CANCELLED') { void stop(); return; }
       async function poll() {
         try {
           // Each core read releases its connection before the next timer is scheduled.
           const current = OrderOut.parse(await trackOrder(profile, order_id));
           if (ended) return;
-          for (const event of current.timeline.slice(seen)) sendStatus(event);
+          for (const event of current.timeline.slice(seen)) sendStatus(event, current);
           seen = current.timeline.length;
           if (current.status === 'DELIVERED' || current.status === 'CANCELLED') { await stop(); return; }
           if (Date.now() - heartbeatAt >= 15_000) {

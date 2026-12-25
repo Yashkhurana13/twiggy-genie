@@ -16,7 +16,7 @@ vi.mock('@/core/rate-limit', async (importOriginal) => ({
 
 describe('order stream without services', () => {
   const profile = { userId: 'stream-user', name: 'Test', diet: 'nonveg' as const, allergens: [], defaultBudget: null, city: 'Bengaluru' as const, lat: 12.97, lng: 77.59, addressText: 'Home' };
-  const placed: OrderOut = { id: '550e8400-e29b-41d4-a716-446655440000', status: 'PLACED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'PLACED', at: '2026-12-25T00:00:00.000Z' }], can_cancel: true };
+  const placed: OrderOut = { restaurant: { id: 'R001', name: 'Chaat Hub 1' }, id: '550e8400-e29b-41d4-a716-446655440000', status: 'PLACED', items: [], total: 0, address: 'Home', eta_minutes: 20, placed_at: '2026-12-25T00:00:00.000Z', timeline: [{ status: 'PLACED', at: '2026-12-25T00:00:00.000Z' }], can_cancel: true };
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
   function setup() {
     vi.useFakeTimers();
@@ -104,6 +104,8 @@ describe('order stream without services', () => {
     expect(text).toContain('event: status');
     expect(text).toContain('"status":"PLACED"');
     expect(text).toContain(`"status":"${status}"`);
+    const updates = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(updates.map(update => OrderOut.parse(update.order).restaurant)).toEqual([placed.restaurant, final.restaurant]);
     expect(acquire).toHaveBeenCalledWith(profile.userId);
     expect(release).toHaveBeenCalledTimes(1);
   });

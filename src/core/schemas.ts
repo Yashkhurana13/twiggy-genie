@@ -37,6 +37,7 @@ export const PreviewOut = CartOut.extend({
 export type PreviewOut = z.infer<typeof PreviewOut>;
 
 export const OrderOut = z.object({
+  restaurant: z.object({ id: z.string(), name: z.string() }),
   id: z.string(), status: z.enum(ORDER_STATUSES),
   items: z.array(z.object({ dish_id: z.string(), name: z.string(), unit_price: rupees, quantity, line_total: rupees })),
   total: rupees, address: z.string(), eta_minutes: minutes, placed_at: z.iso.datetime(),

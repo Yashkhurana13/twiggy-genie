@@ -1,6 +1,6 @@
-.progress { container-type:inline-size; margin-block:var(--s5); overflow-wrap:anywhere; }
+.progress { container-type:inline-size; margin-block:var(--s5); overflow-wrap:normal; word-break:normal; hyphens:none; }
 .progress ol { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); list-style:none; padding:0; margin:0; }
-.progress li { position:relative; display:flex; flex-direction:column; align-items:center; gap:var(--s2); padding:0 var(--s1); text-align:center; font:var(--type-small); color:var(--ink-2); min-width:0; }
+.progress li { position:relative; display:flex; flex-direction:column; align-items:center; gap:var(--s2); padding:0; text-align:center; font:var(--type-micro); color:var(--ink-2); min-width:0; }
 .progress li::before { content:''; position:absolute; top:calc(var(--button-small-height) / 2); height:calc(var(--s1) / 2); width:100%; left:-50%; background:var(--line); }
 .progress li:first-child::before { display:none; }
 .progress li.complete::before,.progress li[aria-current=step]::before { background:var(--brand); }
@@ -10,9 +10,9 @@
 .progress li[aria-current=step] .dot { border-color:var(--brand); background:var(--brand-soft); color:var(--brand); }
 .progress li[aria-current=step] .dot::after { content:''; position:absolute; inset:calc(var(--s1) * -1); border:1px solid var(--brand); border-radius:inherit; animation:current-step calc(var(--motion-dialog) * 8) var(--ease-out) infinite alternate; }
 @keyframes current-step { from { opacity:.1; } to { opacity:.5; } }
-.progress time { display:block; font:var(--type-small); color:var(--ink-2); }
+.progress time { display:block; font:var(--type-micro); color:var(--ink-2); white-space:nowrap; max-width:100%; }
 .note { color:var(--ink-2); font:var(--type-small); margin:var(--s4) 0 0; }
-@container(max-width:400px) { .progress li { gap:var(--s1); } .progress li > span:last-of-type { min-height:calc(var(--leading-small) * 2); } }
+@container(max-width:400px) { .progress li { gap:var(--s1); } .progress li > span:last-of-type { min-height:calc(var(--leading-micro) * 2); } }
 @media(prefers-reduced-motion:reduce) { .progress li[aria-current=step] .dot::after { animation:none; opacity:.3; } }
 .progress li.complete[aria-current=step] .dot { background:var(--brand); border-color:var(--brand); color:var(--surface); }
 .progress li.complete[aria-current=step] .dot::after { display:none; }

@@ -94,7 +94,7 @@ export default function Settings() {
     <div className={styles.layout}>
       <nav className={styles.menu} aria-label="Account sections">
         {([['profile', 'Profile', 'user'], ['preferences', 'Food preferences', 'leaf'], ['address', 'Address', 'pin'], ['connections', 'Connected apps', 'package']] as const).map(([id, name, icon]) => <a key={id} href={`#${id}`} aria-current={section === id ? 'location' : undefined} onClick={() => setSection(id)}><Icon name={icon as IconName} />{name}</a>)}
-        <Button variant="text" className={styles.signout} disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); }, 'signout')}>Sign out</Button>{note('signout')}
+        <Button variant="text" className={styles.signout} disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); }, 'signout')}><Icon name="arrow-left" />Sign out</Button>{note('signout')}
       </nav>
       <div className={styles.content}>
       <section className={styles.profile} aria-label="Your details">

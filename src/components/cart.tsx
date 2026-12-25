@@ -131,10 +131,10 @@ export default function Cart() {
       else setError('This bill is no longer current. Review your order again before confirming.');
     } finally { locked.current = false; setBusy(false); }
   }
-  const limits = cart && [...new Set([...(user ? [user.diet] : []), ...cart.rules.diets])].map(diet => diets[diet].toLowerCase()).concat(
+  const checkedFor = cart ? [...new Set([...(user ? [user.diet] : []), ...cart.rules.diets])].filter(diet => diet !== 'nonveg').map(diet => diets[diet].toLowerCase()).concat(
     [...new Set([...(user?.allergens ?? []), ...cart.rules.allergens])].map(allergen => `no ${allergens[allergen]}`),
-    cart.rules.max_total !== null ? [`up to ${rupees(cart.rules.max_total)}`] : [],
-  ).join(', ');
+  ) : [];
+  const limits = checkedFor.length ? [...checkedFor, ...(cart?.rules.max_total != null ? [`up to ${rupees(cart.rules.max_total)}`] : [])].join(', ') : '';
   const restaurant = bill?.preview.restaurant ?? cart?.restaurant;
   const total = bill?.preview.total ?? cart?.total ?? 0;
   const items = bill?.preview.items ?? cart?.items ?? [];
