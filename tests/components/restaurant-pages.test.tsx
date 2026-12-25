@@ -62,11 +62,35 @@ it('shows profile safety, all duplicate dishes, and server menu details', async 
 
 it('sends a guest Add to the sign-in return path', async () => {
   signedIn = false; menu.signed_in = false; menu.profile_rules = null;
+  menu.restaurant = { ...restaurant, city: 'Mumbai', deliverable: false };
   await mount();
   expect(screen.getByText("Sign in to hide dishes that don't fit your diet or allergies.")).toBeTruthy();
+  expect(screen.queryByText(/doesn't deliver/)).toBeNull();
   fireEvent.click(add());
   expect(navigation.push).toHaveBeenCalledWith('/signin?next=%2Frestaurants%2FR1');
   expect(mutations).toHaveLength(0);
+});
+
+it('keeps an undeliverable menu readable after a guest signs in and offers restaurants in the account city', async () => {
+  signedIn = false; menu.signed_in = false; menu.profile_rules = null;
+  menu.restaurant = { ...restaurant, city: 'Mumbai', deliverable: false };
+  await mount();
+  expect(add()).toBeTruthy();
+  signedIn = true; menu.signed_in = true; menu.profile_rules = { diet: 'veg', allergens: ['peanut'] };
+  await act(async () => store.refreshUser());
+  expect(await screen.findByText("Dosa stall doesn't deliver to your address in Bengaluru.")).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'See restaurants in Bengaluru' }).getAttribute('href')).toBe('/');
+  expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
+  expect(screen.getAllByRole('heading', { name: dish.name })).toHaveLength(2);
+  expect(within(row()).getByText('₹343')).toBeTruthy();
+  expect(mutations).toHaveLength(0);
+});
+
+it('hides quantity controls too when the signed-in restaurant is undeliverable', async () => {
+  menu.restaurant = { ...restaurant, deliverable: false };
+  currentCart = cart;
+  await mount();
+  expect(screen.queryAllByRole('button', { name: /^(Add|Increase|Decrease) / })).toHaveLength(0);
 });
 
 it('keeps the current cart without sending a replacement', async () => {

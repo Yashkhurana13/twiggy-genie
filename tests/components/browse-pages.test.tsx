@@ -116,6 +116,29 @@ it('fills Genie with the banner example without sending', async () => {
   expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
+it.each([true, false])('keeps undeliverable search dishes readable and only lets guests Add (signed in: %s)', async signedIn => {
+  navigation.query = new URLSearchParams('q=dosa&city=Mumbai');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/me') return signedIn ? Response.json(profile) : new Response('', { status: 401 });
+    if (url === '/api/cart') return Response.json({ items: [] });
+    return Response.json({ city: signedIn ? 'Bengaluru' : 'Mumbai', signed_in: signedIn, restaurants: [
+      { restaurant: { ...restaurant, city: 'Mumbai', deliverable: false }, eta_minutes: 25, from_price: 343, matches: [{ ...dish, eta_minutes: 25 }] },
+    ], reason: null });
+  }));
+  render(<StoreProvider>{await Home({ searchParams: Promise.resolve({}) })}</StoreProvider>);
+  expect(await screen.findByText(dish.name)).toBeTruthy();
+  expect(screen.getAllByText('₹343').length).toBeGreaterThan(0);
+  if (signedIn) {
+    expect(screen.queryByRole('button', { name: /^Add / })).toBeNull();
+    expect(screen.getByText("Dosa stall doesn't deliver to your address in Bengaluru.")).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'See restaurants in Bengaluru' }).getAttribute('href')).toBe('/');
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: `Add ${dish.name}` }));
+    expect(navigation.push).toHaveBeenCalledWith('/signin?next=%2Frestaurants%2FR1');
+    expect(screen.queryByText(/doesn't deliver/)).toBeNull();
+  }
+});
+
 it('keeps the header search in sync with the URL and preserves browse filters on search', async () => {
   navigation.query = new URLSearchParams('q=rice&city=Pune&cuisine=Biryani&veg_only=true');
   const view = render(<StoreProvider><Shell><main id="main">Home</main></Shell></StoreProvider>);

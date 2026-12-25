@@ -23,7 +23,7 @@
 .dishDetails { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; font-size:14px; }
 .dishDetails strong { flex-basis:100%; font-size:20px; }
 .allergens { margin:6px 0 0; font-size:13px; color:var(--muted); }
-.dish > div:last-child { flex-shrink:0; max-width:42%; }
+.dish > div:last-child:not(.dishInfo) { flex-shrink:0; max-width:42%; }
 .dish :global(.quantity-stepper) { background:var(--aubergine); border-color:var(--aubergine); color:var(--white); }
 .dish :global(.quantity-stepper button) { color:inherit; }
 .empty { padding:24px 0; }

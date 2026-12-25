@@ -58,8 +58,9 @@ function dishError(error: unknown) {
   return (code && messages[code]) || 'Your cart could not be updated. Check your connection and try again.';
 }
 
-export function DishAction({ dish, isOpen, signInNext }: { dish: Pick<DishOut, 'id' | 'name'>; isOpen: boolean; signInNext: string }) {
+export function DishAction({ dish, isOpen, deliverable, signInNext }: { dish: Pick<DishOut, 'id' | 'name'>; isOpen: boolean; deliverable: boolean; signInNext: string }) {
   const { user } = useStore();
+  if (user && deliverable === false) return null;
   // A profile switch unmounts any pending confirmation or dish error.
   return <DishActionForUser key={JSON.stringify(user)} dish={dish} isOpen={isOpen} signInNext={signInNext} />;
 }

@@ -70,7 +70,8 @@ export default function BrowseHome() {
             <Link className={styles.restaurant} href={`/restaurants/${encodeURIComponent(r.id)}?from=${encodeURIComponent(returnPath)}`}>
               <CuisineTile cuisine={r.cuisine} /><div className={styles.restaurantInfo}><h3>{r.name}</h3><p className="muted">{r.cuisine}</p><div className={styles.details}><span className={styles.rating}>★ {r.rating}</span><span><span aria-hidden="true">{eta_minutes} min</span><span className="sr-only">{eta_minutes} minutes</span></span><span className={styles.from}>from <Price value={from_price} /></span></div>{!r.is_open && <span className={styles.closedLabel}>Closed</span>}</div>
             </Link>
-            {q && matches.length > 0 && <ul className={styles.matches}>{matches.map(d => <li key={d.id}><div><VegMark type={d.veg_type} /> <strong>{d.name}</strong><div><Price value={d.price} /></div></div><DishAction dish={d} isOpen={r.is_open} signInNext={`/restaurants/${encodeURIComponent(r.id)}`} /></li>)}</ul>}
+            {user && r.deliverable === false && <div className="notice"><p>{r.name} doesn&apos;t deliver to your address in {user.city}.</p><Link href="/">See restaurants in {user.city}</Link></div>}
+            {q && matches.length > 0 && <ul className={styles.matches}>{matches.map(d => <li key={d.id}><div><VegMark type={d.veg_type} /> <strong>{d.name}</strong><div><Price value={d.price} /></div></div><DishAction dish={d} isOpen={r.is_open} deliverable={r.deliverable} signInNext={`/restaurants/${encodeURIComponent(r.id)}`} /></li>)}</ul>}
           </article>)}</div>
         </section>;
       })}
