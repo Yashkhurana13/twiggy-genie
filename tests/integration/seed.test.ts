@@ -79,6 +79,6 @@ it('resetDb removes user data and counters without touching catalogue rows', asy
 });
 
 it('answers health only after querying Postgres', async () => {
-  expect(await (await GET()).json()).toEqual({ ok: true });
+  expect(await (await GET(new Request('http://twiggy.test/api/health'))).json()).toEqual({ ok: true });
   await db.execute(sql`select 1`);
 });
