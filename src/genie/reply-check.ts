@@ -4,7 +4,7 @@ import { SKILLS } from './skills';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim } from './reply-claims';
 import { baseInstructions } from './prompt';
 import { replySentences } from './reply-text';
-import { hindiBudgetPattern, readLimits } from './limits';
+import { hindiBudgetPattern, hindiRupeePattern, readLimits } from './limits';
 import type { OrderRules, Profile } from '@/core/types';
 
 type DishFact = Pick<DishOut, 'name' | 'price'>;
@@ -44,7 +44,7 @@ const copiedPhrases = new Set(instructions.flatMap((text) => {
 }));
 
 const numberPattern = String.raw`[+-]?\d(?:[\d,]*\d)?(?:\.\d+)?`;
-const moneyUnit = String.raw`(?:₹|\bRs\.?|\bINR|(?:rupees|rupaye|rupaya|rupay|rs)\b|रुपये(?![\p{L}\p{M}])|\/-)`;
+const moneyUnit = String.raw`(?:₹|\bRs\.?|\bINR|(?:rupees|rupaye|rupaya|rupay|rs)\b|${hindiRupeePattern}|\/-)`;
 const timeUnit = String.raw`(?:min(?:ute)?s?\b|मिनट(?![\p{L}\p{M}]))`;
 const rangeSeparator = String.raw`\s*(?:[-–—]|\bto\b)\s*`;
 const rangeValue = `(?:${moneyUnit}\\s*)?(${numberPattern})\\s*(?:${moneyUnit}|${timeUnit})?`;
@@ -60,7 +60,7 @@ function rangeAmounts(text: string, unit: string): number[] {
 
 function prices(text: string): number[] {
   text = text.normalize('NFKC');
-  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|रुपये(?![\p{L}\p{M}])|\/-|₹)/giu)]
+  const single = [...text.matchAll(new RegExp(String.raw`(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|${hindiRupeePattern}|\/-|₹)`, 'giu'))]
     .map((match) => amount(match[1] ?? match[2]));
   return [...single, ...rangeAmounts(text, moneyUnit)];
 }

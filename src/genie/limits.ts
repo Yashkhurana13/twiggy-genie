@@ -204,8 +204,9 @@ function readDiets(text: string): Diet[] {
 const hundreds: Record<string, number> = { एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5, पांच: 5, छह: 6, सात: 7, आठ: 8, नौ: 9 };
 const amount = `([+-]?\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?(?:\\s*k\\b)?|(?:${Object.keys(hundreds).join('|')})\\s+सौ)`;
 const currency = '(?:₹|rs\\.?|inr)\\s*';
+export const hindiRupeePattern = String.raw`(?:रुपये|रुपए|रूपये|रूपए|रुपया|रु\.?)(?![\p{L}\p{M}])`;
 // Shared with food-query cleaning so budget words cannot become a dish name.
-export const hindiBudgetPattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:रुपये\\s*)?(?:के\\s+अंदर|से\\s+कम|तक|से\\s+(?:ज\\u093c?|ज़)्यादा\\s+नहीं)(?![\\p{L}\\p{M}\\p{N}])`, 'giu');
+export const hindiBudgetPattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:${hindiRupeePattern}\\s*)?(?:के\\s+(?:अंदर|अन्दर)|से\\s+कम|तक|से\\s+(?:ज\\u093c?|ज़)्यादा\\s+नहीं)(?![\\p{L}\\p{M}\\p{N}])`, 'giu');
 const budgetPatterns = [
   hindiBudgetPattern,
   new RegExp(`\\b(?:under|below|within|less than|at most|up\\s?to|(?:no|not) more than)\\s*(?:${currency})?${amount}`, 'giu'),

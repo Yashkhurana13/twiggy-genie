@@ -38,3 +38,15 @@ it.each(['२ प्लेट डोसा', '২ प्लेट डोसा',
 it.each([['नहीं', 'no'], ['हाँ', 'yes']] as const)('keeps the answer %s unchanged', (text, answer) => {
   expect(readAnswer(text)).toBe(answer);
 });
+
+
+it.each(['रुपये', 'रुपए', 'रूपये', 'रूपए', 'रुपया', 'रु.', 'रु'])('reads %s as currency rather than a quantity or dish', unit => {
+  for (const ending of ['के अंदर', 'के अन्दर', 'से कम', 'तक', 'से ज़्यादा नहीं', 'से ज्यादा नहीं', 'से ज़्यादा नहीं']) {
+    const budget = `300 ${unit} ${ending}`;
+    expect(readLimits(budget)).toEqual({ max_total: 300 });
+    expect(readPrices(budget)).toEqual({ max_total: 300 });
+    expect(basicParse(budget)).toEqual({ intent: 'search', max_price: 300 });
+    expect(basicParse(`${budget} मुझे sushi चाहिए।`)).toEqual({ intent: 'search', query: 'sushi', max_price: 300 });
+    expect(readFoodQuery(`मुझे कुछ तीखा खाना है ${budget}।`)).toBeUndefined();
+  }
+});

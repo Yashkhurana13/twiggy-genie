@@ -182,6 +182,19 @@ export class TurnTools {
     }
     return fallback;
   }
+  private orderCorrection(): string {
+    if (this.itemsChanged && this.cart.items.length) {
+      const items = this.cart.items.map(item => `${item.quantity} × ${item.dish.name}`).join(', ');
+      return {
+        english: `Your cart has ${items}. It isn’t ordered yet.`,
+        hinglish: `Cart mein ${items} hai. Order abhi nahi hua hai.`,
+        hindi: `कार्ट में ${items} है। ऑर्डर अभी नहीं हुआ है।`,
+      }[this.state.language];
+    }
+    return this.state.latestOrder
+      ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
+      : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
+  }
   private recoveryLine(): string {
     if (this.blockedReply === 'address') return {
       english: 'The address can be changed in Settings.', hinglish: 'Address Settings mein badal sakte hain.', hindi: 'पता Settings में बदल सकते हैं।',
@@ -198,9 +211,9 @@ export class TurnTools {
       hindi: 'एलर्जी, खानपान और पता सिर्फ़ Settings में बदल सकते हैं। मैं उनका ध्यान रखूँगा।',
     }[this.state.language];
     if (this.blockedReply === 'order') {
+      if (this.itemsChanged && this.cart.items.length) return this.orderCorrection();
       if (liveOrder(this.state.latestOrder)) return { english: 'Your current order status is shown below.', hinglish: 'Aapke order ka asli status neeche hai.', hindi: 'आपके ऑर्डर की असली स्थिति नीचे है।' }[this.state.language];
-      if (this.state.latestOrder) return { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language];
-      return { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
+      return this.orderCorrection();
     }
     return this.factualLine();
   }
@@ -217,9 +230,7 @@ export class TurnTools {
     if (this.blockedOrderClaim && !this.orderClaimCorrected) {
       this.orderClaimCorrected = true; this.confirmationSpoken = true;
       if (!this.spoken && this.blockedReply === 'profile') this.say(this.recoveryLine());
-      this.say(this.state.latestOrder
-        ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
-        : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language]);
+      this.say(this.orderCorrection());
       if (liveOrder(this.state.latestOrder)) this.settings.emit({ type: 'order', order: this.state.latestOrder! });
       if (this.cart.items.length) await this.preview();
     }

@@ -1,4 +1,4 @@
-import { readLimits, readPrices } from './limits';
+import { hindiRupeePattern, readLimits, readPrices } from './limits';
 import { sanitiseMessage } from './sanitise';
 import { readFoodQuery } from './food-names';
 
@@ -38,7 +38,7 @@ function readQuantity(text: string): number | undefined {
     text.match(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(${count})\\s+(?=plates?\\b|portions?\\b|प्लेट)`, 'u'));
   const tail = match ? text.slice((match.index ?? 0) + match[0].length) : '';
   if (/^[.,]/.test(tail)) return undefined;
-  if (/^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|people|persons?|guests?|log|se kam|ke andar|tak|se (?:zyada|jyada))\b|^\s*(?:लोग|व्यक्ति|मेहमान|रुपये|सौ|के अंदर|से|तक|मिनट|घंटे)(?![\p{L}\p{M}])/u.test(tail)) {
+  if (new RegExp(String.raw`^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|people|persons?|guests?|log|se kam|ke andar|tak|se (?:zyada|jyada))\b|^\s*(?:लोग|व्यक्ति|मेहमान|${hindiRupeePattern}|सौ|के (?:अंदर|अन्दर)|से|तक|मिनट|घंटे)(?![\p{L}\p{M}])`, 'u').test(tail)) {
     return undefined;
   }
   if (match?.[1] === 'do' && /^\s+(?:you|we|they|it|not)\b/.test(tail)) return undefined;

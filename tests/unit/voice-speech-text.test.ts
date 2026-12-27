@@ -113,3 +113,13 @@ describe('speech for one Genie turn', () => {
     expect(speechText(events, 'english')).toBe('Dosa.');
   });
 });
+
+
+it.each([
+  ['english', 'Your cart has 1 × Pav Bhaji (Special), 2 × Idli.', 'Your cart has 1 Pav Bhaji (Special), 2 Idli.'],
+  ['hinglish', 'Cart mein 1×Pav Bhaji (Special) hai.', 'Cart mein 1 Pav Bhaji (Special) hai.'],
+  ['hindi', 'कार्ट में १ × पाव भाजी है।', 'कार्ट में १ पाव भाजी है।'],
+  ['english', '2 × 3 is 6. Pav × Bhaji. × Idli. 1 ×.', '2 × 3 is 6. Pav × Bhaji. × Idli. 1 ×.'],
+] as const)('speaks the quantity and name without the cart separator in %s: %s', (language, text, expected) => {
+  expect(speechText([{ type: 'text', text }], language)).toBe(expected);
+});
