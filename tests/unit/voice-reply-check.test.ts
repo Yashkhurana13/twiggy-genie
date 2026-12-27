@@ -1,5 +1,36 @@
 import { expect, it } from 'vitest';
-import { checkVoiceReply, remainingVoiceReply } from '@/lib/voice-reply-check';
+import { checkVoiceReply, remainingVoiceReply, voiceReplyOnTrack } from '@/lib/voice-reply-check';
+
+it.each([
+  ['Masala Dosa (Regular), 272 rupees.', 'Masala Dosa'],
+  ['Masala Dosa (Regular), 272 rupees.', 'Masala Dosa (Regular), two'],
+  ['Total 272 rupees.', 'Total two hundred'],
+  ['Total 272 rupees.', 'Total two hundred seventy'],
+  ['Total 272 rupees.', 'Total two seventy'],
+  ['Total 272 rupees.', 'Total 2'],
+  ['Total 272 rupees.', 'Total 27'],
+  ['Total 272 rupees.', 'Total do sau'],
+  ['Total 272 rupees.', 'Total दो सौ'],
+  ['Total 1184 rupees.', 'Total one thousand one hundred'],
+  ['Total 138 rupees.', 'Total one hun'],
+  ['Total 138 rupees.', 'Total onehundredthir'],
+  ['Your order is confirmed.', 'Your order is कन्फ'],
+  ['पनीर टिक्का तैयार है।', 'Paneer tik'],
+])('releases only a provable streaming prefix: %s → %s', (reply, spoken) => {
+  expect(checkVoiceReply(reply, spoken)).toBe('hold');
+  expect(voiceReplyOnTrack(reply, spoken)).toBe(true);
+});
+it.each(['nine', 'nine hundred', 'two hundred eighty', 'two thousand', 'twenty seven', 'eleven hundred', 'two hundred and nine'])('keeps a wrong/uncertain number prefix held: %s', spoken => {
+  const reply = spoken === 'eleven hundred' ? 'Total 1184 rupees.' : 'Total 272 rupees.';
+  expect(checkVoiceReply(reply, 'Total ' + spoken)).toBe('hold');
+  expect(voiceReplyOnTrack(reply, 'Total ' + spoken)).toBe(false);
+});
+it('does not release uncertain edits or an empty transcript, and preserves allow/violation', () => {
+  expect(voiceReplyOnTrack('Your dosa is ready. Total 272.', 'Your dosa ready. Total two')).toBe(false);
+  expect(voiceReplyOnTrack('Dosa ready.', '')).toBe(false);
+  expect(voiceReplyOnTrack('Dosa ready.', 'Dosa ready.')).toBe(true);
+  expect(voiceReplyOnTrack('Total 272.', 'Total nine rupees.')).toBe(false);
+});
 
 const moneyModifiers = [
   'hundred', 'thousand', 'lakh', 'lac', 'crore', 'million', 'billion', 'sau', 'hazaar', 'hazar', 'सौ', 'हजार', 'हज़ार', 'लाख', 'करोड़', 'मिलियन', 'बिलियन',

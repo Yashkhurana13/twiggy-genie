@@ -2,7 +2,7 @@ import { readAnswer } from '@/genie/confirm';
 import { ApiError, type Turn } from './chat-client';
 import { microphoneMessage, type VoiceSnapshot, type VoiceTurnResult } from './voice-loop';
 import type { LiveVoiceAudio } from './voice-live-audio';
-import { checkVoiceReply, remainingVoiceReply } from './voice-reply-check';
+import { checkVoiceReply, remainingVoiceReply, voiceReplyOnTrack } from './voice-reply-check';
 import { chatGreeting, fallbackGreeting } from './chat-greeting';
 
 export type LiveSocket = {
@@ -29,7 +29,7 @@ type Dependencies = {
 };
 type Utterance = { text: string; bill?: string; started: boolean; called: boolean; complete: boolean; approval: boolean; held?: Job; quiet?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> };
 type Job = { input: Turn; utterance?: Utterance; joined?: boolean; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
-type Reading = { reply: string; spoken: string; held: string[]; early: string[]; checks: number; resumed: boolean; introduction: boolean; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
+type Reading = { reply: string; spoken: string; held: string[]; onTrack: boolean; resumed: boolean; introduction: boolean; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
 type ServerMessage = {
   setupComplete?: object;
   serverContent?: {
@@ -66,6 +66,7 @@ export function createLiveVoice(deps: Dependencies) {
   let greetOnSetup = true;
   let openingAudio: string[] = [];
   let openingSpeechFrames = 0;
+  let micRecent: string[] = [], micLoud = 0, micQuiet = 0, micOpen = false;
   const calls = new Map<string, Job>();
   const change = (value: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...value }; deps.onChange(snapshot); };
   const report = (value: Partial<LiveStatus>) => { status = { ...status, ...value }; deps.onStatus(status); };
@@ -74,7 +75,8 @@ export function createLiveVoice(deps: Dependencies) {
   function startUtterance() {
     if (!utterance.started) { utterance.started = true; utterance.bill = deps.bill(); }
   }
-  function clearReading() { clearTimer(reading?.timer); reading = undefined; deps.audio.clear(); deps.audio.stopWait(); }
+  function resetMicGate() { micRecent = []; micLoud = micQuiet = 0; micOpen = false; }
+  function clearReading() { clearTimer(reading?.timer); reading = undefined; resetMicGate(); deps.audio.clear(); deps.audio.stopWait(); }
   function release() {
     ready = false; abort?.abort();
     openingAudio = [];
@@ -123,7 +125,7 @@ export function createLiveVoice(deps: Dependencies) {
     clearReading();
     clearTimer(idleTimer);
     const recipient = [job, ...job.repeats ?? []].filter(call => !call.cancelled).at(-1) ?? job;
-    const current: Reading = { reply, spoken: '', held: [], early: [], checks: 0, resumed, introduction, received: false, allowed: true, complete: false, result, job: recipient };
+    const current: Reading = { reply, spoken: '', held: [], onTrack: false, resumed, introduction, received: false, allowed: true, complete: false, result, job: recipient };
     reading = current;
     current.timer = deps.timers.setTimeout(() => {
       if (reading === current && !current.received) finishReading(true);
@@ -264,10 +266,7 @@ export function createLiveVoice(deps: Dependencies) {
       }
     }
   }
-  function releaseFrames(current: Reading, final = false) {
-    if (current.early.length && current.checks < 2 && !final) return;
-    for (const data of current.early) deps.audio.play(data);
-    current.early = [];
+  function releaseFrames(current: Reading) {
     for (const data of current.held) deps.audio.play(data);
     current.held = [];
   }
@@ -281,8 +280,8 @@ export function createLiveVoice(deps: Dependencies) {
     const rest = !current.resumed ? missing : undefined;
     if (timedOut || !current.allowed || !full && !rest) {
       if (current.introduction) { interrupt(); return; }
-      current.allowed = false; current.held = []; current.early = []; deps.audio.clear(); listen(screenReply);
-    } else releaseFrames(current, true);
+      current.allowed = false; current.held = []; deps.audio.clear(); listen(screenReply);
+    } else releaseFrames(current);
     void deps.audio.drained().then(() => {
       if (!active || reading !== current) return;
       if (rest && write({ realtimeInput: { text: '[GENIE REPLY] ' + rest } })) {
@@ -363,15 +362,19 @@ export function createLiveVoice(deps: Dependencies) {
           const check = checkVoiceReply(reading.reply, reading.spoken);
           if (check === 'violation') {
             if (reading.introduction) { interrupt(); return; }
-            reading.allowed = false; reading.held = []; reading.early = []; deps.audio.clear(); listen(screenReply);
+            reading.allowed = false; reading.held = []; deps.audio.clear(); listen(screenReply);
           }
-          else if (check === 'allow') { reading.checks++; releaseFrames(reading); }
+          else {
+            reading.onTrack = voiceReplyOnTrack(reading.reply, reading.spoken);
+            if (reading.onTrack) releaseFrames(reading);
+          }
         }
       }
       if (reading.allowed) for (const part of content?.modelTurn?.parts ?? []) {
         if (part.inlineData?.data) {
           receivedOutput(reading);
-          (reading.spoken ? reading.held : reading.early).push(part.inlineData.data);
+          if (reading.onTrack) deps.audio.play(part.inlineData.data);
+          else reading.held.push(part.inlineData.data);
         }
       }
     }
@@ -407,18 +410,34 @@ export function createLiveVoice(deps: Dependencies) {
             onAudio(data, level) {
               if (!active || ticket !== epoch || status.muted) return;
               if (level > .15 && utterance.held) settleApproval(utterance, true);
-              if (level > .04 && utterance.called && utterance.complete && !utterance.held) utterance = fresh();
-              if (level > .02) {
-                startUtterance();
-              }
               change({ level });
+              let frames = [data];
+              if (ready && reading) {
+                micRecent.push(data);
+                if (micRecent.length > 3) micRecent.shift();
+                micLoud = level > .12 ? micLoud + 1 : 0;
+                if (!micOpen && micLoud >= 2) { micOpen = true; micQuiet = 0; frames = [...micRecent]; }
+                if (!micOpen) {
+                  // Keep the live input clock running without feeding speaker echo
+                  // into the service's interruption detector or starting an utterance.
+                  const silent = btoa('\0'.repeat(atob(data).length));
+                  write({ realtimeInput: { audio: { data: silent, mimeType: 'audio/pcm;rate=16000' } } });
+                  return;
+                }
+                micQuiet = level > .12 ? 0 : micQuiet + 1;
+                if (micQuiet >= 10) { micOpen = false; micLoud = 0; }
+              } else resetMicGate();
+              if (!reading || level > .12) {
+                if (level > .04 && utterance.called && utterance.complete && !utterance.held) utterance = fresh();
+                if (level > .02) startUtterance();
+              }
               if (!ready) {
                 if (level > .1) openingSpeechFrames++;
                 openingAudio.push(data);
                 // The microphone worklet emits 100 ms frames; retain at most six seconds.
                 if (openingAudio.length > 60) openingAudio.shift();
               }
-              else write({ realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } });
+              else for (const frame of frames) write({ realtimeInput: { audio: { data: frame, mimeType: 'audio/pcm;rate=16000' } } });
             }, onError: () => { if (ticket === epoch) failed(); },
           });
           if (!active || ticket !== epoch) return;

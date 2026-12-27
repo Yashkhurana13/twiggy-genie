@@ -79,11 +79,21 @@ it('schedules 24 kHz PCM back to back and reports drained only after every sourc
   const data = btoa(String.fromCharCode(...new Uint8Array(4800)));
   s.audio.play(data); s.audio.play(data);
   expect(s.context.createBuffer).toHaveBeenCalledWith(1, 2400, 24000);
-  expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.3);
-  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(5.4);
+  expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.35);
+  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(5.45);
   const drained = vi.fn(); void s.audio.drained().then(drained); await Promise.resolve(); expect(drained).not.toHaveBeenCalled();
   s.sources[0].onended?.(); await Promise.resolve(); expect(drained).not.toHaveBeenCalled();
   s.sources[1].onended?.(); await Promise.resolve(); expect(drained).toHaveBeenCalledOnce(); s.audio.stop();
+});
+it('rebuilds a 300 ms cushion after underrun, keeping the next buffers contiguous', async () => {
+  const s = setup(); await s.audio.start(s.callbacks);
+  const data = btoa(String.fromCharCode(...new Uint8Array(4800)));
+  s.audio.play(data); s.context.currentTime = 7;
+  s.audio.play(data); s.audio.play(data);
+  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(7.3);
+  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(7.4);
+  s.audio.clear(); s.audio.play(data);
+  expect(s.sources[3].start.mock.calls[0][0]).toBeCloseTo(7.35); s.audio.stop();
 });
 it('clears all queued playback at once, resolves drain and prevents late worklet events after stop', async () => {
   const s = setup(); await s.audio.start(s.callbacks); s.audio.play('AID/fw==');
@@ -130,10 +140,10 @@ it('keeps frames contiguous when the next checked batch arrives just before queu
   const s = setup(); await s.audio.start(s.callbacks);
   const data = btoa(String.fromCharCode(...new Uint8Array(48000)));
   s.audio.play(data); s.context.currentTime = 6.035; s.audio.play(data);
-  expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.3);
-  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(6.3, 6);
+  expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.35);
+  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(6.35, 6);
   s.context.currentTime = 7.035; s.audio.play(data);
-  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(7.3, 6); s.audio.stop();
+  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(7.35, 6); s.audio.stop();
 });
 
 it.each([
@@ -166,11 +176,11 @@ it.each([
     s.context.currentTime = i === 3 ? 8.035 : 5 + i;
     await receive({ serverContent: { outputTranscription: { text: pieces[i] } } });
     if (i < pieces.length - 1) await receive({ serverContent: { modelTurn: { parts: [{ inlineData: { data } }] } } });
-    if (i === 0) expect(s.sources).toHaveLength(0);
+    expect(s.sources).toHaveLength(Math.min(i + 1, 3));
     await vi.advanceTimersByTimeAsync(1000);
   }
   expect(s.sources).toHaveLength(3);
-  expect(s.sources.map(node => node.start.mock.calls[0][0])).toEqual([6.3, 7.3, 8.3]);
+  expect(s.sources.map(node => node.start.mock.calls[0][0])).toEqual([5.35, 6.35, 7.35]);
   expect(snapshot.message).toBe(''); expect(socket.close).not.toHaveBeenCalled();
   await receive({ serverContent: { turnComplete: true } });
   s.sources[0].onended?.(); s.sources[1].onended?.(); await vi.advanceTimersByTimeAsync(0);
@@ -179,18 +189,18 @@ it.each([
   expect(snapshot.state).toBe('idle'); expect(snapshot.message).toBe(''); expect(socket.close).toHaveBeenCalledOnce();
 });
 
-it('adds 150 ms after an underrun, joins queued frames, and resets the 300 ms head start on clear', async () => {
+it('adds 300 ms after an underrun, joins queued frames, and resets the 350 ms head start on clear', async () => {
   const s = setup(); await s.audio.start(s.callbacks);
   const data = btoa(String.fromCharCode(...new Uint8Array(4800)));
-  s.audio.play(data); expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.3);
+  s.audio.play(data); expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.35);
   s.context.currentTime = 6; s.sources[0].onended?.(); s.audio.play(data); s.audio.play(data);
-  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(6.15);
-  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(6.25);
+  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(6.3);
+  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(6.4);
   s.audio.clear(); s.audio.play(data);
-  expect(s.sources[3].start.mock.calls[0][0]).toBeCloseTo(6.3); s.audio.stop();
+  expect(s.sources[3].start.mock.calls[0][0]).toBeCloseTo(6.35); s.audio.stop();
 });
 it('keeps the waiting cue immediate and reserves the head start for the reply', async () => {
   const s = setup(); await s.audio.start(s.callbacks); s.fetcher.mockResolvedValueOnce(new Response(wav()));
   await s.audio.wait('en-IN'); expect(s.sources[0].start.mock.calls[0][0]).toBe(5);
-  s.audio.play('AAA='); expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(5.3); s.audio.stop();
+  s.audio.play('AAA='); expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(5.35); s.audio.stop();
 });

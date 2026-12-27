@@ -61,6 +61,7 @@ async function start(s: Setup) {
   s.content({ interrupted: true }); await flush();
 }
 async function ask(s: Setup, text = 'dosa please', id = 'c1') {
+  if (s.state().state === 'speaking') s.mic();
   s.mic();
   s.content({ inputTranscription: { text } }); s.call(text, id); await flush(s.bill() && ['yes', 'haan', 'हाँ'].includes(text) ? 600 : 0);
 }
@@ -80,6 +81,69 @@ async function readingReply(reply: string, result: VoiceTurnResult = { done: tru
 }
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+it('plays every frame on arrival in a one-second transcription stream with word and number holds', async () => {
+  const s = await readingReply('Masala Dosa (Regular), 272 rupees. Please confirm your order.');
+  const pieces = ['Masala Dosa', ' (Regular), two', ' hundred seventy', ' two rupees. Please con', 'firm your order.'];
+  const frames: string[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    s.content({ outputTranscription: { text: pieces[i] } }); await flush();
+    for (let j = 0; j < 4; j++) {
+      const data = btoa(`frame-${i}-${j}`); frames.push(data);
+      s.content({ modelTurn: { parts: [{ inlineData: { data } }] } }); await flush();
+      expect(s.audio.play.mock.calls.map(([frame]) => frame)).toEqual(frames);
+      await flush(250);
+    }
+  }
+  s.live.end();
+});
+it('holds a wrong number prefix then clears scheduled sound on violation and never plays later frames', async () => {
+  const s = await readingReply('Total 272 rupees.');
+  s.content({ outputTranscription: { text: 'Total ' }, ...sound }); await flush();
+  expect(s.audio.play).toHaveBeenCalledOnce(); s.audio.clear.mockClear();
+  s.content({ outputTranscription: { text: 'nine' }, ...sound }); await flush();
+  expect(s.audio.play).toHaveBeenCalledOnce();
+  s.content({ outputTranscription: { text: ' rupees.' }, ...sound }); await flush();
+  expect(s.audio.clear).toHaveBeenCalledOnce();
+  s.content(sound); s.content({ turnComplete: true }); await flush();
+  expect(s.audio.play).toHaveBeenCalledOnce(); expect(s.state().message).toBe('Please read the reply on screen.'); s.live.end();
+});
+function sentMic(s: Setup) {
+  return s.socket.sent.flatMap(value => {
+    const input = (value as { realtimeInput?: { audio?: { data: string } } }).realtimeInput;
+    return input?.audio ? [input.audio.data] : [];
+  });
+}
+it('replaces echo with equal-length digital silence throughout receipt and playback', async () => {
+  const s = await readingReply('Dosa costs ₹150.'); s.socket.sent = [];
+  for (const level of [.02, .08, .12, .121, .12]) s.mic(level, 'AQIDBA==');
+  expect(sentMic(s)).toEqual(Array(5).fill('AAAAAA=='));
+  s.content({ outputTranscription: { text: 'Dosa costs 150.' }, ...sound, turnComplete: true }); await flush();
+  s.mic(.05, 'AQI='); expect(sentMic(s).at(-1)).toBe('AAA=');
+  s.drain.resolve(); await flush(); s.mic(.05, 'AQI=');
+  expect(sentMic(s).at(-1)).toBe('AQI='); s.live.end();
+});
+it('opens on two consecutive loud frames with three-frame pre-roll, closes after one quiet second, and resets on tap', async () => {
+  const s = await readingReply('Dosa costs ₹150.'); s.socket.sent = [];
+  const frames = ['AQI=', 'AgM=', 'AwQ=', 'BAU='];
+  s.mic(.03, frames[0]); s.mic(.13, frames[1]);
+  expect(sentMic(s)).toEqual(['AAA=', 'AAA=']);
+  s.mic(.13, frames[2]);
+  expect(sentMic(s).slice(-3)).toEqual(frames.slice(0, 3));
+  s.mic(.04, frames[3]); expect(sentMic(s).at(-1)).toBe(frames[3]);
+  for (let i = 0; i < 9; i++) s.mic(.04, 'BQY=');
+  s.mic(.04, 'Bgc='); expect(sentMic(s).at(-1)).toBe('AAA=');
+  s.live.tap(); s.mic(.01, 'Bwg='); expect(sentMic(s).at(-1)).toBe('Bwg='); s.live.end();
+});
+it('never starts a fresh utterance from a quiet hangover frame while reading', async () => {
+  const s = await readingReply('Dosa costs ₹150.');
+  s.mic(.13); s.mic(.13);
+  // A discarded call can finish an utterance without interrupting the reading.
+  s.call('', 'invalid'); await flush();
+  s.mic(.05);
+  s.content({ inputTranscription: { text: 'dosa please' } }); s.call('dosa please', 'repeat'); await flush();
+  expect(s.send).toHaveBeenCalledOnce(); s.live.end();
+});
 
 it('connects with a temporary token, sends only setup, and keeps the mic gated until setupComplete (including Blob messages)', async () => {
   const s = setup(); s.live.start(); await flush();
@@ -102,7 +166,7 @@ it('drops unsolicited model sound, returns the checked reply to ask_genie, and o
   expect(s.fetcher).toHaveBeenLastCalledWith('/api/voice/reply', expect.objectContaining({ method: 'POST' }));
   expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'c1', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } });
   s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ turnComplete: true }); await flush(); expect(s.state().state).toBe('speaking');
   s.drain.resolve(); await flush(); expect(s.state().state).toBe('listening');
   s.content(sound); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
@@ -173,7 +237,7 @@ it.each(['interrupted', 'tap'])('clears queued audio immediately on %s, closes t
   const s = setup(); await start(s); await ask(s); s.content(sound); s.content({ outputTranscription: { text: 'Dosa costs ₹150.' } }); await flush(); s.audio.clear.mockClear();
   if (action === 'tap') s.live.tap(); else { s.content({ interrupted: true }); await flush(); }
   expect(s.audio.clear).toHaveBeenCalledOnce(); expect(s.state().state).toBe('listening');
-  s.content(sound); await flush(); expect(s.audio.play).not.toHaveBeenCalled(); s.live.end();
+  s.content(sound); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
 });
 it('mutes and unmutes the mic while listening without closing the session', async () => {
   const s = setup(); await start(s); s.live.tap(); s.mic(); expect(s.status().muted).toBe(true); expect(s.audio.mute).toHaveBeenLastCalledWith(true);
@@ -186,8 +250,8 @@ it.each(['It costs ₹151.', 'One two three four five extra invented words.', 'x
 });
 it('accepts Devanagari digits, number commas, case, punctuation, spelling differences and one extra Latin word', async () => {
   const s = setup(); s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? Response.json({ text: 'Dosa costs ₹1,150.', language: 'en-IN' }) : Response.json({ token: 't', model: 'm', url: 'wss://live.example', expires_in: 60 }));
-  await start(s); await ask(s); s.content({ outputTranscription: { text: 'DOSA cost ₹११५०.' }, ...sound }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
-  s.content({ outputTranscription: { text: ' Okay.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
+  await start(s); await ask(s); s.content({ outputTranscription: { text: 'DOSA cost ₹११५०.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
+  s.content({ outputTranscription: { text: ' Okay.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledTimes(2);
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledTimes(2); s.live.end();
 });
 it('checks output across pieces and catches a number completed in a later piece', async () => {
@@ -325,7 +389,7 @@ it('keeps a held approval associated with its independent transcript while mic c
 it('accepts a checked decimal number split immediately after its decimal point', async () => {
   const s = setup(); s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? Response.json({ text: 'Price ₹1.50.', language: 'en-IN' }) : Response.json({ token: 't', model: 'm', url: 'wss://live.example', expires_in: 60 }));
   await start(s); await ask(s); s.content({ outputTranscription: { text: 'Price ₹1.' }, ...sound }); await flush();
-  s.content({ outputTranscription: { text: '50.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
+  s.content({ outputTranscription: { text: '50.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledTimes(2);
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledTimes(2); expect(s.state().message).toBe(''); s.live.end();
 });
 
@@ -336,7 +400,7 @@ it('answers a repeated add after the reply without adding again, across immediat
   expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'ek aur add kar do', via: 'voice' }, expect.any(AbortSignal));
   expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } });
   s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); s.content({ turnComplete: true }); await flush();
-  expect(s.audio.play).toHaveBeenCalledOnce(); expect(s.state().message).toBe('');
+  expect(s.audio.play).toHaveBeenCalledTimes(2); expect(s.state().message).toBe('');
   s.drain.resolve(); await flush(); expect(s.state().state).toBe('listening'); s.live.end();
 });
 it('answers repeats held during Genie with the original reply, including a cancelled original', async () => {
@@ -351,7 +415,7 @@ it('answers repeats held during Genie with the original reply, including a cance
     { toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } },
     { toolResponse: { functionResponses: [{ id: 'repeat-2', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } },
   ]);
-  s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
+  s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
 });
 it('answers both calls when a repeat arrives before the original reply', async () => {
@@ -414,7 +478,7 @@ it('adopts a cancelled turn even when the repeat arrives after its result', asyn
   turn.resolve({ done: true }); await flush(); s.call('dosa please', 'repeat'); await flush();
   expect(s.send).toHaveBeenCalledOnce();
   expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } });
-  s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
+  s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
 });
 it.each([1000, 9000])('ignores turnComplete before a reply delayed by %s ms and before its first output', async delay => {
@@ -423,7 +487,7 @@ it.each([1000, 9000])('ignores turnComplete before a reply delayed by %s ms and 
   turn.resolve({ done: true }); await flush(); s.content({ turnComplete: true }); await flush();
   expect(s.audio.drained).not.toHaveBeenCalled();
   s.content({ outputTranscription: { text: 'Dosa costs ₹150.' }, ...sound }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled(); s.content({ turnComplete: true }); await flush();
+  expect(s.audio.play).toHaveBeenCalledOnce(); s.content({ turnComplete: true }); await flush();
   expect(s.audio.play).toHaveBeenCalledOnce(); s.drain.resolve(); await flush(); expect(s.state().state).toBe('listening'); expect(s.state().message).toBe(''); s.live.end();
 });
 it('stops waiting at eight seconds after handing over a reply, closes the gate and continues', async () => {
@@ -494,7 +558,7 @@ it.each([
 ])('checks reading coverage only at completion: %s → %s (%s)', async (reply, spoken, outcome) => {
   const s = setup(); s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? Response.json({ text: reply }) : Response.json({ token: 't', model: 'm', url: 'wss://live.example' }));
   await start(s); await ask(s); s.content({ outputTranscription: { text: spoken }, ...sound }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled(); expect(s.state().message).toBe(spoken.startsWith('Your your') ? 'Please read the reply on screen.' : '');
+  expect(s.audio.play).toHaveBeenCalledTimes(outcome === 'recover' ? 1 : 0); expect(s.state().message).toBe(spoken.startsWith('Your your') ? 'Please read the reply on screen.' : '');
   s.content({ turnComplete: true }); await flush();
   expect(s.audio.play).toHaveBeenCalledTimes(outcome === 'fallback' ? 0 : 1);
   expect(s.state().message).toBe(outcome === 'fallback' ? 'Please read the reply on screen.' : '');
@@ -573,7 +637,7 @@ it.each(['', 'please '])('keeps post-completion transcription and repeat calls i
   s.call('add one more', 'repeat'); await flush();
   expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'add one more', via: 'voice' }, expect.any(AbortSignal));
   expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } });
-  s.mic(.041); s.content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await flush();
+  s.live.tap(); s.mic(.041); s.content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await flush();
   expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['add one more', 'add one more']); s.live.end();
 });
 it.each([
@@ -637,12 +701,12 @@ it('sends ordinary messages immediately, before completion and quiet time', asyn
   expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'find dosa', via: 'voice' }, expect.any(AbortSignal)); s.live.end();
 });
 
-it('holds audio until a later transcription checks it, and never releases audio newer than that piece', async () => {
+it('plays following audio on arrival after the first on-track piece', async () => {
   const s = setup(); await start(s); await ask(s);
   s.content({ outputTranscription: { text: 'Dosa ' } }); s.content(sound); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play.mock.calls).toEqual([['AQI=']]);
   s.content({ outputTranscription: { text: 'costs ₹150.' }, modelTurn: { parts: [{ inlineData: { data: 'AgM=' } }] } }); await flush();
-  expect(s.audio.play.mock.calls).toEqual([['AQI=']]); expect(s.audio.drained).not.toHaveBeenCalled();
+  expect(s.audio.play.mock.calls).toEqual([['AQI='], ['AgM=']]); expect(s.audio.drained).not.toHaveBeenCalled();
   s.content({ turnComplete: true }); await flush();
   expect(s.audio.play.mock.calls).toEqual([['AQI='], ['AgM=']]); expect(s.audio.drained).toHaveBeenCalledOnce(); s.live.end();
 });
@@ -662,12 +726,12 @@ it.each([
   expect(s.audio.play).not.toHaveBeenCalled(); expect(s.audio.clear).toHaveBeenCalledOnce();
   s.content(sound); s.content({ turnComplete: true }); await flush(); expect(s.audio.play).not.toHaveBeenCalled(); expect(s.state().message).toBe('Please read the reply on screen.'); s.live.end();
 });
-it.each([['1', '38'], ['one hundred', ' thirty eight']])('holds sound while a number is split: %s | %s', async (first, last) => {
+it.each([['1', '38'], ['one hundred', ' thirty eight']])('releases sound while an on-track number is split: %s | %s', async (first, last) => {
   const s = setup(); s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? Response.json({ text: 'Total 138 rupaye.' }) : Response.json({ token: 't', model: 'm', url: 'wss://live.example' }));
   await start(s); await ask(s); s.content(sound);
-  s.content({ outputTranscription: { text: 'Total ' + first } }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
-  s.content({ outputTranscription: { text: last } }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
-  s.content({ outputTranscription: { text: ' rupaye.' } }); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
+  s.content({ outputTranscription: { text: 'Total ' + first } }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
+  s.content({ outputTranscription: { text: last } }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
+  s.content({ outputTranscription: { text: ' rupaye.' } }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
 });
 it.each([
@@ -678,7 +742,7 @@ it.each([
   const s = setup(); s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? Response.json({ text: reply }) : Response.json({ token: 't', model: 'm', url: 'wss://live.example' }));
   await start(s); await ask(s);
   s.content({ outputTranscription: { text: pieces[0] } }); s.content(sound); await flush(1000);
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ outputTranscription: { text: pieces[1] } }); s.content({ modelTurn: { parts: [{ inlineData: { data: 'AgM=' } }] } }); await flush(1000);
   expect(s.audio.drained).not.toHaveBeenCalled();
   s.content({ outputTranscription: { text: pieces[2] } }); await flush();
@@ -785,26 +849,26 @@ it('keeps the two-second limit even after completion when microphone speech cont
   s.content({ turnComplete: true }); s.call('yes', 'repeat'); await flush(1000);
   expect(s.send).not.toHaveBeenCalled(); s.live.end();
 });
-it('checks two later pieces before releasing audio received before transcription', async () => {
+it('releases early audio after one piece and clears it on a later violation', async () => {
   const s = await readingReply('Your order is not placed.');
   s.content(sound); s.content({ outputTranscription: { text: 'Your order ' } }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ outputTranscription: { text: 'is placed.' } }); await flush();
   s.content({ turnComplete: true }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled(); expect(s.state().message).toBe('Please read the reply on screen.'); s.live.end();
+  expect(s.audio.play).toHaveBeenCalledOnce(); expect(s.state().message).toBe('Please read the reply on screen.'); s.live.end();
 });
-it('releases early frames after two passing pieces, preserving frame order', async () => {
+it('releases early frames after one on-track piece, preserving frame order', async () => {
   const s = await readingReply('Your order is not placed.');
   s.content(sound); s.content({ outputTranscription: { text: 'Your order ' } });
   s.content({ modelTurn: { parts: [{ inlineData: { data: 'AgM=' } }] } }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play.mock.calls).toEqual([['AQI='], ['AgM=']]);
   s.content({ outputTranscription: { text: 'is not placed.' } }); await flush();
   expect(s.audio.play.mock.calls).toEqual([['AQI='], ['AgM=']]); s.live.end();
 });
-it('releases early audio at completion after just one fully checked piece', async () => {
+it('releases early audio immediately after just one fully checked piece', async () => {
   const s = await readingReply('Your order is not placed.');
   s.content(sound); s.content({ outputTranscription: { text: 'Your order is not placed.' } }); await flush();
-  expect(s.audio.play).not.toHaveBeenCalled();
+  expect(s.audio.play).toHaveBeenCalledOnce();
   s.content({ turnComplete: true }); await flush(); expect(s.audio.play).toHaveBeenCalledOnce(); s.live.end();
 });
 it.each([

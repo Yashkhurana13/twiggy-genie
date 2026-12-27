@@ -477,7 +477,7 @@ describe('chat app feedback', async () => {
     expect(log.scrollTop).toBe(100);
     const newest = screen.getByRole('button', { name: 'New messages' });
     fireEvent.click(newest);
-    expect(log.scrollTop).toBe(1200);
+    expect(log.scrollTop).toBe(800);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
     await done();
   });
@@ -487,7 +487,7 @@ describe('chat app feedback', async () => {
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 800; fireEvent.scroll(log);
     await emit({ type: 'text', text: 'Newest suggestion.' });
-    expect(log.scrollTop).toBe(1200);
+    expect(log.scrollTop).toBe(800);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
   });
   it('keeps the conversation confirmation connected to the current preview', async () => {
@@ -527,7 +527,7 @@ describe('chat viewport and reading position', async () => {
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1200 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     await send();
-    expect(log.scrollTop).toBe(1200);
+    expect(log.scrollTop).toBe(800);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
     await done();
   });
@@ -612,10 +612,10 @@ describe('reply follow behavior', async () => {
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 1600 }, clientHeight: { configurable: true, value: 400 } });
     log.scrollTop = 100; fireEvent.scroll(log);
     await emit({ type: 'text', text: 'Your next suggestion.' });
-    expect(log.scrollTop).toBe(1600);
+    expect(log.scrollTop).toBe(1200);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull(); await done();
   });
-  it('follows choosing and confirming, starts tall replies at the top, and fully reveals fitting previews', async () => {
+  it('starts tall lists at the top and follows choosing and confirming to the whole log end', async () => {
     await render(<Chat />); await send();
     const log = screen.getByRole('log');
     Object.defineProperties(log, { scrollHeight: { configurable: true, value: 2400 }, clientHeight: { configurable: true, value: 400 } });
@@ -632,17 +632,15 @@ describe('reply follow behavior', async () => {
     fireEvent.click(screen.getByRole('button', { name: /Choose Mysore/ }));
     await waitFor(() => expect(turnBody).toEqual({ choose_dish_id: dish.id, via: 'typed' }));
     await emit({ type: 'preview', bill: 'screen-bill', stage: 'first', preview: { ...cart, address: 'MG Road', confirmation_id: 'secret', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [] } });
-    expect(log.scrollTop).toBe(820);
+    expect(log.scrollTop).toBe(2000);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
     const preview = screen.getByRole('region', { name: 'Check your order' });
-    expect(preview.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
-    expect(preview.getBoundingClientRect().bottom).toBeLessThanOrEqual(log.clientHeight);
     await done();
     log.scrollTop = 100; fireEvent.wheel(log, { deltaY: -100 }); fireEvent.scroll(log);
     fireEvent.click(within(preview).getByRole('button', { name: /Place order · ₹/ }));
     await waitFor(() => expect(turnBody).toEqual({ action: 'confirm', via: 'typed', bill: 'screen-bill' }));
     await emit({ type: 'order', order }); await done();
-    expect(log.scrollTop).toBe(1400);
+    expect(log.scrollTop).toBe(2000);
     expect(screen.queryByRole('button', { name: 'New messages' })).toBeNull();
   });
   it('pauses following when the reader scrolls up by touch or keyboard', async () => {

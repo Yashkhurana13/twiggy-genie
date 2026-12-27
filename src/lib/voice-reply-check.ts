@@ -1,6 +1,6 @@
 import { normaliseDigits } from '@/genie/sanitise';
 
-type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'money' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words' };
+type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'money' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words'; numberText?: string };
 export type ReplyCheck = 'allow' | 'hold' | 'violation';
 
 const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
@@ -181,7 +181,7 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
         && /^\p{L}+$/u.test(text.slice(next.index))
         && [...numeric.keys(), ...scales.keys()].some(value => value.startsWith(next[0]));
       if (!complete && (last === raw.length - 1 && /^[\s-]*$/.test(text.slice(raw[last].index + raw[last][0].length)) || fragment || danglingAnd)) {
-        result.push({ value: '', spelling: word, kind: 'number', devanagari, pending: 'words', partial: last === i && end === text.length });
+        result.push({ value: '', spelling: word, kind: 'number', devanagari, pending: 'words', partial: last === i && end === text.length, numberText: text.slice(raw[i].index) });
         break;
       }
       let value: number | undefined;
@@ -257,6 +257,76 @@ function alignReply(reply: string, spoken: string, complete: boolean, prefix = f
 /** Check a cumulative transcription. "hold" means its last number/word needs a boundary. */
 export function checkVoiceReply(reply: string, spoken: string, complete = false): ReplyCheck {
   return alignReply(reply, spoken, complete).check;
+}
+
+// Each slot contains spellings accepted by numberWords. Keep this grammar bounded
+// to that parser: e.g. it deliberately cannot produce "eleven hundred" for 1184.
+function numberForms(value: number): string[][][] {
+  const names = (n: number) => [...numeric].filter(([, value]) => value === n).map(([word]) => word);
+  const scale = (n: number) => [...scales].filter(([, value]) => value === n).map(([word]) => word);
+  if (value < 100) {
+    const forms = [[names(value)]];
+    if (value > 20 && value % 10) forms.push([[tens[Math.floor(value / 10) - 2]], [small[value % 10]]]);
+    return forms.filter(form => form.every(slot => slot.length));
+  }
+  const unit = value < 1000 ? 100 : 1000;
+  const count = Math.floor(value / unit), rest = value % unit;
+  const heads = unit === 100 ? [[names(count)]] : numberForms(count);
+  if (count === 1) heads.push([['a']]);
+  const tails = rest ? numberForms(rest) : [[], ...numberForms(0)];
+  const forms = heads.flatMap(head => tails.flatMap(tail => [
+    [...head, scale(unit), ...tail],
+    ...(tail.length ? [[...head, scale(unit), ['and'], ...tail]] : []),
+  ]));
+  if (unit === 100 && rest >= 20) {
+    // The price shorthand accepts only English small/tens words.
+    for (const tail of numberForms(rest)) {
+      const english = tail.map(slot => slot.filter(word => small.includes(word) || tens.includes(word)));
+      if (english.every(slot => slot.length)) forms.push([[small[count]], ...english]);
+    }
+  }
+  return forms;
+}
+function numberOnTrack(expected: string, said: Token) {
+  if (said.pending === 'digits') return expected.startsWith(said.value);
+  if (!said.numberText || !/^\d+$/.test(expected) || Number(expected) > 99999) return false;
+  const words = said.numberText.match(/\p{L}[\p{L}\p{M}]*/gu) ?? [];
+  const partial = /[\p{L}\p{M}]$/u.test(said.numberText);
+  return words.length > 0 && numberForms(Number(expected)).some(form => words.length <= form.length
+    && words.every((word, i) => form[i].some(name => i === words.length - 1 && partial ? name.startsWith(word) : name === word)));
+}
+
+/** Release a hold only when the entire transcription is a provable reply prefix. */
+export function voiceReplyOnTrack(reply: string, spoken: string): boolean {
+  const check = checkVoiceReply(reply, spoken);
+  if (check !== 'hold') return check === 'allow';
+  const expected = tokenize(reply, true), said = tokenize(spoken, false);
+  if (!expected || !said?.length) return false;
+  // Unlike the tolerant checker, a hold needs an alignment with no slips/edits.
+  const visit = (i: number, j: number): boolean => {
+    if (j === said.length) return true;
+    const a = expected[i], b = said[j];
+    if (!a) return false;
+    const last = j === said.length - 1;
+    if (b.pending) return last && a.kind === 'number' && numberOnTrack(a.value, b);
+    if (last && a.kind === 'number' && b.partial && b.spelling && numberOnTrack(a.value, { ...b, numberText: b.spelling })) return true;
+    if (a.kind === b.kind && (a.value === b.value || a.kind === 'word' && skeleton(a.value) === skeleton(b.value)) && visit(i + 1, j + 1)) return true;
+    if (last && b.partial && a.spelling && b.spelling) {
+      if (a.spelling.startsWith(b.spelling)) return true;
+      if (a.kind === 'protected' && [...canonical].some(([word, value]) => value === a.value && word.startsWith(b.spelling!))) return true;
+      if (a.kind === 'word' && b.kind === 'word' && skeleton(b.value).length > 0 && skeleton(a.value).startsWith(skeleton(b.value))) return true;
+    }
+    const nextExpected = expected[i + 1], nextSaid = said[j + 1];
+    if (a.spelling && b.spelling && a.kind !== 'money' && b.kind !== 'money') {
+      if (nextExpected?.spelling && nextExpected.kind !== 'money') {
+        const joined = a.spelling + nextExpected.spelling;
+        if (joined === b.spelling && visit(i + 2, j + 1) || last && b.partial && joined.startsWith(b.spelling)) return true;
+      }
+      if (nextSaid?.spelling && nextSaid.kind !== 'money' && a.spelling === b.spelling + nextSaid.spelling && visit(i + 1, j + 2)) return true;
+    }
+    return false;
+  };
+  return visit(0, 0);
 }
 
 /** Resume a valid short reading at the start of its unfinished sentence. */

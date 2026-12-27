@@ -16,6 +16,7 @@
 .panel :global(.icon-button) { display:inline-grid; place-items:center; flex-shrink:0; width:var(--touch-target); min-width:var(--touch-target); min-height:var(--touch-target); height:var(--touch-target); padding:0; border-radius:var(--r-full); }
 .panel :global(.conversation) { position:relative; display:flex; flex:1; min-height:0; min-width:0; }
 .panel :global(.chat-log) { flex:1; padding:var(--s4); overflow:auto; overflow-anchor:none; overscroll-behavior:contain; min-height:0; min-width:0; scrollbar-width:thin; }
+.panel :global(.chat-log:has(+ .new-messages)) { padding-bottom:calc(var(--touch-target) + var(--s4) + var(--s2)); }
 .panel :global(.chat-log-content),.panel :global(.genie-reply),.panel :global(.conversation-turn) { display:flow-root; }
 .panel :global(.new-messages) { position:absolute; bottom:var(--s2); left:50%; translate:-50% 0; box-shadow:var(--shadow-2); white-space:nowrap; }
 .panel :global(.genie-welcome) { padding:var(--s5) 0; }

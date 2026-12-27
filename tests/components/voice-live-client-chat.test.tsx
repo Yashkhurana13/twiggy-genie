@@ -49,7 +49,7 @@ async function call(text: string, id: string) {
   await content({ turnComplete: true });
 }
 async function ask(text: string, args = text, id = text) {
-  mic.onAudio('AAA=', .3);
+  mic.onAudio('AAA=', .3); mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text } });
   await call(args, id);
   if (['yes', 'haan', 'हाँ'].includes(text) || args === 'yes') await flush(600);
@@ -144,7 +144,7 @@ it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interru
   expect(screen.getByText('Thinking…')).toBeTruthy(); await reply('Here is dosa.'); await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } });
   await content({ outputTranscription: { text: 'Here is dosa.' } });
   audio.clear.mockClear(); await content({ interrupted: true }); expect(audio.clear).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
-  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).not.toHaveBeenCalled();
+  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).toHaveBeenCalledOnce();
 });
 it.each(['503', 'socket before setup', 'socket after setup'])('uses the existing step-by-step loop after %s', async failure => {
   if (failure === '503') liveStatus = 503;
@@ -195,7 +195,7 @@ it('sends waiting sentences once in spoken order through Chat and speaks the rep
 });
 it.each(['', 'please '])('shows late transcription after a completed add without sending another Chat turn: %j', async prefix => {
   await mount(); await start();
-  mic.onAudio('AAA=', .3); // Speech can precede its delayed transcription.
+  mic.onAudio('AAA=', .3); mic.onAudio('AAA=', .3); // Speech can precede its delayed transcription.
   if (prefix) await content({ inputTranscription: { text: prefix } });
   await call('add one more', 'add'); await reply('Added dosa.', { type: 'cart', cart });
   await content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await call('add one more', 'repeat');
