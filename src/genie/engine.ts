@@ -23,7 +23,7 @@ import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
 import { safeSearchFeedback } from './search-reply';
-import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession } from './memory';
+import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession, forgetMemory, forgetRequested, mayForget, rememberNameLocked } from './memory';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
@@ -120,6 +120,26 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     const vegan = readTurnRules(state, input.text);
     state.language = detectLanguage(input.text, state.language);
     addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
+    await rememberNameLocked(profile.userId, input.text, { state, owner });
+    const safetyForget = forgetRequested(input.text) && /\ballerg\w*\b|\b(?:diet|vegan|vegetarian|veg|nonveg|jain|eggetarian)\b|एलर्जी|आहार|शाकाहारी|खानपान/iu.test(input.text);
+    if (forgetRequested(input.text) && !safetyForget) {
+      const continuation = /(?:\s+(?:and|aur|और)\s+|[,;]\s*)(?=(?:show|find|search|order|add|give|recommend|suggest|dikhao|दिखा|खोजो|मंगवा)\b|दिखा|खोजो|मंगवा)/iu.exec(input.text);
+      const request = continuation ? input.text.slice(0, continuation.index) : input.text;
+      const all = /\b(?:all|everything|memories|memory)\b|सब|यादें|मेमोरी/iu.test(request);
+      const items = state.memory.items.filter(item => mayForget(item, [request]));
+      if (all) await forgetMemory(profile.userId, { all: true }, { state, owner });
+      else for (const item of items) await forgetMemory(profile.userId, { id: item.id }, { state, owner });
+      const what = items.map(item => item.kind === 'like' ? `that you like ${item.text}` : item.kind === 'dislike' ? `that you dislike ${item.text}` : item.kind === 'name' ? 'your name' : item.text).join(' and ');
+      const deleted = all || items.length > 0;
+      const reply = {
+        english: deleted ? all ? "Done. I've forgotten everything saved about you." : `Done. I've forgotten ${what}.` : 'Nothing like that is saved.',
+        hinglish: deleted ? 'Ho gaya. Maine woh saved memory mita di hai.' : 'Aisi koi memory saved nahi hai.',
+        hindi: deleted ? 'हो गया। मैंने वह सहेजी हुई याद मिटा दी है।' : 'ऐसी कोई याद सहेजी हुई नहीं है।',
+      }[state.language];
+      emit({ type: 'text', text: reply }); addMessage(state, { role: 'assistant', text: reply });
+      if (!continuation) return;
+      input.text = input.text.slice(continuation.index + continuation[0].length).trim();
+    }
     mcp = await openMcp(profile.userId, env.origin);
     const cart = CartOut.parse(await mcp.call('view_cart', {}));
     const latest = await mcp.call('track_order', {}).catch(error => {
@@ -209,7 +229,7 @@ async function contextMessages(profile: Profile, tools: TurnTools): Promise<Mode
     cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
     last_search: safeSearchFeedback(tools.state.searchFeedback, profile.city),
     latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
-    ...compactMemory(tools.state.memory ?? emptyMemory()),
+    ...compactMemory(tools.state.memory ?? emptyMemory(), modelMessages(tools.state), tools.settings.text),
     last_cart_change: tools.state.lastCartChange,
     usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
   };

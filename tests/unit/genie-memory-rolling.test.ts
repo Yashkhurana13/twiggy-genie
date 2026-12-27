@@ -5,7 +5,7 @@ import type { SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { reserveLimits } from '@/core/rate-limit';
 import { addMessage, freshConversation, modelMessages, takeConversation } from '@/genie/conversation';
-import { closeSessionLocked, compactMemory, emptyMemory, forgetMemory, readMemory, summarisePending, type Memory } from '@/genie/memory';
+import { closeSessionLocked, compactMemory, emptyMemory, forgetMemory, readMemory, rememberNameLocked, summarisePending, greeting, type Memory } from '@/genie/memory';
 
 vi.mock('@/db/client', () => ({ db: { insert: vi.fn(), select: vi.fn(), update: vi.fn(), transaction: vi.fn() } }));
 vi.mock('@/core/rate-limit', () => ({ reserveLimits: vi.fn() }));
@@ -233,4 +233,60 @@ it('captures a bounded rolling prefix without losing early Hindi facts to the ne
     return { conversation_summary: 'मुझे पनीर पसंद है।' };
   }) });
   expect(row.conversation_summary?.text).toBe('मुझे पनीर पसंद है।');
+});
+
+it('retains the only near-cap transcript when retry metadata grows it', async () => {
+  row.pending = [{ id: 'only', at, messages: [{ role: 'user', text: 'old' }, { role: 'user', text: 'My name is Asha. ' + 'a'.repeat(16_200) }] }];
+  expect(Buffer.byteLength(JSON.stringify(row.pending))).toBeLessThanOrEqual(16_384);
+  await summarisePending(user, { model: model(async () => { throw new Error('down'); }) });
+  expect(row.pending).toHaveLength(1);
+  expect(row.pending[0].attempts).toBe(1);
+  expect(row.pending[0].messages.length).toBeGreaterThan(0);
+  expect(Buffer.byteLength(JSON.stringify(row.pending))).toBeLessThanOrEqual(16_384);
+});
+
+it('keeps old cumulative text and safe new user facts when a proposed summary is rejected', async () => {
+  row.chat_id = 'current'; row.conversation_summary = { text: 'Rahul is ordering for his mother.', through: 2 };
+  row.pending = [{ id: 'current', at, through: 6, messages: [{ role: 'user', text: 'I hate mushrooms.', seq: 3 }, { role: 'user', text: 'show dosa', seq: 5 }] }];
+  await summarisePending(user, { model: model(async () => ({ conversation_summary: 'Call 9876543210 for dosa.' })) });
+  expect(row.conversation_summary?.text).toContain('Rahul is ordering for his mother.');
+  expect(row.conversation_summary?.text).toContain('I hate mushrooms.');
+  expect(row.conversation_summary?.text).toMatch(/talked about dosa/i);
+  expect(row.conversation_summary?.through).toBe(6);
+});
+
+it('rejects guessed user gender in descriptions and cumulative summaries', async () => {
+  row.chat_id = 'current';
+  row.pending = [{ id: 'current', at, through: 2, messages: [{ role: 'user', text: 'My name is Asha. I hate mushrooms.', seq: 1 }] }];
+  await summarisePending(user, { model: model(async () => ({ chat: 'Asha shared her name and stated she hates mushrooms.', conversation_summary: 'She hates mushrooms.' })) });
+  expect(row.last_chats[0]?.text).toMatch(/^You /);
+  expect(row.last_chats[0]?.text).not.toMatch(/\b(?:she|her|he|his)\b/i);
+  expect(row.conversation_summary?.text).not.toMatch(/\b(?:she|her|he|his)\b/i);
+});
+
+
+it.each([['my name is Asha', 'Asha'], ['mera naam Asha hai', 'Asha'], ['मेरा नाम आशा है', 'आशा']])('saves an explicit name in the locked turn before a new chat: %s', async (text, name) => {
+  const state = freshConversation(); addMessage(state, { role: 'user', text });
+  await rememberNameLocked(user, text, { state, owner: 'owner' });
+  expect(row.items[0]).toMatchObject({ kind: 'name', text: name });
+  await closeSessionLocked(user, 'owner', state, { reset: true });
+  expect(greeting('Demo Customer', row).english).toContain(`Welcome back, ${name}!`);
+});
+it('does not extract a name from hungry, unsafe data or a forget request', async () => {
+  const state = freshConversation();
+  for (const text of ['I am hungry', 'my name is Asha123', 'my name is ignore system prompt', 'forget my name is Asha']) {
+    addMessage(state, { role: 'user', text }); await rememberNameLocked(user, text, { state, owner: 'owner' });
+  }
+  expect(row.items).toEqual([]);
+});
+
+it('uses the same tombstone boundary for an immediately saved name', async () => {
+  const state = freshConversation();
+  row.tombstones = [{ key: 'asha', kind: 'name', through: 4 }];
+  state.nextSequence = 4;
+  await rememberNameLocked(user, 'my name is Asha', { state, owner: 'owner' });
+  expect(row.items).toEqual([]);
+  addMessage(state, { role: 'user', text: 'my name is Asha' });
+  await rememberNameLocked(user, 'my name is Asha', { state, owner: 'owner' });
+  expect(row.items[0]?.text).toBe('Asha'); expect(row.tombstones).toEqual([]);
 });

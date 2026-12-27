@@ -120,6 +120,8 @@ export class TurnTools {
     const text = this.settings.text;
     const allergy = this.settings.profile.allergens.length > 0 && /\b(?:not|no longer)\s+allergic\b|\b(?:no|have no|don't have|do not have)\s+(?:any\s+)?allerg\w*|\ballerg\w*\b.*\b(?:nahi|nahin)\b|एलर्जी.*नहीं/iu.test(text);
     const diet = this.settings.profile.diet !== 'nonveg' && /\b(?:not|no longer)\s+(?:a\s+)?(?:vegetarian|veg|vegan|jain|eggetarian)\b|\b(?:vegetarian|veg|vegan|jain|eggetarian)\b.*\b(?:nahi|nahin)\b|(?:शाकाहारी|जैन|वीगन).*नहीं/iu.test(text);
+    const forgetSafety = forgetRequested(text) && /\ballerg\w*\b|\b(?:diet|vegan|vegetarian|veg|nonveg|jain|eggetarian)\b|एलर्जी|आहार|शाकाहारी|खानपान/iu.test(text);
+    if (forgetSafety) { this.blockedReply = 'profile'; this.say(this.recoveryLine()); this.ended = true; return true; }
     if (!allergy && !diet) return false;
     this.say({ english: 'Your saved allergies and diet stay on for safety. You can change them in Account.', hinglish: 'Safety ke liye saved allergies aur diet follow hoti rahengi. Inhe Account mein badal sakte hain.', hindi: 'सुरक्षा के लिए आपकी एलर्जी और खानपान के नियम लागू रहेंगे। बदलाव के लिए Account देखें।' }[this.state.language]);
     this.ended = true;

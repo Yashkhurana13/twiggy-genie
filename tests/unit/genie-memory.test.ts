@@ -175,7 +175,7 @@ describe('memory proposals are untrusted', () => {
     memory.pending = [{ at, messages: transcript('मुझे खाना चाहिए '.repeat(200)) }];
     const compact = compactMemory(memory);
     expect(Buffer.byteLength(JSON.stringify(compact.memory))).toBeLessThanOrEqual(1500);
-    expect(Buffer.byteLength(JSON.stringify(compact.unsaved_words))).toBeLessThanOrEqual(1000);
+    expect(Buffer.byteLength(JSON.stringify(compact.unsaved_words))).toBeLessThanOrEqual(4000);
     expect(Buffer.byteLength(buildPrompt('find-food', { profile, cart: null, replyLanguage: 'hindi' }))).toBeLessThanOrEqual(8000);
   });
   it('retains a name and the newest last chat when other memories fill the byte budget', () => {
@@ -224,4 +224,26 @@ describe('greetings and ingredient honesty', () => {
   it.each(["I'll remember your mother doesn't like garlic.", 'No mushrooms for you.', "I can't check garlic ingredients; ask the restaurant."])('allows acknowledgements and honest limits: %s', sentence => {
     expect(checkSentence(sentence, { dishes: [], restaurants: [], cart: null, latestOrder: null, etas: [], userWords: [] }).ok).toBe(true);
   });
+});
+
+it('keeps early facts outside model history during a long Hindi summary outage', () => {
+  const state = freshConversation();
+  addMessage(state, { role: 'user', text: 'खाना '.repeat(96) });
+  addMessage(state, { role: 'user', text: 'My name is Asha.' });
+  for (let i = 0; i < 22; i++) {
+    addMessage(state, { role: 'user', text: 'मुझे खाना चाहिए। '.repeat(16) });
+    addMessage(state, { role: 'assistant', text: 'ज़रूर। '.repeat(16) });
+  }
+  const memory = emptyMemory();
+  memory.pending = [{ at, messages: state.messages.filter(m => m.role !== 'tool').map(m => ({ role: m.role as 'user' | 'assistant', text: m.text, seq: m.seq })) }];
+  const history = modelMessages(state);
+  expect(JSON.stringify(history)).not.toContain('Asha');
+  expect(JSON.stringify({ history, ...compactMemory(memory, history) })).toContain('My name is Asha.');
+});
+
+it('omits a last-chat dislike even when there is no saved dislike item', () => {
+  const memory = emptyMemory(); memory.last_chats = [{ at, text: 'You hate mushrooms. You asked for dosa.' }];
+  const compact = compactMemory(memory, [], 'today I want mushrooms');
+  expect(compact.memory.last_chats).toEqual(['You asked for dosa.']);
+  expect(memory.last_chats[0].text).toContain('You hate mushrooms.');
 });

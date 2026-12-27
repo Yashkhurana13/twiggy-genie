@@ -220,3 +220,7 @@ it.each(['रुपये', 'रुपए', 'रूपये', 'रूपए', '
   expect(checkSentence(`कीमत 260-261 ${unit} है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
   expect(checkSentence(`कीमत 260 ${unit}-261 है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
 });
+
+it.each(['No desserts are available.', 'No dosa is available.', 'No paneer dishes under ₹50', 'koi dosa available nahi hai', 'कोई डोसा उपलब्ध नहीं है'])('accepts availability wording rather than treating it as an ingredient exclusion: %s', text => {
+  expect(unsupportedIngredientClaim(text)).toBe(false);
+});
