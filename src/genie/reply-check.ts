@@ -4,7 +4,7 @@ import { SKILLS } from './skills';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim } from './reply-claims';
 import { baseInstructions } from './prompt';
 import { replySentences } from './reply-text';
-import { readLimits } from './limits';
+import { hindiBudgetPattern, readLimits } from './limits';
 import type { OrderRules, Profile } from '@/core/types';
 
 type DishFact = Pick<DishOut, 'name' | 'price'>;
@@ -44,8 +44,8 @@ const copiedPhrases = new Set(instructions.flatMap((text) => {
 }));
 
 const numberPattern = String.raw`[+-]?\d(?:[\d,]*\d)?(?:\.\d+)?`;
-const moneyUnit = String.raw`(?:₹|\bRs\.?|\bINR|(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-)`;
-const timeUnit = String.raw`min(?:ute)?s?\b`;
+const moneyUnit = String.raw`(?:₹|\bRs\.?|\bINR|(?:rupees|rupaye|rupaya|rupay|rs)\b|रुपये(?![\p{L}\p{M}])|\/-)`;
+const timeUnit = String.raw`(?:min(?:ute)?s?\b|मिनट(?![\p{L}\p{M}]))`;
 const rangeSeparator = String.raw`\s*(?:[-–—]|\bto\b)\s*`;
 const rangeValue = `(?:${moneyUnit}\\s*)?(${numberPattern})\\s*(?:${moneyUnit}|${timeUnit})?`;
 const rangePattern = new RegExp(
@@ -54,13 +54,13 @@ const rangePattern = new RegExp(
 const rangeValues = new RegExp(`${rangeValue}(?:${rangeSeparator}|$)`, 'giu');
 
 function rangeAmounts(text: string, unit: string): number[] {
-  return [...text.matchAll(rangePattern)].filter((match) => new RegExp(unit, 'i').test(match[0]))
+  return [...text.matchAll(rangePattern)].filter((match) => new RegExp(unit, 'iu').test(match[0]))
     .flatMap((match) => [...match[0].trim().matchAll(rangeValues)].map((value) => amount(value[1])));
 }
 
 function prices(text: string): number[] {
   text = text.normalize('NFKC');
-  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|\/-|₹)/gi)]
+  const single = [...text.matchAll(/(?:₹|\bRs\.?|\bINR)\s*([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)|(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(?:(?:rupees|rupaye|rupaya|rupay|rs)\b|रुपये(?![\p{L}\p{M}])|\/-|₹)/giu)]
     .map((match) => amount(match[1] ?? match[2]));
   return [...single, ...rangeAmounts(text, moneyUnit)];
 }
@@ -77,13 +77,14 @@ function amount(text: string): number {
 
 function deliveryTimes(text: string): number[] {
   text = text.normalize('NFKC');
-  const single = [...text.matchAll(/(?<![\d.,+-])([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*min(?:ute)?s?\b/gi)]
+  const single = [...text.matchAll(new RegExp(`(?<![\\d.,+-])(${numberPattern})\\s*${timeUnit}`, 'giu'))]
     .map((match) => amount(match[1]));
   return [...single, ...rangeAmounts(text, timeUnit)];
 }
 
 function mentionsLimit(text: string): boolean {
-  return /\b(?:under|below|within|up\s+to|budget|limit|max(?:imum)?|andar|tak|se\s+kam|over|above)\b/i.test(text);
+  return /\b(?:under|below|within|up\s+to|budget|limit|max(?:imum)?|andar|tak|se\s+kam|over|above)\b/i.test(text)
+    || text.search(hindiBudgetPattern) >= 0;
 }
 
 const unavailableAfterName = [

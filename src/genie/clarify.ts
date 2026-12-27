@@ -19,7 +19,7 @@ const copy = {
 
 /** Only complete, signal-free messages qualify. Never guess a referent for an edit. */
 export async function clarify(tools: TurnTools, text: string, hadQuestion: boolean): Promise<boolean> {
-  const phrase = text.normalize('NFKC').toLowerCase().replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966))
+  const phrase = text.normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
   const kind = vague.has(phrase) ? 'vague' : more.has(phrase) ? 'more' : edits.has(phrase) ? 'edit' : quantity.test(phrase) ? 'quantity' : null;
   if (!kind || (kind !== 'vague' && (tools.cart.items.length || tools.state.options.length || hadQuestion))) return false;

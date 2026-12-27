@@ -32,14 +32,13 @@ const commandAliases: Record<string, string[]> = {
 };
 
 function readQuantity(text: string): number | undefined {
-  text = text.replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
   const count = `(?:\\d+|${Object.keys(numbers).join('|')})(?![\\p{L}\\p{M}\\p{N}])`;
   const match = text.match(new RegExp(`^(?:(?:order|get me|i want|please)\\s+)?(${count})`, 'u')) ??
     text.match(new RegExp(`\\b(?:for|make it|make that)\\s+(${count})`, 'u')) ??
     text.match(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(${count})\\s+(?=plates?\\b|portions?\\b|प्लेट)`, 'u'));
   const tail = match ? text.slice((match.index ?? 0) + match[0].length) : '';
   if (/^[.,]/.test(tail)) return undefined;
-  if (/^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|people|persons?|guests?|log|se kam|ke andar|tak|se (?:zyada|jyada))\b|^\s*(?:लोग|व्यक्ति|मेहमान)/u.test(tail)) {
+  if (/^\s*(minutes?|mins?|hours?|hrs?|rupees|rupaye|people|persons?|guests?|log|se kam|ke andar|tak|se (?:zyada|jyada))\b|^\s*(?:लोग|व्यक्ति|मेहमान|रुपये|सौ|के अंदर|से|तक|मिनट|घंटे)(?![\p{L}\p{M}])/u.test(tail)) {
     return undefined;
   }
   if (match?.[1] === 'do' && /^\s+(?:you|we|they|it|not)\b/.test(tail)) return undefined;

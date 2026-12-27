@@ -19,6 +19,87 @@ function setup(messages: RecentMessage[] = []) {
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
+describe('Unicode digits at the local tool boundaries', () => {
+  it.each([
+    ['कीमत ९२ रुपये है।', 'Unknown price.'],
+    ['कुल ₹९२ है।', 'Unknown price.'],
+    ['समय ९२ minutes है।', 'Unknown delivery time.'],
+    ['समय ९२ मिनट है।', 'Unknown delivery time.'],
+    ['यह २५ मिनट में पहुँच जाएगा।', 'No order exists.'],
+  ])('checks %s before emitting or storing it', (text, reason) => {
+    const s = setup(); s.state.language = 'hindi';
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(s.tools.checked(text, 'blocked')).toBe('blocked');
+    expect(warning).toHaveBeenCalledWith({ reason, sentence: text.replaceAll('९२', '92').replaceAll('२५', '25') });
+    s.tools.say(text);
+    const correction = reason === 'No order exists.' ? 'अभी ऑर्डर नहीं किया है।' : 'कार्ट का कुल ₹343 है।';
+    expect(s.events).toContainEqual({ type: 'text', text: correction });
+    expect(s.state.messages.at(-1)?.text).toBe(correction);
+  });
+
+  it('normalises questions and choices before their checks', () => {
+    const s = setup(); s.state.language = 'hindi';
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    s.tools.askUser({ question: 'कीमत ३४३ रुपये है, ठीक है?', choices: ['कीमत ९२ रुपये है।', 'कुल ₹३४३ है।'] });
+    expect(s.events).toContainEqual({ type: 'question', question: 'कीमत 343 रुपये है, ठीक है?', choices: [s.tools.lines.reason, 'कुल ₹343 है।'] });
+    expect(s.state.messages.at(-1)?.text).toBe('कीमत 343 रुपये है, ठीक है?');
+  });
+
+  it('checks option reasons without changing catalogue names or ids', async () => {
+    const s = setup(); s.state.language = 'hindi';
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const row = { dish: { ...dish, id: 'dish-२', name: 'Dosa २' }, restaurant: { ...restaurant, name: 'Kitchen ३' }, eta_minutes: 25 };
+    s.state.dishes = [row];
+    await s.tools.showOptions({ message: 'कुल ₹३४३ है।', options: [{ dish_id: row.dish.id, reason: 'कीमत ९२ रुपये है।' }] });
+    expect(s.events).toContainEqual({ type: 'text', text: 'कुल ₹343 है।' });
+    expect(s.state.options[0]).toMatchObject({ ...row, reason: 'तीखा' });
+    expect(s.events.find(event => event.type === 'options')?.options[0]).toMatchObject(row);
+  });
+
+  it('keeps a checked reason with an ASCII minute count', async () => {
+    const s = setup(); s.state.language = 'hindi';
+    s.state.dishes = [{ dish, restaurant, eta_minutes: 25 }];
+    await s.tools.showOptions({ message: 'इनमें से चुनें।', options: [{ dish_id: dish.id, reason: 'करीब २५ मिनट में' }] });
+    expect(s.state.options[0].reason).toBe('करीब 25 मिनट में');
+  });
+
+  it('allows a truthful Hindi budget reference after normalising it', () => {
+    const s = setup([{ role: 'user', text: '३०० रुपये के अंदर' }]);
+    readTurnRules(s.state, '३०० रुपये के अंदर');
+    expect(s.tools.checked('ये ३०० रुपये के अंदर हैं।', 'blocked')).toBe('ये 300 रुपये के अंदर हैं।');
+    expect(s.tools.checked('ये ३०१ रुपये के अंदर हैं।', 'blocked')).toBe('blocked');
+  });
+
+  it.each(['Good Food Cafe', 'Mera Adda'])('preserves the existing English and Hinglish model search for %s', async query => {
+    const s = setup();
+    s.call.mockResolvedValue({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { query });
+    expect(s.call.mock.calls[0]).toEqual(['search_restaurants', { query }]);
+  });
+
+  it('parses string numeric tool arguments without changing ids', async () => {
+    const s = setup([{ role: 'user', text: 'spicy food under ३०० in २५ minutes' }]);
+    s.call.mockResolvedValueOnce({ restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null });
+    await s.tools.call('search_restaurants', { max_total: '३००', max_price: '٣٠٠', min_spice: '３', max_eta_minutes: '𝟚𝟝', limit: '๒๐' });
+    expect(s.call).toHaveBeenLastCalledWith('search_restaurants', { max_total: 300, max_price: 300, min_spice: 3, max_eta_minutes: 25, limit: 20 });
+    expect(s.state.rules.maxTotal).toBe(300);
+    s.state.rules.maxTotal = null;
+    s.state.dishes = [{ dish: { ...dish, id: 'dish-२' }, restaurant, eta_minutes: 25 }];
+    s.call.mockResolvedValueOnce(cart);
+    await s.tools.call('add_to_cart', { dish_id: 'dish-२', quantity: '२' });
+    expect(s.call).toHaveBeenLastCalledWith('add_to_cart', { dish_id: 'dish-२', quantity: 2, replace_cart: false });
+  });
+
+  it('refuses an over-budget cart before preview for a Devanagari limit', async () => {
+    const s = setup([{ role: 'user', text: '३०० रुपये के अंदर' }]);
+    readTurnRules(s.state, '३०० रुपये के अंदर');
+    expect(s.state.rules.maxTotal).toBe(300);
+    await expect(s.tools.preview()).rejects.toMatchObject({ code: 'OVER_MAX_TOTAL' });
+    expect(s.call).not.toHaveBeenCalled();
+    expect(s.state.pending).toBeNull();
+  });
+});
+
 describe('Genie local tools and checked replies', () => {
   it.each(['hai', 'sushi'])('keeps old missing %s feedback out of a cart and bill turn', async missing => {
     const s = setup();

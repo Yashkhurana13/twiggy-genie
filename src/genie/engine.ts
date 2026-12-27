@@ -18,7 +18,7 @@ import { openMcp } from './mcp-client';
 import { createRouter, defaultCandidates } from './model-router';
 import { allowedTools, buildPrompt, chooseSkill, detectLanguage } from './prompt';
 import { answerQuestion } from './questions';
-import { sanitiseMessage } from './sanitise';
+import { normaliseDigits, sanitiseMessage } from './sanitise';
 import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
@@ -247,7 +247,7 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
     for (const part of replySentences(text)) await sentence(/[.!?।]$/u.test(part) ? part : `${part}.`, text);
   };
   const flush = async () => {
-    structured = await readReplyText(buffer, async text => { if (text.trim()) proseBlocks.push(text); }, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
+    structured = await readReplyText(buffer, async text => { if (text.trim()) proseBlocks.push(normaliseDigits(text)); }, (name, input) => tools.recoverDisplay(name, input, signal)) || structured;
     buffer = '';
   };
   for await (const part of result.fullStream) {
