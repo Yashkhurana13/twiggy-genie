@@ -9,7 +9,7 @@ function pagePolicy(response: Response): string {
   expect(policy.split('; ').sort()).toEqual([
     "default-src 'self'", `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self'",
-    "connect-src 'self'", "media-src 'self' blob:", "worker-src 'self' blob:",
+    "connect-src 'self' wss://generativelanguage.googleapis.com", "media-src 'self' blob:", "worker-src 'self' blob:",
     "frame-ancestors 'none'", "base-uri 'self'", "object-src 'none'", "form-action 'self'",
   ].sort());
   return nonce!;

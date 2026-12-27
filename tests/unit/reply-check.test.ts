@@ -195,3 +195,16 @@ describe('reply check', () => {
     expect(checkSentence(copy, facts)).toEqual({ ok: true });
   });
 });
+
+
+it.each(['रुपये', 'रुपए', 'रूपये', 'रूपए', 'रुपया', 'रु.', 'रु'])('checks prices and limits written with %s', unit => {
+  const known = { ...facts, userWords: [`200 ${unit} के अन्दर`] };
+  expect(checkSentence(`कीमत 260 ${unit} है।`, known)).toEqual({ ok: true });
+  for (const ending of ['के अंदर', 'के अन्दर', 'से कम', 'तक', 'से ज़्यादा नहीं', 'से ज्यादा नहीं', 'से ज़्यादा नहीं']) {
+    expect(checkSentence(`ये 200 ${unit} ${ending} हैं।`, known)).toEqual({ ok: true });
+    expect(checkSentence(`ये 201 ${unit} ${ending} हैं।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
+  }
+  expect(checkSentence(`कीमत 999 ${unit} है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
+  expect(checkSentence(`कीमत 260-261 ${unit} है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
+  expect(checkSentence(`कीमत 260 ${unit}-261 है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
+});

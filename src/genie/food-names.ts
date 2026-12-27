@@ -1,5 +1,7 @@
 import dishData from '../../data/dishes.json';
 import restaurantData from '../../data/restaurants.json';
+import { hindiBudgetPattern } from './limits';
+import { normaliseDigits } from './sanitise';
 
 export function words(text: string): string[] {
   return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
@@ -65,10 +67,11 @@ const completeNamePattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${completeNa
 /** Strip sentence scaffolding, protecting whole catalogue names before removing any words. */
 export function readFoodQuery(text: string, cuisine?: string, diet?: string): string | undefined {
   const names: string[] = [];
-  let query = text.replace(completeNamePattern, name => {
+  let query = normaliseDigits(text).replace(completeNamePattern, name => {
     names.push(name);
     return String.fromCharCode(0xe000 + names.length - 1);
   });
+  query = query.replace(hindiBudgetPattern, ' ');
   query = query.replace(/^(?:order(?: from)?|get me|i want|i would like|please get me|i am|i['’]m|i['’]d like)\s+/iu, '');
   query = query.replace(/\b(?:search|look|looking)\s+for\b/giu, ' ');
   query = query.split(/[,;]|₹|\b(?:under|below|within|budget|without|no|bina|allergic|allergy|avoid|exclude|that|for|whatever)\b/iu)[0];

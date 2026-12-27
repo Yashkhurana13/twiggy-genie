@@ -55,7 +55,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices; });
 it('asks before using the mic, remembers Start, and lets Not now keep typing available', async () => {
   await mount(); fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
-  expect(screen.getByText("Talk to Genie. Your voice is turned into text by Groq and Google, and may be used to improve their services. Twiggy doesn't save recordings.")).toBeTruthy();
+  expect(screen.getByText("Talk to Genie in real time. Your voice goes to Google, with Groq as a backup, and may be used to improve their services. Twiggy doesn't save recordings.")).toBeTruthy();
   expect(recorder.record).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
   expect(screen.getByLabelText('Message Genie')).toBeTruthy(); await start(); expect(resume).toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'End' })); fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));

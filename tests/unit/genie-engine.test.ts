@@ -61,6 +61,104 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
+describe('Unicode numbers through a complete turn', () => {
+  function replyModel(text: string, split: boolean) {
+    const fake = scriptedModel([{ text }]);
+    const stream = fake.model.doStream.bind(fake.model);
+    type Part = Awaited<ReturnType<typeof stream>>['stream'] extends ReadableStream<infer P> ? P : never;
+    fake.model.doStream = async input => {
+      const response = await stream(input);
+      let buffer = '';
+      return { ...response, stream: response.stream.pipeThrough(new TransformStream<Part, Part>({
+        transform(part, controller) {
+          if (part.type === 'text-delta') { buffer += part.delta; return; }
+          if (part.type === 'text-end') {
+            // Split even UTF-16 surrogate pairs, as well as digits within an amount.
+            for (const delta of split ? buffer.split('') : [buffer]) controller.enqueue({ type: 'text-delta', id: part.id, delta });
+            buffer = '';
+          }
+          controller.enqueue(part);
+        },
+      })) };
+    };
+    return fake;
+  }
+
+  describe.each([false, true])('split chunks: %s', split => {
+    it.each([
+      'कीमत 92 रुपये है।', 'कीमत ९२ रुपये है।',
+      'कुल ₹92 है।', 'कुल ₹९२ है।',
+      'समय 92 minutes है।', 'समय ९२ minutes है।',
+      'समय 92 मिनट है।', 'समय ९२ मिनट है।',
+    ])('refuses an invented numeric claim: %s', async text => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      realCart = cart;
+      const events = await collect({ text: 'मुझे कुछ तीखा खाना है', via: 'voice' }, replyModel(text, split).model);
+      expect(events.filter(event => event.type === 'text').map(event => event.text)).toEqual(['कार्ट का कुल ₹343 है।']);
+      expect(state.messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['कार्ट का कुल ₹343 है।']);
+      expect(state.speech).toBe('कार्ट का कुल 343 रुपये है।');
+    });
+
+    it.each([
+      ['कीमत ३४३ रुपये है।', 'कीमत 343 रुपये है।'],
+      ['कुल ₹३४३ है।', 'कुल ₹343 है।'],
+      ['करीब २५ मिनट लगेंगे।', 'करीब 25 मिनट लगेंगे।'],
+      ['कीमत 𝟛𝟜𝟛 रुपये है।', 'कीमत 343 रुपये है।'],
+    ])('shows, saves and speaks only the checked digits: %s', async (text, expected) => {
+      realCart = cart;
+      const events = await collect({ text: 'मुझे कुछ तीखा खाना है', via: 'voice' }, replyModel(text, split).model);
+      expect(events.filter(event => event.type === 'text').map(event => event.text)).toEqual([expected]);
+      expect(state.messages.at(-1)?.text).toBe(expected);
+      expect(state.speech).toBe(expected.replace('₹343', '343 रुपये'));
+    });
+  });
+
+  it('normalises recovered questions before checking their choices', async () => {
+    realCart = cart;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const events = await collect({ text: 'मुझे कुछ तीखा खाना है', via: 'voice' }, replyModel(JSON.stringify({ question: 'कुल ₹३४३ है?', choices: ['कीमत ९२ रुपये है।', 'हाँ', 'नहीं'] }), true).model);
+    expect(events.find(event => event.type === 'question')).toEqual({ type: 'question', question: 'कुल ₹343 है?', choices: ['आपके खानपान और एलर्जी का ध्यान रखा है।', 'हाँ', 'नहीं'] });
+    expect(state.messages.at(-1)?.text).toBe('कुल ₹343 है?');
+    expect(state.speech).toBe('कुल 343 रुपये है?');
+  });
+
+  describe.each(['ai', 'basic'] as const)('%s Hindi spicy search', mode => {
+    it.each(['३०० रुपये के अंदर', '₹300 के अंदर', '300 रुपये के अंदर', 'तीन सौ रुपये के अंदर'])('uses the stated budget without searching for currency words: %s', async budget => {
+      const searches: Record<string, unknown>[] = [];
+      const connection = await mocks.open(); const actual = connection.call;
+      connection.definitions.find((definition: McpConnection['definitions'][number]) => definition.name === 'search_restaurants')!.inputSchema.properties!.min_spice = { type: 'number' };
+      const dishes = [92, 180, 250].map((price, index) => ({ ...dish, id: `spicy-${index}`, price, eta_minutes: 25 }));
+      connection.call = async (name: string, args: Record<string, unknown>) => {
+        if (name !== 'search_restaurants') return actual(name, args);
+        searches.push(args);
+        return { restaurants: [{ restaurant, dishes }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null };
+      };
+      if (mode === 'basic') mocks.reserve.mockResolvedValue({ keys: ['key'], windowStart: new Date(), over: true });
+      const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: { min_spice: '३', query: `तीखा खाना ${budget}` } }] }]);
+      const events = await collect({ text: `मुझे कुछ तीखा खाना है ${budget}।`, via: 'voice' }, fake.model);
+      expect(state.rules.maxTotal).toBe(300);
+      expect(searches).toHaveLength(1);
+      expect(searches[0]).toMatchObject({ min_spice: 3, max_total: 300 });
+      expect(searches[0].query).toBeUndefined();
+      expect(events.find(event => event.type === 'options')?.options).toHaveLength(3);
+      expect(events.filter(event => event.type === 'text').map(event => event.text).join(' ')).not.toMatch(/नहीं मिला|रुपये.*अंदर/);
+      expect(state.messages[0].text).not.toMatch(/[०-९]/u);
+      if (mode === 'ai') expect(JSON.stringify(fake.inputs[0].prompt)).not.toMatch(/[०-९]/u);
+      else expect(fake.inputs).toHaveLength(0);
+    });
+  });
+
+  it('blocks confirmation after a newly stated Devanagari limit invalidates the bill', async () => {
+    realCart = cart;
+    state.pending = { preview: preview(), stage: 'first', bill: 'old-bill' };
+    const events = await collect({ text: '३०० रुपये के अंदर', action: 'confirm', bill: 'old-bill', via: 'typed' }, scriptedModel([]).model);
+    expect(state.rules.maxTotal).toBe(300);
+    expect(state.pending).toBeNull();
+    expect(calls).not.toContain('place_order');
+    expect(events.some(event => event.type === 'order')).toBe(false);
+  });
+});
+
 describe('saved voice reply', () => {
   it('saves this turn’s spoken text before done reaches the caller', async () => {
     state.speech = 'An older reply.';

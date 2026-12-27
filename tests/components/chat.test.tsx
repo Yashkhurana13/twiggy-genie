@@ -60,7 +60,7 @@ function close(route: typeof routes[number]) {
 }
 beforeEach(() => {
   installDialogSupport();
-  localStorage.setItem('twiggy:voice-consent', 'accepted');
+  localStorage.setItem('twiggy:voice-consent-v2', 'accepted');
   vi.clearAllMocks(); synthesis.speaking = false; synthesis.pending = false;
   emit = undefined!; streamSignal = undefined;
   account = profile;

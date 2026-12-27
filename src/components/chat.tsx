@@ -76,7 +76,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const latestPreview = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'preview' ? message : latest, undefined);
   const confirmation = latestPreview?.turn === activeTurn && latestPreview.event?.type === 'preview' ? latestPreview.event : null;
   const voice = useVoice({ enabled: genieOpen && ready && (!!user || mock), identity: user?.userId,
-    billWaiting: !!confirmation,
+    bill: confirmation?.bill,
     send: runTurn, onSignIn: showSignIn, onDraft: value => { setText(value); setDictatedDraft(true); via.current = 'voice'; },
   });
   useLayoutEffect(() => {
@@ -370,7 +370,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           {signInNeeded && <p className="error-notice" role="alert">Your session expired. <Link href={signInPath()} target="_blank" rel="noreferrer">Sign in (new tab)</Link>, then send your message again. Your draft is still here.</p>}
           {voice.message && <p className="activity" role="status">{voice.message}</p>}
           {voice.consent && <VoiceNote onStart={voice.accept} onDecline={voice.decline} />}
-          {voice.active ? <VoiceBar state={voice.state} level={voice.level} heard={voice.heard} onTap={voice.tap} onEnd={voice.stop} /> : <>
+          {voice.active ? <VoiceBar state={voice.state} level={voice.level} heard={voice.heard} live={voice.live} connecting={voice.connecting} muted={voice.muted} onTap={voice.tap} onEnd={voice.stop} /> : <>
           {voice.heard && dictatedDraft && text && <p className="heard-text">Heard: “{voice.heard}” <span>Check it before sending.</span></p>}
           {(voice.dictating || voice.typedSpeaking) && <p className="activity" role="status">{voice.dictating ? 'Listening…' : 'Genie is speaking · microphone off'}</p>}
           <form className="composer" onSubmit={e => { e.preventDefault(); if (text.trim()) send({ text: text.trim(), via: via.current }); }}>

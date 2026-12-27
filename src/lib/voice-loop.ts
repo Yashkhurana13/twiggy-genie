@@ -4,7 +4,7 @@ import { readAnswer } from '@/genie/confirm';
 import type { Transcription } from './voice';
 export type VoiceSnapshot = { state: 'idle' | 'listening' | 'thinking' | 'speaking'; level: number; heard: string; message: string };
 export type VoiceTurnResult = { done: boolean; orderPlaced?: boolean; secondConfirmation?: boolean };
-type Dependencies = { recorder: VoiceRecorder; player: { play(): Promise<void>; stop(): void }; transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<Transcription>; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; language(): string; billWaiting(): boolean; onChange(value: VoiceSnapshot): void; onSignIn(): void; onFallback?(): void };
+type Dependencies = { recorder: VoiceRecorder; player: { play(): Promise<void>; stop(): void }; transcribe(audio: Blob, language: string, signal: AbortSignal): Promise<Transcription>; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; language(): string; bill(): string | undefined; onChange(value: VoiceSnapshot): void; onSignIn(): void; onFallback?(): void };
 export function microphoneMessage(error: unknown): string {
   if (error instanceof VoiceAudioError) return error.message;
   const name = error instanceof Error || error instanceof DOMException ? error.name : '';
@@ -62,7 +62,7 @@ export function createVoiceLoop(deps: Dependencies) {
           return;
         }
         empty = 0; change({ heard: text });
-        if (deps.billWaiting() && readAnswer(text) === 'yes' && !transcription.confident) {
+        if (deps.bill() && readAnswer(text) === 'yes' && !transcription.confident) {
           end("I'm not sure I heard you. Tap the button to order, or say it again."); return;
         }
         await reply({ text, via: 'voice' }, id, signal);
