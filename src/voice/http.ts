@@ -81,12 +81,12 @@ function checkWav(audio: Uint8Array): void {
   throw invalid();
 }
 
-function dailyLimits(req: Request, userId: string, kind: 'transcribe' | 'speak') {
+function dailyLimits(req: Request, userId: string, kind: 'transcribe' | 'speak' | 'live') {
   // Vercel overwrites x-forwarded-for, so clientIp's first value is trusted here.
   const ip = createHash('sha256').update(clientIp(req)).digest('hex');
   return [
-    { key: `voice:${kind}:user:${userId}:day`, max: 80, window: 86_400_000 },
-    { key: `voice:${kind}:ip:${ip}:day`, max: 150, window: 86_400_000 },
+    { key: `voice:${kind}:user:${userId}:day`, max: kind === 'live' ? 20 : 80, window: 86_400_000 },
+    { key: `voice:${kind}:ip:${ip}:day`, max: kind === 'live' ? 60 : 150, window: 86_400_000 },
   ];
 }
 
@@ -98,10 +98,10 @@ export async function chargeTranscriptionDuration(req: Request, userId: string, 
   }
 }
 
-export async function voiceLimit(req: Request, userId: string, kind: 'transcribe' | 'speak'): Promise<void> {
+export async function voiceLimit(req: Request, userId: string, kind: 'transcribe' | 'speak' | 'live' | 'reply'): Promise<void> {
   const limits = [
-    ...dailyLimits(req, userId, kind),
-    { key: `voice:${kind}:user:${userId}:minute`, max: 12, window: 60_000 },
+    ...(kind === 'reply' ? [] : dailyLimits(req, userId, kind)),
+    { key: `voice:${kind}:user:${userId}:minute`, max: kind === 'live' ? 4 : kind === 'reply' ? 60 : 12, window: 60_000 },
   ];
   const reservations: Awaited<ReturnType<typeof reserveLimits>>[] = [];
   try {
@@ -109,7 +109,7 @@ export async function voiceLimit(req: Request, userId: string, kind: 'transcribe
     const retry = Math.max(0, ...reservations.map((r, index) => r.over ? Math.max(1, Math.ceil((r.windowStart.getTime() + limits[index].window - Date.now()) / 1000)) : 0));
     if (retry) throw new AppError('RATE_LIMITED', 'Too many voice requests.', `Try again in ${retry} seconds.`, undefined, retry);
   } catch (error) {
-    await Promise.all(reservations.map(releaseLimits));
+    await Promise.all(reservations.map(reservation => releaseLimits(reservation)));
     throw error;
   }
 }

@@ -34,7 +34,7 @@ const codes = z.union([z.enum({
   CANNOT_CANCEL: 'CANNOT_CANCEL',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const satisfies Record<ErrorCode | 'INTERNAL_ERROR', string>), databaseCode]);
-const models = z.enum(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'whisper-large-v3', 'whisper-large-v3-turbo', 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview', 'other']);
+const models = z.enum(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'whisper-large-v3', 'whisper-large-v3-turbo', 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview', 'gemini-4-live', 'other']);
 const providers = z.enum(['google', 'gemini', 'groq', 'openrouter']);
 const fieldsSchema = z.strictObject({
   provider: providers.optional(), model: models.optional(),
