@@ -4,6 +4,8 @@ import * as carts from '@/core/cart';
 import * as limits from '@/core/rate-limit';
 import * as conversation from '@/genie/conversation';
 import * as engine from '@/genie/engine';
+import * as memory from '@/genie/memory';
+vi.mock('next/server', () => ({ after: vi.fn() }));
 import { POST, GET, DELETE } from '@/app/api/chat/route';
 import { profile } from '../components/fixtures';
 
@@ -25,6 +27,7 @@ describe('POST /api/chat bill identity', () => {
 });
 
 beforeEach(() => {
+  vi.spyOn(memory, 'readMemory').mockResolvedValue(memory.emptyMemory());
   vi.spyOn(limits, 'hitLimit').mockResolvedValue(false);
   vi.spyOn(carts, 'viewCart').mockResolvedValue({ restaurant: null, items: [], total: 0, eta_minutes: 0, rules: { diets: [], allergens: [], max_total: null }, warnings: [] });
   vi.spyOn(conversation, 'readConversation').mockResolvedValue(conversation.freshConversation());
