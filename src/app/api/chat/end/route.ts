@@ -1,4 +1,4 @@
-import { after } from 'next/server';
+import { scheduleMemory } from '@/genie/schedule-memory';
 import { z } from 'zod';
 import { ConversationBusy } from '@/genie/conversation';
 import { closeSession, summarisePending } from '@/genie/memory';
@@ -15,6 +15,6 @@ export const POST = route(async req => {
     return Response.json({ error: { code: 'INVALID_INPUT', message: error.message, next_step: 'Try again in a moment.' } }, { status: 409 });
   }
   const ip = clientIp(req);
-  after(() => summarisePending(profile.userId, { ip }));
+  scheduleMemory(() => summarisePending(profile.userId, { ip }));
   return Response.json({ ok: true }, { status: 202 });
 });
