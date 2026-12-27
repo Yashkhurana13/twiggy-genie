@@ -1,3 +1,5 @@
+import { normaliseDigits } from '@/genie/sanitise';
+
 type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words' };
 export type ReplyCheck = 'allow' | 'hold' | 'violation';
 
@@ -51,6 +53,47 @@ aliases('chuki', 'chuki चुकी');
 aliases('di', 'di दी');
 const transliterations = new Map([['कर', 'kar'], ['कुल', 'kul'], ['ऑर्डर', 'order'], ['हो', 'ho']]);
 
+const consonants: Record<string, string> = {
+  क: 'k', ख: 'kh', ग: 'g', घ: 'gh', ङ: 'n', च: 'ch', छ: 'chh', ज: 'j', झ: 'jh', ञ: 'n',
+  ट: 't', ठ: 'th', ड: 'd', ढ: 'dh', ण: 'n', त: 't', थ: 'th', द: 'd', ध: 'dh', न: 'n',
+  प: 'p', फ: 'ph', ब: 'b', भ: 'bh', म: 'm', य: 'y', र: 'r', ल: 'l', ळ: 'l', व: 'v', श: 'sh', ष: 'sh', स: 's', ह: 'h',
+};
+const vowels: Record<string, string> = {
+  अ: 'a', आ: 'a', इ: 'i', ई: 'i', उ: 'u', ऊ: 'u', ऋ: 'ri', ए: 'e', ऐ: 'ai', ओ: 'o', औ: 'au', ऑ: 'o',
+  'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ॉ': 'o', 'ॅ': 'e', '्': '',
+};
+function skeleton(word: string) {
+  return word.normalize('NFD').replace(/[\p{Script=Devanagari}\p{M}]+/gu, part => part
+    .replace(/([क-हळ])़?([ािीुूृेैोौॉॅ्]?)/gu, (_match, letter: string, vowel: string) => consonants[letter] + (vowels[vowel] ?? 'a'))
+    .replace(/[\p{Script=Devanagari}\p{M}]/gu, letter => vowels[letter] ?? ''))
+    .replace(/ph/g, 'f').replace(/sh/g, 's').replace(/[vw]/g, 'v').replace(/z/g, 'j').replace(/[cq]/g, 'k').replace(/r/g, 'd')
+    .replace(/([b-df-hj-np-tv-z])h+/g, '$1').replace(/(?:ein|ain)$/g, '')
+    .replace(/[aeiou]/g, '').replace(/(.)\1+/g, '$1').replace(/[nm](?=[b-df-hj-np-tv-z])/g, '');
+}
+function sounds(a: string, b: string) {
+  const left = skeleton(a), right = skeleton(b);
+  return left === right || left.length >= 4 && right.length >= 4 && near(left, right);
+}
+function differentScripts(a: Token, b: Token) {
+  return a.devanagari !== b.devanagari || /\p{Script=Latin}/u.test(a.value) !== /\p{Script=Latin}/u.test(b.value);
+}
+function short(token: Token, other?: Token) {
+  return token.kind === 'word' && ([...(token.spelling ?? token.value)].length <= 4
+    || other && differentScripts(token, other) && skeleton(token.value).length <= 1);
+}
+const numberVocabulary = [...numeric.keys(), ...scales.keys()].sort((a, b) => b.length - a.length);
+/** Split only when the entire word consists of number words (or a final streaming fragment). */
+function splitNumber(word: string, partial = false): string[] | undefined {
+  if (numeric.has(word) || scales.has(word)) return [word];
+  for (const head of numberVocabulary) if (word.startsWith(head)) {
+    const tail = word.slice(head.length);
+    const rest = splitNumber(tail, partial);
+    if (rest) return [head, ...rest];
+    if (partial && tail && (small.includes(head) || tens.includes(head) || scales.has(head))
+      && numberVocabulary.some(value => value.startsWith(tail))) return [head, tail];
+  }
+}
+
 function near(a: string, b: string) {
   if (a === b) return true;
   if (Math.abs(a.length - b.length) > 1) return false;
@@ -97,9 +140,13 @@ function numberWords(values: string[]): number | undefined {
   if (count !== undefined && count > 0 && count < 100 && remainder !== undefined) return count * 1000 + remainder;
 }
 function tokenize(input: string, complete: boolean, decimals: string[] = []): Token[] | undefined {
-  const text = input.toLowerCase().normalize('NFC').replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966))
+  const normalised = normaliseDigits(input.toLowerCase().normalize('NFC'));
+  if (/[^0-9]/u.test(normalised.replace(/[^\p{N}]/gu, ''))) return;
+  const text = normalised
     .replace(/\b([a-z]+)n['’]t\b/g, (_match, stem: string) => `${stem === 'ca' ? 'can' : stem === 'wo' ? 'will' : stem} not`)
-    .replace(/\bn['’]t\b/g, 'not');
+    .replace(/\bn['’]t\b/g, 'not')
+    .replace(/(\p{Script=Latin})(?=\p{Script=Devanagari})|(\p{Script=Devanagari})(?=\p{Script=Latin})/gu, '$1$2 ')
+    .replace(/\p{L}[\p{L}\p{M}]*/gu, (word, at: number, text: string) => (splitNumber(word, !complete && at + word.length === text.length) ?? [word]).join(' '));
   const raw = [...text.matchAll(/\d[\d,]*(?:\.\d+)?|\p{L}[\p{L}\p{M}]*|₹/gu)];
   const result: Token[] = [];
   const numericWord = (word: string) => numeric.has(word) || scales.has(word) || word === 'a';
@@ -123,8 +170,8 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
       const fragment = !complete && next && last + 1 === raw.length - 1 && joined(last, last + 1)
         && /^\p{L}+$/u.test(text.slice(next.index))
         && [...numeric.keys(), ...scales.keys()].some(value => value.startsWith(next[0]));
-      if (!complete && (last === raw.length - 1 && /^\s*$/.test(text.slice(raw[last].index + raw[last][0].length)) || fragment || danglingAnd)) {
-        result.push({ value: '', kind: 'number', devanagari, pending: 'words' });
+      if (!complete && (last === raw.length - 1 && /^[\s-]*$/.test(text.slice(raw[last].index + raw[last][0].length)) || fragment || danglingAnd)) {
+        result.push({ value: '', spelling: word, kind: 'number', devanagari, pending: 'words', partial: last === i && end === text.length });
         break;
       }
       let value: number | undefined;
@@ -139,29 +186,28 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
   return result;
 }
 
-/** Check a cumulative transcription. "hold" means its last number/word needs a boundary. */
-export function checkVoiceReply(reply: string, spoken: string, complete = false): ReplyCheck {
+function alignReply(reply: string, spoken: string, complete: boolean, prefix = false): { check: ReplyCheck; matched: number } {
   const expected = tokenize(reply, true);
-  if (!expected) return 'violation';
+  if (!expected) return { check: 'violation', matched: 0 };
   const said = tokenize(spoken, complete, expected.filter(token => token.kind === 'number').map(token => token.value));
-  if (!said || !said.length) return complete ? 'violation' : 'hold';
+  if (!said || !said.length) return { check: complete || !said ? 'violation' : 'hold', matched: 0 };
   const length = (tokens: Token[]) => tokens.reduce((sum, token) => sum + token.value.length + 1, 0);
-  if (length(said) > length(expected) * 1.5 + 40) return 'violation';
+  if (length(said) > length(expected) * 1.5 + 40) return { check: 'violation', matched: 0 };
   const limit = Math.max(1, Math.floor(expected.length * .1));
   // Ordered alignment: insertions and omissions each cost a slip. Protected tokens cannot be edited.
   const states = Array.from({ length: expected.length + 1 }, () => Array.from({ length: said.length + 1 }, () => [Infinity, Infinity]));
   states[0][0][0] = 0;
   let outcome: ReplyCheck = 'violation';
-  let best = Infinity;
-  const accept = (check: ReplyCheck, cost: number) => {
-    if (cost < best || cost === best && check === 'hold') { best = cost; outcome = check; }
+  let best = Infinity, matched = 0;
+  const accept = (check: ReplyCheck, cost: number, at = 0) => {
+    if (cost < best || cost === best && check === 'hold') { best = cost; outcome = check; matched = at; }
   };
   for (let i = 0; i <= expected.length; i++) for (let j = 0; j <= said.length; j++) for (let first = 0; first <= 1; first++) {
     const cost = states[i][j][first];
     if (cost > limit) continue;
-    if (j === said.length && (!complete || i === expected.length)) {
+    if (j === said.length && (prefix || !complete || i === expected.length)) {
       const pending = said.some(token => token.pending);
-      accept(pending ? 'hold' : 'allow', cost);
+      accept(pending ? 'hold' : 'allow', cost, i);
     }
     const a = expected[i], b = said[j];
     const add = (di: number, dj: number, extra = 0) => {
@@ -170,23 +216,48 @@ export function checkVoiceReply(reply: string, spoken: string, complete = false)
     };
     if (a && b) {
       if (a.kind === b.kind && (a.value === b.value || a.kind === 'number' && (b.pending === 'words' || b.pending === 'digits' && a.value.startsWith(b.value)))) add(1, 1);
-      else if (a.kind === 'word' && b.kind === 'word' && (near(a.value, b.value) || a.devanagari !== b.devanagari || b.partial && a.value.startsWith(b.value))) add(1, 1);
-      else if (b.partial && a.kind === 'protected' && b.kind === 'word' && a.value.startsWith(b.value)) {
-        // Do not release audio on an unfinished status or negation.
-        if (j === said.length - 1) accept('hold', cost);
+      else if (a.kind === 'word' && b.kind === 'word' && (near(a.value, b.value) || sounds(a.value, b.value))) add(1, 1);
+      if (a.kind === 'number' && b.partial && b.spelling && numberVocabulary.some(value => value.startsWith(b.spelling!))) accept('hold', cost);
+      if (b.partial && a.spelling && b.spelling && (a.spelling.startsWith(b.spelling)
+        || a.kind === 'protected' && [...canonical].some(([word, value]) => value === a.value && word.startsWith(b.spelling!))
+        || a.kind === 'word' && b.kind === 'word' && (skeleton(a.value).startsWith(skeleton(b.value))
+          || skeleton(b.value).length <= skeleton(a.value).length && near(skeleton(a.value), skeleton(b.value))))) {
+        // A fragment can grow into a protected word or a different script: wait for its boundary.
+        accept('hold', cost);
       }
       const nextExpected = expected[i + 1], nextSaid = said[j + 1];
       if (a.spelling && b.spelling) {
         if (nextExpected?.spelling && b.spelling === a.spelling + nextExpected.spelling) add(2, 1);
         if (nextSaid?.spelling && a.spelling === b.spelling + nextSaid.spelling) add(1, 2);
+        if (b.partial && nextExpected?.spelling && (a.spelling + nextExpected.spelling).startsWith(b.spelling)) accept('hold', cost);
       }
       if (a.kind === 'word' && b.kind === 'word') {
         if (nextExpected?.kind === 'word' && b.value === a.value + nextExpected.value) add(2, 1);
         if (nextSaid?.kind === 'word' && a.value === b.value + nextSaid.value) add(1, 2);
+        // A short word in another script occupies one short word: one slip.
+        if (short(a, b) && short(b, a) && differentScripts(a, b)) add(1, 1, 1);
       }
     }
-    if (a?.kind === 'word') add(1, 0, 1);
-    if (b?.kind === 'word') add(0, 1, 1);
+    if (a && short(a, b)) add(1, 0, 1);
+    if (b && short(b, a)) add(0, 1, 1);
   }
-  return outcome;
+  return { check: outcome, matched };
+}
+
+/** Check a cumulative transcription. "hold" means its last number/word needs a boundary. */
+export function checkVoiceReply(reply: string, spoken: string, complete = false): ReplyCheck {
+  return alignReply(reply, spoken, complete).check;
+}
+
+/** Resume a valid short reading at the start of its unfinished sentence. */
+export function remainingVoiceReply(reply: string, spoken: string): string | undefined {
+  const { check, matched } = alignReply(reply, spoken, true, true);
+  if (check !== 'allow' || !matched || matched === tokenize(reply, true)?.length) return;
+  let start = 0;
+  for (const boundary of reply.matchAll(/[.!?।]+(?!\d)\s*/g)) {
+    const end = boundary.index + boundary[0].length;
+    if ((tokenize(reply.slice(0, end), true)?.length ?? Infinity) > matched) break;
+    start = end;
+  }
+  return reply.slice(start).trim() || undefined;
 }

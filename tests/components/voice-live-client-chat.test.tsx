@@ -52,7 +52,7 @@ async function ask(text: string, args = text, id = text) {
   mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text } });
   await call(args, id);
-  if (['yes', 'haan', 'हाँ'].includes(text) || args === 'yes') await flush(250);
+  if (['yes', 'haan', 'हाँ'].includes(text) || args === 'yes') await flush(600);
 }
 async function reply(text: string, ...events: GenieEvent[]) {
   spoken = text;
@@ -126,7 +126,7 @@ it('does not send a yes that began before the new bill arrived', async () => {
   mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text: 'yes' } });
   await call('yes', 'early-yes');
-  await reply('Total ₹343.', preview('new-bill')); await flush(250);
+  await reply('Total ₹343.', preview('new-bill')); await flush(600);
   expect(sent()).toHaveLength(1); expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
 });
 it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interrupts playback', async () => {
@@ -141,7 +141,7 @@ it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interru
   expect(screen.getByText('Thinking…')).toBeTruthy(); await reply('Here is dosa.'); await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } });
   await content({ outputTranscription: { text: 'Here is dosa.' } });
   audio.clear.mockClear(); await content({ interrupted: true }); expect(audio.clear).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
-  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).toHaveBeenCalledOnce();
+  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).not.toHaveBeenCalled();
 });
 it.each(['503', 'socket before setup', 'socket after setup'])('uses the existing step-by-step loop after %s', async failure => {
   if (failure === '503') liveStatus = 503;
@@ -212,8 +212,11 @@ it('blocks the user’s approval words when the model should be reading Genie’
   audio.play.mockClear(); await read('Yes, confirm the order.');
   expect(audio.play).not.toHaveBeenCalled(); expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText(/Order O1/)).toBeTruthy();
 });
-it('shows the on-screen fallback after a short reading and continues the conversation', async () => {
+it('recovers a short reading once before showing the on-screen fallback', async () => {
   await mount(); await start(); await ask('find dosa'); await reply('Your dosa is ready and waiting at the restaurant now.');
-  await read('Your dosa is ready and'); expect(audio.play).not.toHaveBeenCalled();
+  await read('Your dosa is ready and'); expect(audio.play).toHaveBeenCalledOnce();
+  expect(Socket.latest.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Your dosa is ready and waiting at the restaurant now.' } });
+  expect(screen.queryByText('Please read the reply on screen.')).toBeNull();
+  await read('Your dosa is ready and');
   expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
 });

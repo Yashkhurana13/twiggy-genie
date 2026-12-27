@@ -57,7 +57,7 @@ export function createLiveVoiceAudio(shared = createVoiceAudio(), fetcher: typeo
     for (let i = 0; i < length; i++) floats[i] = view.getInt16(i * 2, true) / 32768;
     const node = context.createBufferSource(); node.buffer = buffer; node.connect(context.destination);
     sources.set(node, waiting);
-    const at = waiting ? context.currentTime : next > context.currentTime ? next : context.currentTime + .04;
+    const at = waiting ? context.currentTime : next > context.currentTime ? next : context.currentTime + (next ? .15 : .3);
     if (!waiting) next = at + buffer.duration;
     node.onended = () => remove(node); node.start(at);
   }

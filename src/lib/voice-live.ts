@@ -2,7 +2,7 @@ import { readAnswer } from '@/genie/confirm';
 import { ApiError, type Turn } from './chat-client';
 import { microphoneMessage, type VoiceSnapshot, type VoiceTurnResult } from './voice-loop';
 import type { LiveVoiceAudio } from './voice-live-audio';
-import { checkVoiceReply } from './voice-reply-check';
+import { checkVoiceReply, remainingVoiceReply } from './voice-reply-check';
 
 export type LiveSocket = {
   onopen: ((event: Event) => void) | null;
@@ -28,7 +28,7 @@ type Dependencies = {
 };
 type Utterance = { text: string; bill?: string; started: boolean; called: boolean; complete: boolean; approval: boolean; held?: Job; quiet?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> };
 type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
-type Reading = { reply: string; spoken: string; held: string[]; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
+type Reading = { reply: string; spoken: string; held: string[]; early: string[]; checks: number; resumed: boolean; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
 type ServerMessage = {
   setupComplete?: object;
   serverContent?: {
@@ -112,10 +112,10 @@ export function createLiveVoice(deps: Dependencies) {
     }
     return sent;
   }
-  function startReading(job: Job, reply: string, result: VoiceTurnResult) {
+  function startReading(job: Job, reply: string, result: VoiceTurnResult, resumed = false) {
     clearReading();
     const recipient = [job, ...job.repeats ?? []].filter(call => !call.cancelled).at(-1) ?? job;
-    const current: Reading = { reply, spoken: '', held: [], received: false, allowed: true, complete: false, result, job: recipient };
+    const current: Reading = { reply, spoken: '', held: [], early: [], checks: 0, resumed, received: false, allowed: true, complete: false, result, job: recipient };
     reading = current;
     current.timer = deps.timers.setTimeout(() => {
       if (reading === current && !current.received) finishReading(true);
@@ -147,7 +147,6 @@ export function createLiveVoice(deps: Dependencies) {
   function settleApproval(value: Utterance, newPiece = false) {
     if (newPiece) { clearTimer(value.quiet); value.quiet = undefined; }
     if (!value.complete || !value.text.trim() || value.quiet !== undefined) return;
-    clearTimer(value.deadline);
     value.quiet = deps.timers.setTimeout(() => {
       value.quiet = undefined;
       const job = value.held;
@@ -158,7 +157,7 @@ export function createLiveVoice(deps: Dependencies) {
         job.input = { text: value.text.trim(), via: 'voice' };
       }
       enqueue(job);
-    }, 250);
+    }, 600);
   }
   function holdApproval(job: Job, value: Utterance) {
     value.approval = true; value.held = job;
@@ -229,7 +228,10 @@ export function createLiveVoice(deps: Dependencies) {
       }
     }
   }
-  function releaseFrames(current: Reading) {
+  function releaseFrames(current: Reading, final = false) {
+    if (current.early.length && current.checks < 2 && !final) return;
+    for (const data of current.early) deps.audio.play(data);
+    current.early = [];
     for (const data of current.held) deps.audio.play(data);
     current.held = [];
   }
@@ -238,11 +240,17 @@ export function createLiveVoice(deps: Dependencies) {
     if (!current || current.complete || (!current.received && !timedOut)) return;
     clearTimer(current.timer);
     current.complete = true;
-    if (timedOut || !current.allowed || checkVoiceReply(current.reply, current.spoken, true) !== 'allow') {
-      current.allowed = false; current.held = []; deps.audio.clear(); listen(screenReply);
-    } else releaseFrames(current);
+    const missing = !timedOut && current.allowed ? remainingVoiceReply(current.reply, current.spoken) : undefined;
+    const full = !missing && checkVoiceReply(current.reply, current.spoken, true) === 'allow';
+    const rest = !current.resumed ? missing : undefined;
+    if (timedOut || !current.allowed || !full && !rest) {
+      current.allowed = false; current.held = []; current.early = []; deps.audio.clear(); listen(screenReply);
+    } else releaseFrames(current, true);
     void deps.audio.drained().then(() => {
       if (!active || reading !== current) return;
+      if (rest && write({ realtimeInput: { text: '[GENIE REPLY] ' + rest } })) {
+        startReading(current.job, rest, current.result, true); return;
+      }
       reading = undefined;
       if (current.result.secondConfirmation) end(snapshot.message || 'Tap the button to confirm this order.');
       else if (current.result.orderPlaced) end(snapshot.message);
@@ -303,12 +311,15 @@ export function createLiveVoice(deps: Dependencies) {
         reading.spoken += content.outputTranscription.text;
         if (reading.allowed) {
           const check = checkVoiceReply(reading.reply, reading.spoken);
-          if (check === 'violation') { reading.allowed = false; reading.held = []; deps.audio.clear(); listen(screenReply); }
-          else if (check === 'allow') releaseFrames(reading);
+          if (check === 'violation') { reading.allowed = false; reading.held = []; reading.early = []; deps.audio.clear(); listen(screenReply); }
+          else if (check === 'allow') { reading.checks++; releaseFrames(reading); }
         }
       }
       if (reading.allowed) for (const part of content?.modelTurn?.parts ?? []) {
-        if (part.inlineData?.data) { reading.received = true; clearTimer(reading.timer); reading.held.push(part.inlineData.data); }
+        if (part.inlineData?.data) {
+          reading.received = true; clearTimer(reading.timer);
+          (reading.spoken ? reading.held : reading.early).push(part.inlineData.data);
+        }
       }
     }
     if (content?.turnComplete) {
@@ -339,6 +350,7 @@ export function createLiveVoice(deps: Dependencies) {
           await deps.audio.start({
             onAudio(data, level) {
               if (!active || ticket !== epoch || status.muted) return;
+              if (level > .15 && utterance.held) settleApproval(utterance, true);
               if (level > .02) {
                 if (utterance.called && utterance.complete && utterance.text && !utterance.held) utterance = fresh();
                 startUtterance();

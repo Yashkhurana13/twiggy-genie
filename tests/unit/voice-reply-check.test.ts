@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { checkVoiceReply } from '@/lib/voice-reply-check';
+import { checkVoiceReply, remainingVoiceReply } from '@/lib/voice-reply-check';
 
 it.each([
   ['Your order is not placed.', 'Your order is placed.'],
@@ -27,6 +27,7 @@ it.each([
   ['Your order is not placed.', 'Your order is not.'],
   ['Total 138 rupaye.', 'Total one hundred rupaye.'],
   ['Total 92 rupaye.', 'Total baanve teen rupaye.'],
+  ['Dosa costs ₹1,150.', 'DOSA cost ₹११५०. Thanks.'],
 ])('rejects unsafe or incomplete reading: %s → %s', (reply, spoken) => {
   expect(checkVoiceReply(reply, spoken, true)).toBe('violation');
 });
@@ -48,7 +49,7 @@ it.each([
   ['Cart mein hai.', 'Cart meinhai.'],
   ['Cart meinhai.', 'Cart mein hai.'],
   ['Your dosa is ready and waiting at the restaurant now.', 'Okay your dosa is ready and waiting at the restaurant now.'],
-  ['Dosa costs ₹1,150.', 'DOSA cost ₹११५०. Thanks.'],
+  ['Dosa costs ₹1,150.', 'DOSA cost ₹११५०. Okay.'],
   ['Inmein se ek chunein.', 'इनमें से एक चुनें।'],
   ['ऑर्डर रद्द हो गया।', 'Order radd ho gaya.'],
   ['Your order is not placed.', "Your order isn't placed."],
@@ -122,4 +123,72 @@ it.each(['not', 'no', 'never', "n't", 'nahi', 'nahin', 'mat', 'na', 'नही�
 it('checks partial protected words before allowing sound', () => {
   expect(checkVoiceReply('Your order is confirmed.', 'Your order is con')).toBe('hold');
   expect(checkVoiceReply('Your order is confirmed.', 'Your order is confirmed.')).toBe('allow');
+});
+
+it.each(['৯৯৯', '۹۹۹', '٩٩٩', '𝟡𝟡𝟡', '９９９', '²', '②', 'Ⅳ', '½'])('never drops unexpected numeric characters: %s', number => {
+  expect(checkVoiceReply('Your order is not placed.', `Your order is not placed. ${number} rupees`, true)).toBe('violation');
+  expect(checkVoiceReply('Your order is not placed.', `Your order is not placed. ${number}`)).toBe('violation');
+});
+it.each(['১৩৮', '١٣٨', '۱۳۸', '𝟙𝟛𝟠', '１３８'])('uses shared decimal digit normalisation: %s', number => {
+  expect(checkVoiceReply('Total 138 rupees.', `Total ${number} rupees.`, true)).toBe('allow');
+});
+it.each([
+  ['Paneer tikka in the cart with rice and naan for you.', 'Chicken tikka in the cart with rice and naan for you.'],
+  ['Mutton curry is in the cart with rice and naan for you.', 'Chicken curry is in the cart with rice and naan for you.'],
+  ['Masala dosa is in the cart with rice and naan for you.', 'Mysore dosa is in the cart with rice and naan for you.'],
+  ['पनीर टिक्का है।', 'Chicken tikka hai.'],
+  ['डोसा है।', 'Samosa hai.'],
+  ['Paneer is ready in the cart for you to order today.', 'Is ready in the cart for you to order today.'],
+  ['Rice is ready in the cart for you to order today.', 'Rice is ready in the cart for you to order today. Thanks.'],
+  ['कार्ट में 1 × पनीर टिक्का है। अभी ऑर्डर नहीं हुआ है।', 'Cart mein one chicken tikka hai. Abhi order nahi hua hai.'],
+])('never slips a long word: %s → %s', (reply, spoken) => {
+  expect(checkVoiceReply(reply, spoken, true)).toBe('violation');
+});
+it.each([
+  ['कार्ट', 'cart'], ['ऑर्डर', 'order'], ['विकल्प', 'vikalp'], ['जोड़', 'jod'],
+  ['पसंद', 'pasand'], ['बढ़िया', 'badhiya'], ['Total 1 रुपये', 'Total one rupaye'],
+  ['chahiye', 'chahie'], ['daal', 'dal'], ['Poori', 'Puri'],
+  ['vikalp', 'विकल्प'], ['pasand', 'पसंद'], ['ज़ाफरान', 'jafran'],
+  ['phool', 'ful'], ['waffle', 'vafal'], ['shorba', 'sorba'], ['कबाब', 'qabab'],
+  ['sambhar', 'sanbar'], ['कार्ट', 'कारट'],
+  ['पनीर', 'Paneer'], ['Paneer', 'पनीर'], ['मटन', 'Mutton'], ['मसाला', 'Masala'],
+  ['नान', 'naan'], ['सम्मान', 'samman'], ['विकल्प', 'vicalp'],
+  ['चाहिए', 'chahie'], ['panneeer', 'pammeer'],
+])('matches consonant sounds in either script: %s → %s', (reply, spoken) => {
+  expect(checkVoiceReply(reply, spoken, true)).toBe('allow');
+});
+it('counts one short word in another script as one slip', () => {
+  const reply = 'Kitni spicy chahiye, medium ya extra hot?';
+  expect(checkVoiceReply(reply, 'Kitni spicy chahiye, medium يا extra hot?', true)).toBe('allow');
+  expect(checkVoiceReply('Ya ya.', 'يا يا.', true)).toBe('violation');
+  expect(checkVoiceReply('Paneer.', 'دجاج.', true)).toBe('violation');
+  expect(checkVoiceReply('Chaiii ready.', 'يا ready.', true)).toBe('allow');
+});
+const realReadings = [
+  ['Pav Bhaji (Special) cart mein daal diya. Total 138 rupaye dene hain. Confirm karein?', 'Pav Bhaji Special cartमें daal diya. Total one hundred thirty-eight rupaye dene hain. Confirm karein?'],
+  ['Maine cart khaali kar diya hai. Kuch aur dekhna hai?', 'Maine cart khaalikar diya hai. Kuchaur dekhna hai?'],
+  ['बढ़िया पसंद! Pani Puri कार्ट में जोड़ दी है। अभी ऑर्डर नहीं हुआ है। कुल 92 रुपये देने हैं।', 'Badhiya pasand! Pani Puri cart mein jod di hai. Abhi order nahi hua hai. Kul ninety-two rupaye dene hain.'],
+  ['Total 108 rupaye dene hain. Haan bolein toh order kar doon?', 'Total one hundredeight rupaye denehain. Haan boleintoh order kar doon?'],
+  ['Total 1 rupee. Delivery 8 rupees.', 'Total one rupee. Delivery eight rupees.'],
+  ['Total 1 8 rupees.', 'Total oneeight rupees.'],
+];
+it.each(realReadings)('accepts real joined and spoken readings, including every cumulative piece: %s', (reply, spoken) => {
+  let cumulative = '';
+  for (const character of spoken) {
+    cumulative += character;
+    expect(checkVoiceReply(reply, cumulative), cumulative).not.toBe('violation');
+  }
+  expect(checkVoiceReply(reply, spoken, true)).toBe('allow');
+});
+it.each([
+  ['Added paneer. Total 108 rupaye. Confirm karein?', 'Added paneer.', 'Total 108 rupaye. Confirm karein?'],
+  ['Added paneer. Total 108 rupaye. Confirm karein?', 'Added paneer. Total', 'Total 108 rupaye. Confirm karein?'],
+  ['बढ़िया पसंद! कार्ट में जोड़ दी है। कुल 92 रुपये।', 'Badhiya pasand! Cart mein', 'कार्ट में जोड़ दी है। कुल 92 रुपये।'],
+  ['Total 108 rupaye. Confirm karein?', 'Total one hundredeight rupaye.', 'Confirm karein?'],
+  ['Paneer is ready now.', 'Paneer is ready.', 'Paneer is ready now.'],
+])('recovers from the start of the unfinished sentence: %s → %s', (reply, spoken, rest) => {
+  expect(remainingVoiceReply(reply, spoken)).toBe(rest);
+});
+it.each(['Chicken is ready.', '', 'Paneer is ready. ৯৯৯ rupees', 'Paneer is ready.'])('does not recover an unsafe, empty or already complete reading: %s', spoken => {
+  expect(remainingVoiceReply('Paneer is ready.', spoken)).toBeUndefined();
 });
