@@ -60,7 +60,7 @@ function close(route: typeof routes[number]) {
 }
 beforeEach(() => {
   installDialogSupport();
-  localStorage.setItem('twiggy:voice-consent-v2', 'accepted');
+  localStorage.setItem('twiggy:voice-consent-v3', 'accepted');
   vi.clearAllMocks(); synthesis.speaking = false; synthesis.pending = false;
   emit = undefined!; streamSignal = undefined;
   account = profile;
@@ -303,7 +303,7 @@ it.each(['microphone', 'speech'] as const)('stops %s immediately when New chat i
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
   expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(true);
   await act(async () => deletion.resolve(new Response(null, { status: 204 })));
-  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy();
 });
 
 it('does not read the abandoned confirmation reply aloud while finishing the order', async () => {
@@ -346,7 +346,7 @@ it.each(['button', 'second button', 'text', 'choice', 'text without preview'] as
   await act(async () => deletion.resolve(new Response(null, { status: 204 })));
   expect(screen.queryByText('Finishing your order first…')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Cancel order' })).toBeNull();
-  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy();
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
 });
 
@@ -376,7 +376,7 @@ it('keeps New chat available during a reply, then stays busy and retries a locke
   await advance(1499); expect(attempts).toHaveLength(3);
   await advance(1); expect(attempts).toEqual([0, 400, 1200, 2700]);
   expect(screen.queryByText('Dosa please')).toBeNull();
-  expect(screen.getByText('What do you feel like eating?')).toBeTruthy();
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy();
   expect(reset.disabled).toBe(false);
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false);
 });
@@ -490,4 +490,82 @@ it.each(routes)('keeps a typed turn streaming after %s without reading its hidde
   expect(screen.getByText('First sentence.')).toBeTruthy();
   expect(screen.getByText('Finished while closed.')).toBeTruthy();
   expect(screen.getByText('Anything else?')).toBeTruthy();
+});
+
+const fallbackGreeting = "Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?";
+function chatResponse(value: object | Promise<Response>) {
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((url, init) => url === '/api/chat' && !init?.method ? Promise.resolve(value instanceof Promise ? value : Response.json({ messages: [], options: [], question: null, preview: null, order: null, cart, ...value })) : original(url, init));
+}
+it('opens with a display-only Genie greeting first in the log, keeps it above turns, and refetches after New chat', async () => {
+  chatResponse({ greeting: { english: 'Hello Asha, what sounds good?', hindi: 'नमस्ते आशा' } });
+  await mount();
+  const greeting = await screen.findByText('Hello Asha, what sounds good?');
+  expect(greeting.closest('.genie-message')).toBeTruthy();
+  expect(screen.queryByText('What do you feel like eating?')).toBeNull();
+  expect(screen.getByRole('log').querySelector('.message')).toBe(greeting.closest('.message'));
+  await send(); await reply({ type: 'text', text: 'Try a dosa.' }, { type: 'done' });
+  expect(screen.getByText('Hello Asha, what sounds good?')).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  chatResponse({ greeting: { english: 'Welcome back Asha!', hindi: 'नमस्ते' } });
+  resetResponses(() => new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  expect(await screen.findByText('Welcome back Asha!')).toBeTruthy();
+  expect(screen.queryByText('Hello Asha, what sounds good?')).toBeNull();
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/chat/end')).toHaveLength(0);
+});
+it.each(['older server', 'slow', 'failed'])('shows a fallback greeting without blocking typing: %s', async kind => {
+  if (kind === 'slow') chatResponse(new Promise(() => {}));
+  if (kind === 'failed') { const failed = Promise.reject<Response>(new TypeError('offline')); void failed.catch(() => {}); chatResponse(failed); }
+  await mount();
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'My words' } });
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('My words');
+  await send(); expect(screen.getByText(fallbackGreeting)).toBeTruthy();
+  await reply({ type: 'done' });
+});
+it('does not add an introduction to a restored conversation', async () => {
+  chatResponse({ messages: [{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Earlier answer' }] });
+  await mount(); await screen.findByText('Earlier answer');
+  expect(screen.queryByText(fallbackGreeting)).toBeNull();
+});
+function endCalls() { return vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/chat/end'); }
+it.each(['close', 'pagehide'])('ends only completed batches on %s and waits for the running turn', async route => {
+  await mount();
+  const end = () => route === 'close' ? fireEvent.click(screen.getByRole('button', { name: 'Close elsewhere' })) : fireEvent(window, new Event('pagehide'));
+  end(); expect(endCalls()).toHaveLength(0);
+  if (route === 'close') fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  await send(); end(); await act(async () => {});
+  expect(endCalls()).toHaveLength(0); expect(streamSignal?.aborted).toBe(false);
+  await reply({ type: 'done' });
+  await waitFor(() => expect(endCalls()).toHaveLength(1));
+  expect(endCalls()[0][1]).toEqual(expect.objectContaining({ method: 'POST', keepalive: true }));
+  expect(endCalls()[0][1]?.body).toBeUndefined();
+  fireEvent(window, new Event('pagehide')); await act(async () => {}); expect(endCalls()).toHaveLength(1);
+  fireEvent(window, new Event('pageshow'));
+  if (route === 'close') fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  await send(); await reply({ type: 'done' }); end();
+  await waitFor(() => expect(endCalls()).toHaveLength(2));
+});
+it('does not hand off memory in mock mode', async () => {
+  render(<StoreProvider><Controls /><Chat mock /></StoreProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
+  await screen.findByRole('textbox', { name: 'Message Genie' });
+  await send(); await reply({ type: 'done' });
+  fireEvent.click(screen.getByRole('button', { name: 'Close elsewhere' })); fireEvent(window, new Event('pagehide'));
+  await act(async () => {}); expect(endCalls()).toHaveLength(0);
+});
+it.each(['slow', 'failed'])('keeps New chat available for typing while its greeting fetch is %s', async kind => {
+  await mount(); await send(); await reply({ type: 'done' });
+  const pending = deferred<Response>();
+  chatResponse(pending.promise); resetResponses(() => new Response(null, { status: 204 }));
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'New chat' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy();
+  await send();
+  if (kind === 'slow') pending.resolve(Response.json({ greeting: { english: 'A late greeting', hindi: 'नमस्ते' } }));
+  else pending.reject(new TypeError('offline'));
+  await act(async () => {});
+  expect(screen.getByText(fallbackGreeting)).toBeTruthy(); expect(screen.queryByText('A late greeting')).toBeNull();
+  await reply({ type: 'done' });
 });

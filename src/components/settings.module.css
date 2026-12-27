@@ -11,6 +11,14 @@
 .profile form { display:grid; gap:var(--s5); }
 .panel { border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--s5); background:var(--surface); min-width:0; scroll-margin-top:calc(var(--header-height) + var(--s5)); }
 .panel h2 { font:var(--type-title); }
+.memoryGroup { margin-block:var(--s5); }
+.memoryGroup h3 { font:var(--type-heading); }
+.memoryList { list-style:none; padding:0; margin:var(--s3) 0; }
+.memoryList li { display:flex; justify-content:space-between; align-items:center; gap:var(--s3); padding-block:var(--s2); border-bottom:1px solid var(--line); }
+.memoryList li > span,.memoryList li > div { min-width:0; overflow-wrap:anywhere; }
+.memoryList button { flex-shrink:0; }
+.memoryList time { color:var(--ink-2); font:var(--type-small); }
+.memoryList p { margin:var(--s2) 0; }
 .fields { display:grid; gap:var(--s4); }
 .saveActions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--s3); background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:var(--s4) var(--s5); }
 .saveActions :global(.save-status) { margin:0; color:var(--veg); }

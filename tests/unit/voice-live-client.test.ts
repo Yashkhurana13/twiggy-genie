@@ -20,7 +20,7 @@ class Socket implements LiveSocket {
     this.onmessage?.({ data: blob ? new Blob([text]) : text });
   }
 }
-function setup() {
+function setup(language = 'en-IN') {
   const socket = new Socket();
   let callbacks!: Parameters<LiveVoiceAudio['start']>[0];
   const drain = deferred<void>();
@@ -38,13 +38,13 @@ function setup() {
   let snapshot!: VoiceSnapshot;
   let status = { live: false, connecting: false, muted: false };
   const connect = vi.fn(() => socket);
-  const live = createLiveVoice({ audio, fetch: fetcher, connect, send, bill, language: () => 'en-IN',
+  const live = createLiveVoice({ audio, fetch: fetcher, connect, send, bill, language: () => language,
     timers: { setTimeout, clearTimeout }, onFallback, onSignIn,
     onChange: value => { snapshot = value; }, onStatus: value => { status = value; },
   });
   return { live, socket, audio, drain, fetcher, send, bill, connect, onFallback, onSignIn,
     state: () => snapshot, status: () => status,
-    mic(level = .2) { callbacks.onAudio('AQI=', level); },
+    mic(level = .2, data = 'AQI=') { callbacks.onAudio(data, level); },
     content(value: object, blob = false) { socket.receive({ serverContent: value }, blob); },
     call(text: unknown, id = 'c1', name = 'ask_genie', complete = true) {
       socket.receive({ toolCall: { functionCalls: [{ id, name, args: { text } }] } });
@@ -57,6 +57,8 @@ async function flush(ms = 0) { await vi.advanceTimersByTimeAsync(ms); }
 async function start(s: Setup) {
   s.live.start(); await flush(); s.socket.onopen?.();
   s.socket.receive({ setupComplete: {} }); await flush();
+  // Existing reply tests start after the interruptible introduction.
+  s.content({ interrupted: true }); await flush();
 }
 async function ask(s: Setup, text = 'dosa please', id = 'c1') {
   s.mic();
@@ -86,7 +88,7 @@ it('connects with a temporary token, sends only setup, and keeps the mic gated u
   expect(s.connect).toHaveBeenCalledWith('wss://live.example?access_token=private%20%2B%20token');
   expect(s.status().connecting).toBe(true);
   s.socket.onopen?.(); expect(s.socket.sent).toEqual([{ setup: { model: 'models/live' } }]);
-  s.mic(); expect(s.socket.sent).toHaveLength(1);
+  s.mic(); s.mic(); s.mic(); expect(s.socket.sent).toHaveLength(1);
   s.socket.receive({ setupComplete: {} }, true); await flush(); s.mic();
   expect(s.socket.sent[1]).toEqual({ realtimeInput: { audio: { data: 'AQI=', mimeType: 'audio/pcm;rate=16000' } } });
   expect(s.status().connecting).toBe(false); s.live.end();
@@ -175,7 +177,7 @@ it.each(['interrupted', 'tap'])('clears queued audio immediately on %s, closes t
 });
 it('mutes and unmutes the mic while listening without closing the session', async () => {
   const s = setup(); await start(s); s.live.tap(); s.mic(); expect(s.status().muted).toBe(true); expect(s.audio.mute).toHaveBeenLastCalledWith(true);
-  expect(s.socket.sent).toHaveLength(1); s.live.tap(); s.mic(); expect(s.status().muted).toBe(false); expect(s.socket.sent).toHaveLength(2); s.live.end();
+  expect(s.socket.sent).toHaveLength(2); s.live.tap(); s.mic(); expect(s.status().muted).toBe(false); expect(s.socket.sent).toHaveLength(3); s.live.end();
 });
 it.each(['It costs ₹151.', 'One two three four five extra invented words.', 'x'.repeat(100)])('blocks an unchecked reading: %s', async text => {
   const s = setup(); await start(s); await ask(s); s.content({ outputTranscription: { text }, ...sound }); await flush();
@@ -226,7 +228,7 @@ it('ends live voice after sixty seconds without aborting the running turn or sen
   await flush(1);
   expect(s.state()).toMatchObject({ state: 'idle', level: 0, message: 'You can still type your message.' });
   expect(s.audio.stop).toHaveBeenCalledOnce(); expect(s.socket.close).toHaveBeenCalledOnce(); expect(s.send.mock.calls[0][1].aborted).toBe(false);
-  turn.resolve({ done: true }); await flush(); expect(s.send).toHaveBeenCalledOnce(); expect(s.fetcher).toHaveBeenCalledTimes(1); expect(s.onFallback).not.toHaveBeenCalled();
+  turn.resolve({ done: true }); await flush(); expect(s.send).toHaveBeenCalledOnce(); expect(s.fetcher).toHaveBeenCalledTimes(2); expect(s.onFallback).not.toHaveBeenCalled();
 });
 it.each([429, 503, 500])('silently falls back on setup HTTP %s', async status => {
   const s = setup(); s.fetcher.mockResolvedValue(new Response(null, { status })); s.live.start(); await flush();
@@ -817,7 +819,7 @@ it.each([{ done: true }, { done: true, orderPlaced: true }, { done: true, second
   const s = await readingReply('Added paneer. Total 108 rupaye. Confirm karein?', result);
   s.content({ outputTranscription: { text: 'Added paneer. Total' }, ...sound }); s.content({ turnComplete: true }); await flush();
   expect(s.audio.play).toHaveBeenCalledOnce(); expect(s.state().message).toBe('');
-  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(0);
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(1);
   s.drain.resolve(); await flush();
   expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Total 108 rupaye. Confirm karein?' } });
   expect(s.socket.close).not.toHaveBeenCalled(); expect(s.state().state).toBe('speaking');
@@ -832,7 +834,7 @@ it('falls back only after the one recovery also ends early', async () => {
   expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Total 108 rupaye. Confirm karein?' } });
   s.content({ outputTranscription: { text: 'Total one hundredeight rupaye.' }, ...sound }); s.content({ turnComplete: true }); await flush();
   expect(s.state().message).toBe('Please read the reply on screen.');
-  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(1); s.live.end();
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(2); s.live.end();
 });
 it('gives the recovery its own eight-second no-output timer', async () => {
   const s = await readingReply('Added paneer. Total 108 rupaye.');
@@ -858,6 +860,141 @@ it.each(['before drain', 'during recovery'])('cancels recovery on interruption %
   s.content({ outputTranscription: { text: 'Added paneer.' }, ...sound }); s.content({ turnComplete: true }); await flush();
   if (when === 'during recovery') { s.drain.resolve(); await flush(); }
   s.content({ interrupted: true }); await flush(); s.drain.resolve(); await flush(8000);
-  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(when === 'before drain' ? 0 : 1);
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(when === 'before drain' ? 1 : 2);
   expect(s.state().state).toBe('listening'); expect(s.state().message).toBe(''); s.live.end();
+});
+
+const greeting = { english: 'Hello Asha, how can I help?', hindi: 'नमस्ते आशा, क्या खाएँगी?' };
+async function greet(s: Setup) {
+  s.live.start(); await flush(); s.socket.onopen?.(); s.socket.receive({ setupComplete: {} }); await flush();
+}
+it.each(['en-IN', 'hi-IN'])('reads the greeting in %s through the checked reply gate without sending a turn', async language => {
+  const s = setup(language); const original = s.fetcher.getMockImplementation()!;
+  s.fetcher.mockImplementation((url, init) => url === '/api/chat' ? Promise.resolve(Response.json({ greeting })) : original(url, init));
+  await greet(s); const text = language === 'hi-IN' ? greeting.hindi : greeting.english;
+  expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] ' + text } });
+  expect(s.state().state).toBe('speaking'); expect(s.send).not.toHaveBeenCalled();
+  s.content({ outputTranscription: { text }, ...sound, turnComplete: true }); await flush();
+  expect(s.audio.play).toHaveBeenCalledOnce(); s.drain.resolve(); await flush();
+  expect(s.state().state).toBe('listening'); expect(s.state().message).toBe('');
+  expect(s.fetcher.mock.calls.some(([url]) => url === '/api/voice/reply')).toBe(false);
+  await flush(44_999); expect(s.status().live).toBe(true); s.live.end();
+});
+it.each(['tap', 'interrupted', 'transcript', 'typed', 'tapped'])('lets %s win during the greeting and answers the user once', async action => {
+  const s = setup(); await greet(s);
+  expect(s.state().state).toBe('speaking');
+  if (action === 'tap') s.live.tap();
+  if (action === 'interrupted') { s.content({ interrupted: true }); await flush(); }
+  if (action === 'typed' || action === 'tapped') s.live.turn(action === 'typed' ? { text: 'dosa', via: 'typed' } : { choose_dish_id: 'dosa', via: 'typed' });
+  else { s.content({ inputTranscription: { text: 'dosa' } }); await flush(); expect(s.state().state).toBe('listening'); s.content({ turnComplete: true }); }
+  await flush(); expect(s.send).toHaveBeenCalledOnce(); expect(s.state().heard).toBe(action === 'typed' || action === 'tapped' ? '' : 'dosa');
+  expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Dosa costs ₹150.' } }); s.live.end();
+});
+it.each(['timeout', 'violation'])('silently listens after greeting %s', async reason => {
+  const s = setup(); await greet(s);
+  if (reason === 'timeout') await flush(8000);
+  else { s.content({ outputTranscription: { text: 'Your total is ₹999.' }, ...sound }); await flush(); }
+  expect(s.state().state).toBe('listening'); expect(s.state().message).toBe(''); expect(s.send).not.toHaveBeenCalled();
+  s.content(sound); await flush(); expect(s.audio.play).not.toHaveBeenCalled();
+  await ask(s); expect(s.send).toHaveBeenCalledOnce(); s.live.end();
+});
+it('skips the greeting with a bill awaiting confirmation', async () => {
+  const s = setup(); s.bill.mockReturnValue('bill'); await greet(s);
+  expect(s.socket.sent).toEqual([{ setup: { model: 'models/live' } }]); expect(s.state().state).toBe('listening'); s.live.end();
+});
+it('still skips the greeting if the bill present at start disappears during setup', async () => {
+  const s = setup(); s.bill.mockReturnValue('bill'); s.live.start(); await flush();
+  s.bill.mockReturnValue(undefined); s.socket.onopen?.(); s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.socket.sent).toEqual([{ setup: { model: 'models/live' } }]); s.live.end();
+});
+it('fetches the greeting beside the token, uses fallback when slow, and ignores its late result', async () => {
+  const s = setup('hi-IN'); const pending = deferred<Response>(); const original = s.fetcher.getMockImplementation()!;
+  s.fetcher.mockImplementation((url, init) => url === '/api/chat' ? pending.promise : original(url, init));
+  await greet(s);
+  expect(s.fetcher).toHaveBeenCalledWith('/api/chat', expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] नमस्ते, मैं जिनी हूँ, Twiggy की AI फ़ूड असिस्टेंट। आज मैं आपकी क्या मदद कर सकती हूँ?' } });
+  pending.resolve(Response.json({ greeting })); await flush(); expect(s.socket.sent).toHaveLength(2); s.live.end();
+});
+it('does not mistake a model tool call prompted by the introduction for a user turn', async () => {
+  const s = setup(); await greet(s);
+  s.call("Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?"); await flush();
+  expect(s.send).not.toHaveBeenCalled(); expect(s.fetcher.mock.calls.some(([url]) => url === '/api/voice/reply')).toBe(false);
+  await ask(s, 'dosa', 'user'); expect(s.send).toHaveBeenCalledOnce(); s.live.end();
+});
+it('preserves words spoken during setup and answers them without playing the introduction', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  s.mic(.2, 'first'); s.mic(.05, 'noise'); s.mic(.2, 'second'); s.mic(.2, 'third');
+  expect(s.socket.sent).toEqual([{ setup: { model: 'models/live' } }]);
+  s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.socket.sent.slice(1)).toEqual(['first', 'noise', 'second', 'third'].map(data => ({ realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } })));
+  s.content({ inputTranscription: { text: 'dosa please' }, turnComplete: true }); await flush();
+  expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'dosa please', via: 'voice' }, expect.any(AbortSignal));
+  expect(s.socket.sent.filter(value => JSON.stringify(value).includes("Hi, I'm Genie"))).toHaveLength(0); s.live.end();
+});
+it('speaks the greeting after room noise throughout the connection without sending buffered audio', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  for (let i = 0; i < 59; i++) { s.mic(.05, 'noise'); await flush(100); }
+  s.socket.receive({ setupComplete: {} }); await flush();
+  const text = "Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?";
+  expect(s.socket.sent.slice(1)).toEqual([{ realtimeInput: { text: '[GENIE REPLY] ' + text } }]);
+  s.content({ outputTranscription: { text }, ...sound, turnComplete: true }); await flush();
+  expect(s.audio.play).toHaveBeenCalledExactlyOnceWith('AQI=');
+  expect(s.send).not.toHaveBeenCalled(); s.live.end();
+});
+it.each([1, 2])('speaks the greeting after only %s loud microphone frames', async count => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  for (let i = 0; i < count; i++) s.mic(.2, 'click');
+  s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.socket.sent.slice(1)).toEqual([{ realtimeInput: { text: "[GENIE REPLY] Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?" } }]);
+  expect(s.state().state).toBe('speaking'); s.live.end();
+});
+it('does not count microphone frames at the speech threshold as speech during setup', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  for (let i = 0; i < 3; i++) s.mic(.1);
+  s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.state().state).toBe('speaking');
+  expect(s.socket.sent).toHaveLength(2); s.live.end();
+});
+it('ignores a tool call during the greeting after connecting room noise', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  s.mic(.05, 'noise'); s.socket.receive({ setupComplete: {} }); await flush();
+  s.call("Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?"); await flush();
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'c1', name: 'ask_genie', response: { reply: '' } }] } });
+  s.live.end();
+});
+it.each(['interrupted', 'transcript'])('answers speech during the greeting after noise via %s', async action => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  s.mic(.05, 'noise'); s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.state().state).toBe('speaking');
+  s.mic(.2, 'user');
+  if (action === 'interrupted') { s.content({ interrupted: true }); await flush(); }
+  s.content({ inputTranscription: { text: 'dosa please' }, turnComplete: true }); await flush();
+  expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'dosa please', via: 'voice' }, expect.any(AbortSignal));
+  expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Dosa costs ₹150.' } }); s.live.end();
+});
+it('keeps only the newest six seconds of opening audio in order', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  for (let i = 0; i < 63; i++) s.mic(i < 3 ? .2 : .05, 'frame-' + i);
+  s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.socket.sent.slice(1)).toEqual(Array.from({ length: 60 }, (_, i) => ({ realtimeInput: { audio: { data: 'frame-' + (i + 3), mimeType: 'audio/pcm;rate=16000' } } })));
+  expect(s.state().state).toBe('listening'); s.live.end();
+});
+it('resets connecting speech detection and buffered audio at each voice start', async () => {
+  const s = setup(); s.live.start(); await flush(); s.socket.onopen?.();
+  s.mic(); s.mic(); s.mic(); s.live.end();
+  const before = s.socket.sent.length;
+  s.live.start(); await flush(); s.socket.onopen?.();
+  s.mic(.05, 'noise'); s.socket.receive({ setupComplete: {} }); await flush();
+  expect(s.socket.sent.slice(before)).toEqual([
+    { setup: { model: 'models/live' } },
+    { realtimeInput: { text: "[GENIE REPLY] Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?" } },
+  ]);
+  expect(s.state().state).toBe('speaking'); s.live.end();
+});
+it('silently resumes listening if the greeting stalls after partial output', async () => {
+  const s = setup(); await greet(s);
+  s.content({ outputTranscription: { text: 'Hi, I' }, ...sound }); await flush(8000);
+  expect(s.state().state).toBe('listening'); expect(s.state().message).toBe(''); expect(s.send).not.toHaveBeenCalled();
+  await ask(s); expect(s.send).toHaveBeenCalledOnce(); s.live.end();
 });

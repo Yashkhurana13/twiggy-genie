@@ -6,6 +6,7 @@ import styles from './voice-bar.module.css';
 export function VoiceNote({ onStart, onDecline }: { onStart(): void; onDecline(): void }) {
   return <section className={styles.note} aria-label="Talk to Genie">
     <p>Talk to Genie in real time. Your voice goes to Google, with Groq as a backup, and may be used to improve their services. Twiggy doesn&apos;t save recordings.</p>
+    <p>Genie saves a short text summary of chats, which you can delete in Account; no recordings are saved.</p>
     <div><Button variant="genie" onClick={onStart}>Start</Button><Button variant="text" onClick={onDecline}>Not now</Button></div>
   </section>;
 }

@@ -4,6 +4,8 @@ import Link from 'next/link';
 import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
 import { api, ApiError, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
+import { chatGreeting, fallbackGreeting } from '@/lib/chat-greeting';
+import { createChatSessionEnd } from '@/lib/chat-session-end';
 import type { VoiceTurnResult } from '@/lib/voice-loop';
 import useVoice from './use-voice';
 import VoiceBar, { VoiceNote } from './voice-bar';
@@ -37,6 +39,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const scrolling = useChatScroll(genieOpen && ready && (!!user || mock));
   const { log, content, reply, arrival, followReply, isFollowing, handlers, hasNewMessages, scrollToNewest } = scrolling;
   const [messages, setMessages] = useState<Message[]>([]);
+  const [greeting, setGreeting] = useState<string | null>(fallbackGreeting.english);
+  const [sessionEnd] = useState(() => createChatSessionEnd((...args) => fetch(...args)));
   const [text, setText] = useState(prompt?.text ?? '');
   const [appliedPrompt, setAppliedPrompt] = useState(prompt);
   const [order, setOrder] = useState<OrderOut | null>(null);
@@ -59,6 +63,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const controller = useRef<AbortController | null>(null);
   const resetController = useRef<AbortController | null>(null);
   const pendingTurn = useRef<{ mayConfirm: boolean; finished: Promise<void> } | null>(null);
+  const endSession = useCallback(() => {
+    if (!mock && !resetController.current) sessionEnd.end(pendingTurn.current?.finished);
+  }, [mock, sessionEnd]);
   const cancelReset = useCallback(() => {
     if (!resetController.current) return;
     resetController.current.abort(); resetController.current = null;
@@ -81,8 +88,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   });
   useLayoutEffect(() => {
     if (wasVoiceActive.current && !voice.active && genieOpen) composerInput.current?.focus({ preventScroll: true });
+    if (wasVoiceActive.current && !voice.active) endSession();
     wasVoiceActive.current = voice.active;
-  }, [voice.active, genieOpen]);
+  }, [voice.active, genieOpen, endSession]);
   const updateOrder = useCallback((value: OrderOut, placed = false) => {
     setOrder(value);
     arrival();
@@ -96,7 +104,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     restoreController.current = abort;
     const revision = cartVersion();
     if (!mock) {
-      api<VisibleConversation>('/api/chat', { signal: abort.signal })
+      api<VisibleConversation & { greeting?: unknown }>('/api/chat', { signal: abort.signal })
         .then(value => {
           if (abort.signal.aborted || currentTurn.current !== 0) return;
           const restored: Message[] = [];
@@ -113,6 +121,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           if (value.preview && 'bill' in value.preview && typeof value.preview.bill === 'string') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview, bill: value.preview.bill } }); }
           if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
           currentTurn.current = turn; setActiveTurn(turn);
+          setGreeting(turn ? null : chatGreeting(value.greeting).english);
           setMessages(restored); if (revision === cartVersion()) setCart(value.cart);
         })
         .catch(e => {
@@ -126,15 +135,23 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     loaded.current = false; restoreController.current?.abort(); controller.current?.abort(); cancelReset();
   }, [cancelReset]);
   useEffect(() => { if (!genieOpen) cancelReset(); }, [genieOpen, cancelReset]);
+  useEffect(() => { if (!genieOpen) endSession(); }, [genieOpen, endSession]);
+  useEffect(() => {
+    const leave = () => { sessionEnd.leave(); endSession(); };
+    const resume = () => sessionEnd.resume();
+    window.addEventListener('pagehide', leave); window.addEventListener('pageshow', resume);
+    return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', resume); };
+  }, [sessionEnd, endSession]);
   useEffect(() => {
     const cancel = () => {
+      sessionEnd.reset();
       cancelReset();
       controller.current?.abort(); controller.current = null;
       running.current = false; setBusy(false);
     };
     window.addEventListener('twiggy:identity', cancel);
     return () => { window.removeEventListener('twiggy:identity', cancel); cancel(); };
-  }, [user?.userId, cancelReset]);
+  }, [user?.userId, cancelReset, sessionEnd]);
   const stopVoice = voice.stop;
   useEffect(() => { via.current = 'typed'; stopVoice(); }, [prompt, stopVoice]);
   useLayoutEffect(() => {
@@ -265,6 +282,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         throw e;
       }
     } finally {
+      if (result.done && !abort.signal.aborted) sessionEnd.completed();
       finish();
       if (pendingTurn.current === pending) pendingTurn.current = null;
       if (controller.current === abort) {
@@ -277,10 +295,11 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }
   async function newChat() {
     if (resetController.current) return;
+    const abort = new AbortController(); resetController.current = abort;
+    sessionEnd.reset();
     voice.stop();
     restoreController.current?.abort();
     const pending = controller.current ? pendingTurn.current : null;
-    const abort = new AbortController(); resetController.current = abort;
     running.current = true; setBusy(true); setResetting(true);
     ++currentTurn.current;
     followReply();
@@ -305,8 +324,17 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         }
       }
       if (abort.signal.aborted) return;
+      sessionEnd.reset();
       setActiveTurn(currentTurn.current);
       setMessages([]); setOrder(null); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
+      setGreeting(fallbackGreeting.english);
+      if (!mock) {
+        const revision = currentTurn.current;
+        const greetingAbort = new AbortController(); restoreController.current = greetingAbort;
+        void api<{ greeting?: unknown }>('/api/chat', { signal: greetingAbort.signal }).then(value => {
+          if (!greetingAbort.signal.aborted && currentTurn.current === revision) setGreeting(chatGreeting(value.greeting).english);
+        }).catch(() => {});
+      }
     } catch (e) {
       if (abort.signal.aborted) return;
       if (requiresSignIn(e)) { setActiveTurn(activeTurn); showSignIn(); return; }
@@ -351,7 +379,8 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         <div className="conversation">
         <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live={voice.active ? 'off' : 'polite'} aria-relevant="additions text" ref={log} {...handlers}>
           <div className="chat-log-content" ref={content}>
-          {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
+          {greeting && <ChatMessage message={{ id: -1, turn: 0, event: { type: 'text', text: greeting } }} disabled={busy} onSend={send} />}
+          {messages.length === 0 && <div className="genie-welcome"><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>

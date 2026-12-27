@@ -264,7 +264,7 @@ describe('account pages', async () => {
 });
 
 describe('voice', async () => {
-  beforeEach(() => localStorage.setItem('twiggy:voice-consent-v2', 'accepted'));
+  beforeEach(() => localStorage.setItem('twiggy:voice-consent-v3', 'accepted'));
   class Microphone {
     static latest: Microphone;
     lang = ''; interimResults = false; continuous = false;
@@ -425,15 +425,15 @@ describe('cart loading', async () => {
 });
 
 describe('chat app feedback', async () => {
-  it('removes the welcome and suggestions as soon as the first message is sent', async () => {
+  it('keeps the introduction and removes suggestions as soon as the first message is sent', async () => {
     await render(<Chat />);
-    expect(screen.getByRole('heading', { name: 'What do you feel like eating?' })).toBeTruthy();
+    expect(screen.getByText("Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?")).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Light and healthy lunch' })).toBeTruthy();
     await send();
-    expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
+    expect(screen.getByText("Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Light and healthy lunch' })).toBeNull();
     await done();
-    expect(screen.queryByRole('heading', { name: 'What do you feel like eating?' })).toBeNull();
+    expect(screen.getByText("Hi, I'm Genie, Twiggy's AI food assistant. How can I help you today?")).toBeTruthy();
   });
   it('shows a waiting message in the conversation before the first server event', async () => {
     await render(<Chat />); await send();
