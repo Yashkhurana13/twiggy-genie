@@ -264,7 +264,7 @@ describe('account pages', async () => {
 });
 
 describe('voice', async () => {
-  beforeEach(() => localStorage.setItem('twiggy:voice-consent', 'accepted'));
+  beforeEach(() => localStorage.setItem('twiggy:voice-consent-v2', 'accepted'));
   class Microphone {
     static latest: Microphone;
     lang = ''; interimResults = false; continuous = false;

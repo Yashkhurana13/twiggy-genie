@@ -1,0 +1,343 @@
+import { readAnswer } from '@/genie/confirm';
+import { ApiError, type Turn } from './chat-client';
+import { microphoneMessage, type VoiceSnapshot, type VoiceTurnResult } from './voice-loop';
+import type { LiveVoiceAudio } from './voice-live-audio';
+
+export type LiveSocket = {
+  onopen: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent<string | Blob>) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  send(data: string): void;
+  close(): void;
+};
+export type LiveStatus = { live: boolean; connecting: boolean; muted: boolean };
+type Dependencies = {
+  audio: LiveVoiceAudio;
+  fetch: typeof fetch;
+  connect(url: string): LiveSocket;
+  send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>;
+  language(): string;
+  bill(): string | undefined;
+  timers: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>;
+  onChange(snapshot: VoiceSnapshot): void;
+  onStatus(status: LiveStatus): void;
+  onSignIn(): void;
+  onFallback(): void;
+};
+type Utterance = { text: string; bill?: string; started: boolean; called: boolean; held?: Job };
+type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout> };
+type Reading = { reply: string; spoken: string; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job };
+type ServerMessage = {
+  setupComplete?: object;
+  serverContent?: {
+    inputTranscription?: { text?: string };
+    outputTranscription?: { text?: string };
+    modelTurn?: { parts?: { inlineData?: { data?: string } }[] };
+    interrupted?: boolean;
+    turnComplete?: boolean;
+  };
+  toolCall?: { functionCalls?: { id: string; name: string; args?: { text?: unknown } }[] };
+  toolCallCancellation?: { ids?: string[] };
+  goAway?: object;
+};
+const unsure = "I'm not sure I heard you. Tap the button to order, or say it again.";
+const silence = 'I didn’t hear anything. Tap the mic to try again, or type.';
+const screenReply = 'Please read the reply on screen.';
+
+function digits(text: string) {
+  return text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966));
+}
+function near(a: string, b: string) {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; }
+    else {
+      if (++edits > 1) return false;
+      if (a.length >= b.length) i++;
+      if (b.length >= a.length) j++;
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+function checked(reading: Reading, complete = false) {
+  const { reply, spoken } = reading;
+  if (spoken.length > reply.length * 1.5 + 40) return false;
+  const numbers = (text: string) => digits(text).match(/\d[\d,]*(?:\.\d+)?/g)?.map(n => n.replaceAll(',', '')) ?? [];
+  const allowed = new Set(numbers(reply));
+  // A final digit, or a decimal point with a known continuation, may still be arriving.
+  const trailing = !complete && digits(spoken).match(/\d[\d,]*(?:\.\d*)?$/)?.[0];
+  const partial = trailing && trailing.replaceAll(',', '');
+  const inProgress = partial && (!partial.endsWith('.') || [...allowed].some(number => number.startsWith(partial)));
+  const finished = inProgress ? spoken.slice(0, -trailing.length) : spoken;
+  if (numbers(finished).some(n => !allowed.has(n))) return false;
+  if (inProgress && ![...allowed].some(number => number.startsWith(partial))) return false;
+  const latin = (text: string) => /[a-z]/i.test(text) && !/[^a-z]/i.test((text.match(/\p{L}/gu) ?? []).join(''));
+  if (latin(reply) && latin(spoken)) {
+    const words = reply.toLowerCase().match(/[a-z]+/g) ?? [];
+    const said = spoken.toLowerCase().match(/[a-z]+/g) ?? [];
+    let missing = 0;
+    for (const [index, word] of said.entries()) {
+      if (!words.some(value => near(value, word) || (!complete && index === said.length - 1 && value.startsWith(word))) && ++missing > 4) return false;
+    }
+  }
+  return true;
+}
+
+/** The Live model supplies ears and mouth; every actual turn still belongs to Genie. */
+export function createLiveVoice(deps: Dependencies) {
+  let snapshot: VoiceSnapshot = { state: 'idle', level: 0, heard: '', message: '' };
+  let status: LiveStatus = { live: false, connecting: false, muted: false };
+  let epoch = 0, active = false, ready = false, fallback = false, capped = false;
+  let socket: LiveSocket | undefined;
+  let abort: AbortController | undefined;
+  let setupTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let capTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let running: Job | undefined, pending: Job | undefined, reading: Reading | undefined;
+  let utterance: Utterance = fresh();
+  const calls = new Map<string, Job>();
+  const change = (value: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...value }; deps.onChange(snapshot); };
+  const report = (value: Partial<LiveStatus>) => { status = { ...status, ...value }; deps.onStatus(status); };
+  const clearTimer = (timer: ReturnType<typeof setTimeout> | undefined) => deps.timers.clearTimeout(timer);
+  function fresh(): Utterance { return { text: '', started: false, called: false }; }
+  function startUtterance() {
+    if (!utterance.started) { utterance.started = true; utterance.bill = deps.bill(); }
+  }
+  function clearReading() { reading = undefined; deps.audio.clear(); deps.audio.stopWait(); }
+  function release() {
+    ready = false; abort?.abort();
+    clearTimer(setupTimer); clearTimer(idleTimer); clearTimer(capTimer); clearTimer(pendingTimer); pendingTimer = undefined;
+    for (const job of calls.values()) clearTimer(job.timer);
+    if (pending) clearTimer(pending.timer);
+    if (running) clearTimer(running.timer);
+    const old = socket; socket = undefined;
+    if (old) { old.onopen = old.onmessage = old.onerror = old.onclose = null; old.close(); }
+    clearReading(); deps.audio.stop();
+  }
+  function end(message = '') {
+    ++epoch; active = false; fallback = false; pending = undefined;
+    release(); calls.clear(); utterance = fresh();
+    report({ live: false, connecting: false, muted: false });
+    change({ state: 'idle', level: 0, message });
+  }
+  function fallBack() { end(); deps.onFallback(); }
+  function failed(error?: unknown) {
+    if (!active || fallback) return;
+    if (error instanceof ApiError && error.status === 401) { end(); deps.onSignIn(); return; }
+    const name = error instanceof Error || error instanceof DOMException ? error.name : '';
+    if (['NotAllowedError', 'SecurityError', 'NotFoundError', 'NotReadableError', 'DevicesNotFoundError', 'TrackStartError'].includes(name)) {
+      end(microphoneMessage(error)); return;
+    }
+    fallback = true; pending = undefined; release();
+    if (!running) fallBack();
+  }
+  function write(value: object): boolean {
+    if (!active || !ready || !socket || fallback || capped) return false;
+    try { socket.send(JSON.stringify(value)); return true; }
+    catch { failed(); return false; }
+  }
+  function answer(job: Job, reply: string) {
+    if (job.cancelled) return false;
+    if (job.id) return write({ toolResponse: { functionResponses: [{ id: job.id, name: job.name, response: { reply } }] } });
+    return !!reply && write({ realtimeInput: { text: '[GENIE REPLY] ' + reply } });
+  }
+  function idleClock() {
+    clearTimer(idleTimer);
+    if (active && ready && snapshot.state === 'listening') idleTimer = deps.timers.setTimeout(() => {
+      if (!running) end(silence);
+    }, 45_000);
+  }
+  function listen(message = '') { change({ state: running ? 'thinking' : 'listening', level: 0, message }); idleClock(); }
+  function interrupt() { clearReading(); listen(); }
+  function cue(job: Job) {
+    job.timer = deps.timers.setTimeout(() => {
+      const text = job.utterance?.text || job.input.text || '';
+      const hindi = deps.language() === 'hi-IN' || /[\u0900-\u097f]|\b(haan|nahi|chahiye|karo|bhai|yaar|hai|kar|mujhe|aap|mera|kya|theek|thik|ek|teen|thoda|bhi|aur|mein|hain|yeh|kuch|wala|wali|dijiye|achha|accha)\b/i.test(text);
+      if (active && !fallback && !job.cancelled && (running === job || pending === job || utterance.held === job)) void deps.audio.wait(hindi ? 'hi-IN' : 'en-IN').catch(() => {});
+    }, 500);
+  }
+  function enqueue(job: Job) {
+    if (!active || fallback || capped || job.cancelled) return;
+    if (running || pendingTimer !== undefined) {
+      if (pending) { clearTimer(pending.timer); answer(pending, ''); }
+      pending = job;
+    } else void run(job);
+  }
+  async function run(job: Job) {
+    const ticket = epoch;
+    running = job;
+    clearTimer(idleTimer); clearReading(); change({ state: 'thinking', level: 0, message: '' });
+    try {
+      let input = job.input;
+      const heard = job.utterance?.text.trim() ?? '';
+      if (job.utterance && readAnswer(heard) === 'no' && readAnswer(input.text ?? '') !== 'no') input = { text: heard, via: 'voice' };
+      if (job.utterance && readAnswer(input.text ?? '') === 'yes' && (deps.bill() || job.utterance.bill)) {
+        if (readAnswer(heard) !== 'yes' || job.utterance.bill !== deps.bill()) {
+          answer(job, ''); listen(unsure); return;
+        }
+      }
+      // Never abort a turn already sent: an order must reach Chat even after End.
+      const result = await deps.send(input, new AbortController().signal);
+      if (!active || ticket !== epoch || fallback || capped || job.cancelled) return;
+      if (!result.done) { answer(job, ''); listen(result.secondConfirmation ? 'Tap the button to confirm this order.' : 'You can still type your message.'); return; }
+      const response = await deps.fetch('/api/voice/reply', { method: 'POST', signal: abort?.signal });
+      if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
+      const value: { text?: unknown } = await response.json();
+      if (!active || ticket !== epoch || fallback || capped || job.cancelled) return;
+      const reply = typeof value.text === 'string' ? value.text.trim() : '';
+      deps.audio.stopWait();
+      if (answer(job, reply) && reply) {
+        reading = { reply, spoken: '', allowed: true, complete: false, result, job };
+        change({ state: 'speaking', level: 0 });
+      } else listen();
+    } catch (error) {
+      if (active && ticket === epoch) failed(error);
+    } finally {
+      clearTimer(job.timer); deps.audio.stopWait();
+      if (running === job) running = undefined;
+      if (active && ticket === epoch) {
+        if (fallback) fallBack();
+        else if (capped) end();
+        else if (pending) {
+          // Let Chat commit the completed turn's bill before checking a queued yes.
+          pendingTimer = deps.timers.setTimeout(() => {
+            pendingTimer = undefined;
+            if (!active || ticket !== epoch) return;
+            const next = pending; pending = undefined;
+            if (next) enqueue(next);
+          }, 0);
+        }
+        else if (!reading) listen(snapshot.message);
+      }
+    }
+  }
+  function finishReading() {
+    const current = reading;
+    if (!current || current.complete) return;
+    current.complete = true;
+    if (!checked(current, true)) { current.allowed = false; deps.audio.clear(); listen(screenReply); }
+    void deps.audio.drained().then(() => {
+      if (!active || reading !== current) return;
+      reading = undefined;
+      if (current.result.secondConfirmation) end('Tap the button to confirm this order.');
+      else if (current.result.orderPlaced) end();
+      else listen(snapshot.message);
+    }).catch(() => failed());
+  }
+  function receive(message: ServerMessage) {
+    if (message.setupComplete && !ready) {
+      ready = true; clearTimer(setupTimer); report({ connecting: false }); listen();
+    }
+    if (!ready) return;
+    if (message.goAway) { failed(); return; }
+    for (const id of message.toolCallCancellation?.ids ?? []) {
+      const job = calls.get(id);
+      if (!job) continue;
+      job.cancelled = true; clearTimer(job.timer);
+      if (pending === job) pending = undefined;
+      if (reading?.job === job) interrupt();
+      deps.audio.stopWait();
+    }
+    const content = message.serverContent;
+    if (content?.interrupted) interrupt();
+    if (content?.inputTranscription?.text && !status.muted) {
+      if (utterance.called && utterance.text && (!utterance.held || utterance.held.cancelled)) utterance = fresh();
+      startUtterance(); utterance.text += content.inputTranscription.text;
+      change({ heard: utterance.text }); idleClock();
+    }
+    for (const call of message.toolCall?.functionCalls ?? []) {
+      if (calls.has(call.id)) continue;
+      startUtterance(); utterance.called = true;
+      const text = typeof call.args?.text === 'string' ? call.args.text : '';
+      const job: Job = { id: call.id, name: call.name, input: { text, via: 'voice' }, utterance, cancelled: false };
+      calls.set(call.id, job);
+      if (call.name !== 'ask_genie' || !text.trim()) { answer(job, ''); continue; }
+      cue(job);
+      if (readAnswer(text) === 'yes' && (deps.bill() || utterance.bill) && !utterance.text) utterance.held = job;
+      else enqueue(job);
+    }
+    if (reading && !reading.complete) {
+      if (content?.outputTranscription?.text) {
+        reading.spoken += content.outputTranscription.text;
+        if (reading.allowed && !checked(reading)) {
+          reading.allowed = false; deps.audio.clear(); listen(screenReply);
+        }
+      }
+      if (reading.allowed) for (const part of content?.modelTurn?.parts ?? []) {
+        if (part.inlineData?.data) deps.audio.play(part.inlineData.data);
+      }
+    }
+    if (content?.turnComplete) {
+      const finished = utterance; utterance = fresh();
+      if (finished.held) enqueue(finished.held);
+      else if (!finished.called && finished.text.trim()) {
+        const job: Job = { name: 'ask_genie', input: { text: finished.text.trim(), via: 'voice' }, utterance: finished, cancelled: false };
+        cue(job); enqueue(job);
+      } else finishReading();
+    }
+  }
+  return {
+    end,
+    start() {
+      if (active || running) return;
+      const ticket = ++epoch;
+      active = true; fallback = capped = false; utterance = fresh(); calls.clear();
+      abort = new AbortController();
+      report({ live: true, connecting: true, muted: false });
+      change({ state: 'listening', level: 0, heard: '', message: '' });
+      setupTimer = deps.timers.setTimeout(() => failed(), 6000);
+      capTimer = deps.timers.setTimeout(() => { capped = true; pending = undefined; if (!running) end(); }, 540_000);
+      void (async () => {
+        try {
+          await deps.audio.start({
+            onAudio(data, level) {
+              if (!active || ticket !== epoch || status.muted) return;
+              if (level > .02) {
+                if (utterance.called && (!utterance.held || utterance.held.cancelled)) utterance = fresh();
+                startUtterance();
+              }
+              change({ level });
+              write({ realtimeInput: { audio: { data, mimeType: 'audio/pcm;rate=16000' } } });
+            }, onError: () => { if (ticket === epoch) failed(); },
+          });
+          if (!active || ticket !== epoch) return;
+          const response = await deps.fetch(`/api/voice/live?language=${encodeURIComponent(deps.language())}`, { method: 'POST', signal: abort?.signal });
+          if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
+          const value: { token: string; model: string; url: string } = await response.json();
+          if (!active || ticket !== epoch) return;
+          const connection = deps.connect(value.url + '?access_token=' + encodeURIComponent(value.token));
+          socket = connection;
+          connection.onopen = () => {
+            if (!active || ticket !== epoch) return;
+            try { connection.send(JSON.stringify({ setup: { model: value.model } })); } catch { failed(); }
+          };
+          let messages = Promise.resolve();
+          connection.onmessage = event => {
+            messages = messages.then(async () => {
+              const data = typeof event.data === 'string' ? event.data : await event.data.text();
+              if (active && ticket === epoch && !fallback) receive(JSON.parse(data));
+            }).catch(() => { if (ticket === epoch) failed(); });
+          };
+          connection.onerror = connection.onclose = () => { if (ticket === epoch) failed(); };
+        } catch (error) { if (active && ticket === epoch) failed(error); }
+      })();
+    },
+    tap() {
+      if (!active || !ready) return;
+      if (snapshot.state === 'speaking') interrupt();
+      else if (snapshot.state === 'listening') {
+        report({ muted: !status.muted }); deps.audio.mute(status.muted); change({ level: 0 });
+      }
+    },
+    turn(input: Turn) {
+      if (!active || !ready || fallback) return;
+      utterance = fresh(); clearReading();
+      const job: Job = { input, name: 'ask_genie', cancelled: false };
+      cue(job); enqueue(job);
+    },
+  };
+}

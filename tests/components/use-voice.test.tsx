@@ -19,19 +19,19 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it.each([undefined, false, true])('uses the optional billWaiting flag (value: %s)', async billWaiting => {
+it.each([undefined, '', 'bill-code'])('uses the optional bill code (value: %s)', async bill => {
   const send = vi.fn(async () => ({ done: true, orderPlaced: true }));
-  const { result } = renderHook(() => useVoice({ enabled: true, billWaiting, send, onDraft: vi.fn(), onSignIn: vi.fn() }));
+  const { result } = renderHook(() => useVoice({ enabled: true, bill, send, onDraft: vi.fn(), onSignIn: vi.fn() }));
   act(() => result.current.accept());
   await act(async () => recorded({ kind: 'audio', audio: new Blob(['yes'], { type: 'audio/webm' }) }));
-  expect(send).toHaveBeenCalledTimes(billWaiting ? 0 : 1);
-  if (billWaiting) expect(result.current.message).toBe("I'm not sure I heard you. Tap the button to order, or say it again.");
+  expect(send).toHaveBeenCalledTimes(bill ? 0 : 1);
+  if (bill) expect(result.current.message).toBe("I'm not sure I heard you. Tap the button to order, or say it again.");
 });
 
-it('reads billWaiting from the latest render when an existing voice loop finishes transcription', async () => {
+it('reads bill from the latest render when an existing voice loop finishes transcription', async () => {
   const send = vi.fn(async () => ({ done: true, orderPlaced: true }));
-  const { result, rerender } = renderHook(({ billWaiting }) => useVoice({ enabled: true, billWaiting, send, onDraft: vi.fn(), onSignIn: vi.fn() }), { initialProps: { billWaiting: false } });
-  act(() => result.current.accept()); rerender({ billWaiting: true });
+  const { result, rerender } = renderHook(({ bill }) => useVoice({ enabled: true, bill, send, onDraft: vi.fn(), onSignIn: vi.fn() }), { initialProps: { bill: undefined as string | undefined } });
+  act(() => result.current.accept()); rerender({ bill: 'bill-code' });
   await act(async () => recorded({ kind: 'audio', audio: new Blob(['yes'], { type: 'audio/webm' }) }));
   expect(send).not.toHaveBeenCalled(); expect(result.current.active).toBe(false);
   expect(result.current.message).toBe("I'm not sure I heard you. Tap the button to order, or say it again.");

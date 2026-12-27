@@ -11,9 +11,9 @@ function setup() {
   const player = { play: vi.fn(() => playback.promise), stop: vi.fn() };
   const transcribe = vi.fn<(audio: Blob, language: string, signal: AbortSignal) => Promise<{ text: string; confident: boolean }>>(() => transcription.promise); const send = vi.fn(() => turn.promise);
   let snapshot!: VoiceSnapshot;
-  const onSignIn = vi.fn(), onFallback = vi.fn(), billWaiting = vi.fn(() => false);
-  const loop = createVoiceLoop({ recorder, player, transcribe, send, language: () => 'hi-IN', onChange: value => { snapshot = value; }, onSignIn, onFallback, billWaiting });
-  return { loop, recorder, player, transcribe, send, recorded, transcription, turn, playback, onSignIn, onFallback, billWaiting, state: () => snapshot };
+  const onSignIn = vi.fn(), onFallback = vi.fn(), bill = vi.fn<() => string | undefined>(() => undefined);
+  const loop = createVoiceLoop({ recorder, player, transcribe, send, language: () => 'hi-IN', onChange: value => { snapshot = value; }, onSignIn, onFallback, bill });
+  return { loop, recorder, player, transcribe, send, recorded, transcription, turn, playback, onSignIn, onFallback, bill, state: () => snapshot };
 }
 async function flush() { await vi.advanceTimersByTimeAsync(0); }
 async function thinking(s: ReturnType<typeof setup>) { s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush(); s.transcription.resolve({ text: 'dosa please', confident: true }); await flush(); }
@@ -27,7 +27,7 @@ it('transcribes in the selected language, sends via voice, waits for done and pl
   s.playback.resolve(); await flush(); expect(s.state().state).toBe('listening'); expect(s.recorder.record).toHaveBeenCalledTimes(2); s.loop.end();
 });
 it.each(['yes', 'haan', 'हाँ', 'haan kar do'])('ends without sending an uncertain affirmation while a bill is waiting: %s', async text => {
-  const s = setup(); s.billWaiting.mockReturnValue(true); s.loop.start();
+  const s = setup(); s.bill.mockReturnValue('bill-code'); s.loop.start();
   s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
   s.transcription.resolve({ text, confident: false }); await flush();
   expect(s.send).not.toHaveBeenCalled(); expect(s.player.play).not.toHaveBeenCalled();
@@ -41,14 +41,14 @@ it.each([
   { text: 'no', confident: false, waiting: true },
   { text: 'dosa please', confident: false, waiting: true },
 ])('sends allowed voice turns: %j', async ({ text, confident, waiting }) => {
-  const s = setup(); s.billWaiting.mockReturnValue(waiting); s.loop.start();
+  const s = setup(); s.bill.mockReturnValue(waiting ? 'bill-code' : undefined); s.loop.start();
   s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
   s.transcription.resolve({ text, confident }); await flush();
   expect(s.send).toHaveBeenCalledExactlyOnceWith({ text, via: 'voice' }, expect.any(AbortSignal)); s.loop.end();
 });
 it('checks the current bill when transcription completes', async () => {
   const s = setup(); s.loop.start(); s.recorded.resolve({ kind: 'audio', audio: new Blob(['words']) }); await flush();
-  s.billWaiting.mockReturnValue(true); s.transcription.resolve({ text: 'yes', confident: false }); await flush();
+  s.bill.mockReturnValue('bill-code'); s.transcription.resolve({ text: 'yes', confident: false }); await flush();
   expect(s.send).not.toHaveBeenCalled(); expect(s.state().state).toBe('idle');
 });
 it.each(['recording', 'transcribing', 'sending', 'speaking'])('ignores late answers after End during %s, including a newer round', async phase => {

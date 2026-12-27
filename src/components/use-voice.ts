@@ -5,16 +5,19 @@ import { createRecognition, recognitionAvailable, transcribe, type Recognition }
 import { audioContextConstructor, createVoiceAudio, createVoiceRecorder, recordingAvailable, VoiceAudioError } from '@/lib/voice-recorder';
 import { createVoicePlayer } from '@/lib/voice-player';
 import { createVoiceLoop, microphoneMessage, type VoiceSnapshot, type VoiceTurnResult } from '@/lib/voice-loop';
+import { createLiveVoice, type LiveStatus } from '@/lib/voice-live';
+import { createLiveVoiceAudio, liveAudioAvailable } from '@/lib/voice-live-audio';
 const subscribe = () => () => {};
 const unavailable = () => false;
-const micAvailable = () => recordingAvailable() || recognitionAvailable();
+const micAvailable = () => liveAudioAvailable() || recordingAvailable() || recognitionAvailable();
 const outputAvailable = () => Boolean(audioContextConstructor()) || (typeof window !== 'undefined' && 'speechSynthesis' in window);
-const consentKey = 'twiggy:voice-consent';
+const consentKey = 'twiggy:voice-consent-v2';
 function remember(value: string) { try { localStorage.setItem(consentKey, value); } catch {} }
-type Options = { enabled: boolean; identity?: string; billWaiting?: boolean; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; onDraft(text: string): void; onSignIn(): void };
+type Options = { enabled: boolean; identity?: string; bill?: string; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; onDraft(text: string): void; onSignIn(): void };
 export default function useVoice(options: Options) {
   const latest = useRef(options);
   const [snapshot, setSnapshot] = useState<VoiceSnapshot>({ state: 'idle', level: 0, heard: '', message: '' });
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>({ live: false, connecting: false, muted: false });
   const [consent, setConsent] = useState(false);
   const [language, setLanguage] = useState('en-IN');
   const [readAloud, setReadAloud] = useState(false);
@@ -56,14 +59,26 @@ export default function useVoice(options: Options) {
       try { mic.start(); setDictating(true); } catch (error) { stopDictation(); setSnapshot(value => ({ ...value, message: microphoneMessage(error) })); }
     }
     const loop = createVoiceLoop({ recorder, player, transcribe, language: () => languageRef.current,
-      billWaiting: () => latest.current.billWaiting ?? false,
+      bill: () => latest.current.bill,
       send: (input, signal) => latest.current.send(input, signal), onChange: setSnapshot,
       onSignIn: () => latest.current.onSignIn(), onFallback: dictate,
     });
-    return { player, loop, dictate };
+    let liveActive = false;
+    function fallback() {
+      if (!visible()) return;
+      if (recordingAvailable()) loop.start(); else dictate();
+    }
+    const live = createLiveVoice({ audio: createLiveVoiceAudio(audio),
+      fetch: (...args) => fetch(...args), connect: url => new WebSocket(url), timers: { setTimeout, clearTimeout },
+      language: () => languageRef.current, bill: () => latest.current.bill,
+      send: (input, signal) => latest.current.send(input, signal), onChange: setSnapshot,
+      onStatus: value => { liveActive = value.live; setLiveStatus(value); },
+      onSignIn: () => latest.current.onSignIn(), onFallback: fallback,
+    });
+    return { player, loop, live, fallback, liveActive: () => liveActive };
   });
   const stop = useCallback(() => {
-    ++epoch.current; stopDictation(); resources.loop.end(); setTypedSpeaking(false); setConsent(false);
+    ++epoch.current; stopDictation(); resources.live.end(); resources.loop.end(); setTypedSpeaking(false); setConsent(false);
   }, [resources, stopDictation]);
   useLayoutEffect(() => {
     if (!options.enabled) stop();
@@ -77,7 +92,7 @@ export default function useVoice(options: Options) {
   function begin() {
     if (!visible()) return;
     stop(); resources.player.unlock();
-    if (recordingAvailable()) resources.loop.start(); else resources.dictate();
+    if (liveAudioAvailable()) resources.live.start(); else resources.fallback();
   }
   function requestStart() {
     if (dictating) { stopDictation(); return; }
@@ -96,9 +111,10 @@ export default function useVoice(options: Options) {
       else setSnapshot(value => ({ ...value, message: error instanceof VoiceAudioError ? error.message : 'Voice is busy right now. You can still type.' }));
     }).finally(() => { if (ticket === epoch.current) setTypedSpeaking(false); });
   }
-  return { ...snapshot, active: snapshot.state !== 'idle', canListen, canSpeak, consent, language, setLanguage, readAloud, dictating, typedSpeaking,
+  return { ...snapshot, ...liveStatus, active: snapshot.state !== 'idle', canListen, canSpeak, consent, language, setLanguage, readAloud, dictating, typedSpeaking,
     setReadAloud(value: boolean) { setReadAloud(value); if (!value) stop(); },
     requestStart, accept() { accepted.current = true; remember('accepted'); begin(); }, decline() { remember('not-now'); setConsent(false); },
-    stop, tap() { resources.player.unlock(); resources.loop.tap(); }, turn: resources.loop.turn, prepareTyped, readReply,
+    stop, tap() { resources.player.unlock(); (resources.liveActive() ? resources.live : resources.loop).tap(); },
+    turn(input: Turn) { (resources.liveActive() ? resources.live : resources.loop).turn(input); }, prepareTyped, readReply,
   };
 }
