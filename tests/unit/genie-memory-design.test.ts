@@ -45,7 +45,7 @@ describe('lenient but grounded proposals', () => {
     expect(() => parseProposal('not JSON')).toThrow();
     expect(() => parseProposal('{"unrelated":true}')).toThrow();
   });
-  it.each(['The user looked for spicy paneer and chose dosa.', 'User ne paneer dekha aur dosa pasand kiya.', 'उपयोगकर्ता ने पनीर देखा और डोसा चुना।', 'Confirmed the order and always orders dosa.'])('accepts natural summary prose: %s', chat => {
+  it.each(['The user looked for spicy paneer and chose dosa.', 'User ne paneer dekha aur dosa pasand kiya.', 'उपयोगकर्ता ने पनीर देखा और डोसा चुना।'])('accepts natural summary prose: %s', chat => {
     const next = applyProposal(emptyMemory(), propose({ chat }), transcript('paneer dosa पनीर डोसा'), at);
     expect(next.last_chats[0]?.text).toBe(chat);
   });

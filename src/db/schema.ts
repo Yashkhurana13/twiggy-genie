@@ -92,6 +92,7 @@ export const genieMemories = pgTable('genie_memories', {
   items: jsonb('items').$type<import('@/genie/memory').MemoryItem[]>().notNull().default([]),
   last_chats: jsonb('last_chats').$type<import('@/genie/memory').LastChat[]>().notNull().default([]),
   pending: jsonb('pending').$type<import('@/genie/memory').PendingChat[]>().notNull().default([]),
+  tombstones: jsonb('tombstones').$type<import('@/genie/memory').Tombstone[]>().notNull().default([]),
   conversation_summary: jsonb('conversation_summary').$type<import('@/genie/memory').ConversationSummary>(),
   older_chats: jsonb('older_chats').$type<import('@/genie/memory').LastChat>(),
   chat_id: uuid('chat_id'),

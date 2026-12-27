@@ -94,7 +94,13 @@ async function reserveAi(userId: string, ip: string) {
 
 async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, send: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const events: GenieEvent[] = [];
-  const emit = (event: GenieEvent) => { events.push(event); send(event); };
+  const emit = (event: GenieEvent) => {
+    if (event.type === 'text') {
+      const previous = events.filter(e => e.type === 'text').at(-1);
+      event = { ...event, text: (previous && previous.text.trim() ? ' ' : '') + event.text.trim() };
+    }
+    events.push(event); send(event);
+  };
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
   const confirmationInput = { ...input };
@@ -123,6 +129,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     if (latest) state.latestOrder = OrderOut.parse(latest);
     const guard = () => assertOwner(profile.userId, owner);
     tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text, owner });
+    if (tools.explainProfileChange()) return;
     const checkedEmit = (event: GenieEvent) => {
       emit(event);
       if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
@@ -184,7 +191,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
       state.speech = speechText(events, state.language);
-      if (shouldCloseSession(state) && !state.memory?.pending.some(chat => chat.id === state.chatId)) {
+      if (shouldCloseSession(state)) {
         if (await closeSessionLocked(profile.userId, owner, state, { rolling: true })) env.onMemoryPending?.();
       }
       await saveConversation(profile.userId, owner, state);

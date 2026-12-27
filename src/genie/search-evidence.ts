@@ -1,7 +1,8 @@
 import type { RecentMessage, SavedDish } from './conversation';
 import dishData from '../../data/dishes.json';
 import restaurantData from '../../data/restaurants.json';
-import { containsName, knownSearchName, normalName } from './food-names';
+import { containsName, foodRequestText, knownSearchName, normalName } from './food-names';
+import { foodCategory, matchesCategory } from '@/core/food-categories';
 import { basicParse } from './basic-parse';
 import { requestedSearchName } from './search-reply';
 import { readPrices } from './limits';
@@ -31,6 +32,7 @@ export function requestedCuisine(text: string): string | undefined {
 
 /** Recover the customer's spelling and only the named food/restaurant words. */
 export function requestedFood(text: string) {
+  text = foodRequestText(text);
   const tokens = [...text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
   const mention = (names: string[]) => {
     for (const name of names) {
@@ -42,6 +44,9 @@ export function requestedFood(text: string) {
     }
   };
   const restaurant = mention(restaurantNames);
+  const categoryName = requestedSearchName(text);
+  const category = foodCategory(categoryName ?? '');
+  if (category) return { name: requestedCuisine(text) ?? categoryName!, query: category, category, dish: undefined, restaurant, cuisine: undefined };
   let dish = mention(dishNames.filter(name => !restaurant || !normalName(restaurant).includes(normalName(name))));
   const cuisine = requestedCuisine(text);
   const parsed = requestedSearchName(basicParse(text).query ?? '');
@@ -49,13 +54,13 @@ export function requestedFood(text: string) {
     || /(?<![\p{L}\p{M}])(?:khana|khaana|khane|khilao|khila|chahiye|खाना|खाने|चाहिए)(?![\p{L}\p{M}])/u.test(text);
   if (!dish && !restaurant && parsed && (knownSearchName(parsed) || (ordering && !cuisine))
     && (!cuisine || !cuisines[cuisine].some(alias => normalName(parsed) === normalName(alias)))) dish = mention([parsed]) ?? parsed;
-  return dish ? { name: dish, query: dish + (restaurant ? ` from ${restaurant}` : ''), dish, restaurant, cuisine: undefined }
-    : cuisine ? { name: cuisine, query: cuisine, dish: undefined, restaurant, cuisine } : null;
+  return dish ? { name: dish, query: dish + (restaurant ? ` from ${restaurant}` : ''), dish, restaurant, cuisine: undefined, category: undefined }
+    : cuisine ? { name: cuisine, query: cuisine, dish: undefined, restaurant, cuisine, category: undefined } : null;
 }
 
 export function matchesRequestedFood(row: SavedDish, request: NonNullable<ReturnType<typeof requestedFood>>): boolean {
   return (!request.restaurant || containsName(row.restaurant.name, request.restaurant))
-    && (request.dish ? containsName(row.dish.name, request.dish) : containsName(row.restaurant.cuisine, request.cuisine!));
+    && (request.category ? matchesCategory(row.dish.name, request.category) : request.dish ? containsName(row.dish.name, request.dish) : containsName(row.restaurant.cuisine, request.cuisine!));
 }
 
 const spice = new Set('spice spicy spicier spiciest hot mild milder mildest bland teekha teekhi teekhe tikha tikhi chatpata chatpati halka halki light masaledar मसालेदार तीखा तीखी तीखे हल्का हल्की फीका कमतीखा'.split(' '));

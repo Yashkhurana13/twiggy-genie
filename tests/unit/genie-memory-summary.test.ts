@@ -31,8 +31,10 @@ function model(work: () => Promise<string> = async () => JSON.stringify(proposal
 it('keeps pending on provider or invalid-JSON failure and can retry', async () => {
   await summarisePending(userId, { model: model(async () => { throw new Error('PRIVATE-MEMORY-TEXT'); }) });
   expect(row.pending).toHaveLength(1); expect(writes).toBe(1); expect(row.pending[0].attempts).toBe(1);
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(userId, { model: model(async () => 'not JSON') });
   expect(row.pending).toHaveLength(1);
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(userId, { model: model() });
   expect(row.items[0].text).toBe('Rahul'); expect(row.pending).toEqual([]); expect(row.version).toBe(6);
 });

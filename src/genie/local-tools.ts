@@ -19,7 +19,7 @@ import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './r
 import { dropInventedFilters, inventedLimit, matchesRequestedFood, requestedFood } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
 import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, unmatchedCardsReply, withoutSearchEcho } from './search-reply';
-import { containsName, knownSearchName, normalName, readFoodQuery, words } from './food-names';
+import { containsName, foodRequestText, knownSearchName, normalName, readFoodQuery, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 import { normaliseDigits, sanitiseMessage } from './sanitise';
 import { hindiBudgetPattern } from './limits';
@@ -116,6 +116,15 @@ export class TurnTools {
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
   get turnDishes() { return this.state.dishes.filter(row => this.turnDishIds.has(row.dish.id)); }
+  explainProfileChange(): boolean {
+    const text = this.settings.text;
+    const allergy = this.settings.profile.allergens.length > 0 && /\b(?:not|no longer)\s+allergic\b|\b(?:no|have no|don't have|do not have)\s+(?:any\s+)?allerg\w*|\ballerg\w*\b.*\b(?:nahi|nahin)\b|एलर्जी.*नहीं/iu.test(text);
+    const diet = this.settings.profile.diet !== 'nonveg' && /\b(?:not|no longer)\s+(?:a\s+)?(?:vegetarian|veg|vegan|jain|eggetarian)\b|\b(?:vegetarian|veg|vegan|jain|eggetarian)\b.*\b(?:nahi|nahin)\b|(?:शाकाहारी|जैन|वीगन).*नहीं/iu.test(text);
+    if (!allergy && !diet) return false;
+    this.say({ english: 'Your saved allergies and diet stay on for safety. You can change them in Account.', hinglish: 'Safety ke liye saved allergies aur diet follow hoti rahengi. Inhe Account mein badal sakte hain.', hindi: 'सुरक्षा के लिए आपकी एलर्जी और खानपान के नियम लागू रहेंगे। बदलाव के लिए Account देखें।' }[this.state.language]);
+    this.ended = true;
+    return true;
+  }
 
   private itemSignature(): string {
     return JSON.stringify(this.cart.items.map(item => [item.dish.id, item.quantity]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
@@ -356,12 +365,11 @@ export class TurnTools {
     }
     if (name === 'search_restaurants' && typeof args.query === 'string') {
       const normalised = normaliseDigits(args.query);
-      args.query = normalised;
-      if (normalised.search(hindiBudgetPattern) >= 0) {
-        const query = readFoodQuery(normalised);
-        if (query) args.query = query;
-        else delete args.query;
-      }
+      const sentence = foodRequestText(normalised) !== normalised || normalised.search(hindiBudgetPattern) >= 0
+        || /\b(?:dishes|items|khana|wali dish)\b|डिश|^(?:show|find|search|get me|i want)\b/iu.test(normalised);
+      const query = sentence ? readFoodQuery(normalised) : normalised;
+      if (query) args.query = query;
+      else delete args.query;
     }
     let reducedQuantity = false;
     if (ruleTools.has(name)) {
@@ -481,7 +489,8 @@ export class TurnTools {
         detail = { status: order.status, total: order.total }; label = name === 'cancel_order' ? 'Order cancelled' : 'Checked your order';
       }
       this.settings.emit({ type: 'tool_end', id, label, ok: true, detail });
-      addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}` });
+      addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}`,
+        ...(name === 'place_order' ? { placed_dishes: this.state.latestOrder!.items.map(item => item.name) } : {}) });
       if (found?.dishes.length && this.state.searchFeedback?.reason) {
         await showSearchOptions(this, this.lastSearch);
       }
@@ -548,22 +557,27 @@ export class TurnTools {
   async showOptions(input: z.infer<typeof showSchema>): Promise<unknown> {
     if (this.recallQuestion) return { shown: 0 };
     const parsed = showSchema.parse(input);
+    if (this.request?.category && !this.lastSearch.some(row => matchesRequestedFood(row, this.request!))) {
+      await this.call('search_restaurants', { query: this.request.query }, 'basic');
+      if (this.ended) return { shown: this.state.options.length };
+    }
     const message = this.displayCopy(parsed.message, this.lines.picks);
     if (await this.recoverUnavailable(message)) return { shown: this.state.options.length };
     let picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const request = this.request;
-    if (request?.dish) {
+    if (request?.dish || request?.category) {
       const matching = new Set([...this.state.dishes, ...this.lastAlternatives].filter(row => matchesRequestedFood(row, request)).map(row => row.dish.id));
       if (picks.some(pick => matching.has(pick.dish_id))) {
         picks.sort((a, b) => Number(matching.has(b.dish_id)) - Number(matching.has(a.dish_id)));
       } else {
-        const name = normalName(request.dish);
+        const name = normalName(request.dish ?? request.query);
         const searchOrder = new Map(this.lastSearch.map((row, i) => [row.dish.id, i]));
         const requested = this.turnDishes.filter(row => this.safe(row) && matchesRequestedFood(row, request)).sort((a, b) =>
           Number(normalName(b.dish.name) === name) - Number(normalName(a.dish.name) === name)
           || (searchOrder.get(a.dish.id) ?? this.lastSearch.length) - (searchOrder.get(b.dish.id) ?? this.lastSearch.length));
         picks = [...requested.map(row => ({ dish_id: row.dish.id, reason: factualReasons(row, this.state.language)[0] })), ...picks].slice(0, 3);
       }
+      if (request.category && picks.some(pick => matching.has(pick.dish_id))) picks = picks.filter(pick => matching.has(pick.dish_id));
     }
     const used = new Set<string>();
     let rows = picks.map(pick => {

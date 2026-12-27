@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { MockLanguageModelV4 } from 'ai/test';
 import { db, pool } from '@/db/client';
@@ -9,6 +10,10 @@ import { addMessage, freshConversation, readConversation, releaseConversation, r
 import { closeSession, forgetMemory, readMemory, summarisePending } from '@/genie/memory';
 import { POST as endChat } from '@/app/api/chat/end/route';
 import { POST as logout } from '@/app/api/auth/logout/route';
+import { DELETE as deleteItem } from '@/app/api/chat/memory/[id]/route';
+import { TurnTools } from '@/genie/local-tools';
+import { CartOut } from '@/core/schemas';
+import { authenticate } from '@/core/auth';
 import { resetDb } from '../helpers/db';
 
 vi.mock('next/server', () => ({ after: vi.fn() }));
@@ -35,6 +40,10 @@ function model(work: () => Promise<unknown> = async () => summary) {
 }
 function request(path: string, token: string) {
   return new Request(`http://twiggy.test${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+}
+async function makeDue(id: string) {
+  const memory = await readMemory(id);
+  await db.update(genieMemories).set({ pending: memory.pending.map(chat => ({ ...chat, retry_after: undefined })) }).where(eq(genieMemories.user_id, id));
 }
 
 it('lazily creates private memory for every account and closes each message only once', async () => {
@@ -66,6 +75,7 @@ it('retains pending on failure and retries it later', async () => {
   const id = await user(); await chat(id); await closeSession(id);
   await summarisePending(id, { model: model(async () => { throw new Error('Provider unavailable'); }) });
   expect((await readMemory(id)).pending).toHaveLength(1);
+  await makeDue(id);
   await summarisePending(id, { model: model() });
   expect((await readMemory(id)).pending).toEqual([]);
   expect((await readMemory(id)).items).toHaveLength(2);
@@ -129,15 +139,73 @@ it('keeps the newest user words even when one Devanagari session exceeds the pen
   expect(memory.pending[0].messages.some(m => m.role === 'user' && m.text.startsWith('19 '))).toBe(true);
 });
 
-it('limits summaries to thirty attempts per user and IP per day', async () => {
+it('limits due summaries to thirty attempts per user and two hundred per IP per day', async () => {
   const id = await user(); await chat(id); await closeSession(id);
   const call = vi.fn(async () => { throw new Error('retry'); });
-  for (let i = 0; i < 32; i++) await summarisePending(id, { model: model(call), ip: '192.0.2.1' });
+  for (let i = 0; i < 32; i++) {
+    await makeDue(id);
+    await summarisePending(id, { model: model(call), ip: '192.0.2.1' });
+  }
   expect(call).toHaveBeenCalledTimes(30);
+  const key = `genie-memory:ip:${createHash('sha256').update('192.0.2.1').digest('hex')}`;
+  await db.update(usageCounters).set({ count: 199 }).where(eq(usageCounters.key, key));
   const other = await user(); await chat(other); await closeSession(other);
   await summarisePending(other, { model: model(call), ip: '192.0.2.1' });
-  expect(call).toHaveBeenCalledTimes(30);
+  expect(call).toHaveBeenCalledTimes(31);
+  await makeDue(other); await summarisePending(other, { model: model(call), ip: '192.0.2.1' });
+  expect(call).toHaveBeenCalledTimes(31);
+  expect((await readMemory(id)).pending).toHaveLength(1); expect((await readMemory(other)).pending).toHaveLength(1);
   expect((await db.select().from(usageCounters)).length).toBeGreaterThan(0);
+});
+
+it.each(['api', 'tool', 'model'] as const)('an item forgotten via %s cannot return from old words and can be restated later', async source => {
+  const id = await user(); await chat(id); await closeSession(id); await summarisePending(id, { model: model() });
+  const memory = await readMemory(id); const item = memory.items.find(i => i.kind === 'dislike')!;
+  await db.update(genieMemories).set({ last_chats: [{ at: new Date().toISOString(), text: 'Hates mushrooms. Asked for dosa.' }],
+    older_chats: { at: new Date().toISOString(), text: 'Hates mushrooms.' }, conversation_summary: { text: 'Hates mushrooms.', through: 2 } }).where(eq(genieMemories.user_id, id));
+  const token = await issueToken(id, 'session', { ttlMs: 60_000 });
+  if (source === 'api') {
+    const response = await deleteItem(new Request(`http://twiggy.test/api/chat/memory/${item.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }), { params: Promise.resolve({ id: item.id }) });
+    expect(response.status).toBe(200);
+  } else if (source === 'model') {
+    await chat(id, 'forget mushrooms'); await closeSession(id);
+    await summarisePending(id, { model: model(async () => ({ forget: [item.id], chat: 'Forgot mushrooms.' })) });
+  } else {
+    const lock = await takeConversation(id);
+    try {
+      const profile = (await authenticate(token))!.profile;
+      const tools = new TurnTools({ profile, state: lock.state, owner: lock.owner, text: 'forget mushrooms', cart: CartOut.parse({ restaurant: null, items: [], total: 0, eta_minutes: 0, rules: { diets: [], allergens: [], max_total: null }, warnings: [] }),
+        guard: async () => {}, emit: () => {}, mcp: { call: async () => { throw new Error('No commerce'); }, definitions: [], close: async () => {} } });
+      await tools.modelTools([], new AbortController().signal).forget_memory.execute!({ id: item.id }, { toolCallId: 'forget', messages: [], context: {} });
+      await saveConversation(id, lock.owner, lock.state);
+    } finally { await releaseConversation(id, lock.owner); }
+  }
+  let next = await readMemory(id);
+  expect(next.items.some(i => i.text === 'mushrooms')).toBe(false); expect(next.older_chats).toBeNull(); expect(next.conversation_summary).toBeNull();
+  expect(next.last_chats.every(c => !/mushroom/i.test(c.text))).toBe(true); expect(next.tombstones).toHaveLength(1);
+  // Requeue the old conversation without another user assertion.
+  const lock = await takeConversation(id);
+  try { lock.state.takenSequence = 0; await saveConversation(id, lock.owner, lock.state); }
+  finally { await releaseConversation(id, lock.owner); }
+  await closeSession(id); await makeDue(id); await summarisePending(id, { model: model() });
+  expect((await readMemory(id)).items.some(i => i.text === 'mushrooms')).toBe(false);
+  await chat(id, 'I hate mushrooms'); await closeSession(id); await makeDue(id); await summarisePending(id, { model: model() });
+  next = await readMemory(id); expect(next.items.some(i => i.text === 'mushrooms')).toBe(true); expect(next.tombstones).toEqual([]);
+});
+
+it('keeps missing descriptions pending while accepting safe quantities and neutral dish descriptions per chat', async () => {
+  const id = await user(); await readMemory(id);
+  const at = new Date().toISOString();
+  await db.update(genieMemories).set({ pending: [
+    { id: 'quantity', at, messages: [{ role: 'user', text: 'show me 2 dosas' }] },
+    { id: 'unsafe', at, messages: [{ role: 'user', text: 'masala dosa and paneer' }] },
+    { id: 'missing', at, messages: [{ role: 'user', text: 'noodles' }] },
+  ] }).where(eq(genieMemories.user_id, id));
+  await summarisePending(id, { model: model(async () => ({ chats: [{ id: 'quantity', text: 'Asked for 2 dosas.' }, { id: 'unsafe', text: 'Asked for dosa at 9876543210.' }] })) });
+  const memory = await readMemory(id);
+  expect(memory.pending.map(c => c.id)).toEqual(['missing']);
+  expect(memory.last_chats.find(c => c.id === 'quantity')?.text).toBe('Asked for 2 dosas.');
+  expect(memory.last_chats.find(c => c.id === 'unsafe')?.text).toMatch(/Talked about.*dosa/i);
 });
 
 it('end receives busy 409 and logout saves before revocation', async () => {

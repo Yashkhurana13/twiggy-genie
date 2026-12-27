@@ -14,7 +14,7 @@ import type { Memory } from './memory';
 
 export type SavedDish = { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number };
 export type Option = SavedDish & { reason: string; quantity?: number };
-export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string; seq?: number; at?: string };
+export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string; seq?: number; at?: string; placed_dishes?: string[] };
 export type Pending = { preview: PreviewOut; stage: 'first' | 'second'; bill: string };
 export type Conversation = {
   nextSequence: number; takenSequence: number; chatId: string; chatStartSequence: number;
@@ -78,7 +78,7 @@ export function mergeToolRules(state: Conversation, input: OrderRulesInput): Ord
 export function addMessage(state: Conversation, message: RecentMessage): void {
   if (message.role === 'assistant') state.lastPlacedOrderId = null;
   state.nextSequence = Math.max(state.nextSequence ?? 0, ...state.messages.map(m => m.seq ?? 0)) + 1;
-  state.messages = retainedMessages([...state.messages, { ...message, seq: state.nextSequence, at: message.at ?? new Date().toISOString(), text: message.text.slice(0, message.role === 'tool' ? 240 : 2000) }]);
+  state.messages = retainedMessages([...state.messages, { ...message, seq: state.nextSequence, at: message.at ?? new Date().toISOString(), text: message.text.slice(0, message.role === 'tool' ? 240 : 2000) }], state.takenSequence);
 }
 
 export function trimDishes(state: Conversation, cart: CartOut): void {
@@ -93,9 +93,9 @@ export function recentTextMessages(state: Conversation): RecentMessage[] {
   return state.messages.filter(message => message.role !== 'tool').slice(-12);
 }
 
-function retainedMessages(messages: RecentMessage[]): RecentMessage[] {
+function retainedMessages(messages: RecentMessage[], taken = Infinity): RecentMessage[] {
   let chat = 0; let tools = 0;
-  return messages.slice().reverse().filter(message => message.role === 'tool' ? ++tools <= 12 : ++chat <= 40).reverse();
+  return messages.slice().reverse().filter(message => message.role === 'tool' ? ++tools <= 12 || (!!message.placed_dishes?.length && (message.seq ?? 0) > taken) : ++chat <= 40 || (message.seq ?? 0) > taken).reverse();
 }
 
 export function modelMessages(state: Conversation): ModelMessage[] {
@@ -156,7 +156,7 @@ export async function assertOwner(userId: string, owner: string): Promise<void> 
 }
 export async function saveConversation(userId: string, owner: string, state: Conversation, executor: typeof db | Tx = db): Promise<void> {
   const [row] = await executor.update(conversations).set({
-    messages: retainedMessages(state.messages), order_rules: state.rules, reply_language: state.language, options: state.options,
+    messages: retainedMessages(state.messages, state.takenSequence), order_rules: state.rules, reply_language: state.language, options: state.options,
     known_facts: { chatId: state.chatId, chatStartSequence: state.chatStartSequence, nextSequence: state.nextSequence, takenSequence: state.takenSequence, lastCartChange: state.lastCartChange, speech: state.speech, dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
     clarify_streak: state.clarifyStreak, updated_at: sql`clock_timestamp()`,
   }).where(owned(userId, owner)).returning({ userId: conversations.user_id });

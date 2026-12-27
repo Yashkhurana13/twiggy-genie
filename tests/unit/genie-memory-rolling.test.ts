@@ -4,12 +4,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import { db } from '@/db/client';
 import { reserveLimits } from '@/core/rate-limit';
-import { addMessage, freshConversation, modelMessages } from '@/genie/conversation';
+import { addMessage, freshConversation, modelMessages, takeConversation } from '@/genie/conversation';
 import { closeSessionLocked, compactMemory, emptyMemory, forgetMemory, readMemory, summarisePending, type Memory } from '@/genie/memory';
 
 vi.mock('@/db/client', () => ({ db: { insert: vi.fn(), select: vi.fn(), update: vi.fn(), transaction: vi.fn() } }));
 vi.mock('@/core/rate-limit', () => ({ reserveLimits: vi.fn() }));
-vi.mock('@/genie/conversation', async original => ({ ...await original<typeof import('@/genie/conversation')>(), saveConversation: vi.fn(async () => {}) }));
+vi.mock('@/genie/conversation', async original => ({ ...await original<typeof import('@/genie/conversation')>(), saveConversation: vi.fn(async () => {}), takeConversation: vi.fn(), releaseConversation: vi.fn(async () => {}) }));
 let row: Memory;
 const user = crypto.randomUUID();
 const at = new Date().toISOString();
@@ -24,7 +24,7 @@ beforeEach(() => {
   } }) } as unknown as ReturnType<typeof db.update>);
   vi.mocked(reserveLimits).mockResolvedValue({ keys: [], windowStart: new Date(), over: false });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 function model(work: (data: Record<string, unknown>) => Promise<unknown>) {
   return new MockLanguageModelV4({ doGenerate: async input => {
     const message = input.prompt.find(m => m.role === 'user');
@@ -57,6 +57,7 @@ it('retains unsummarised context on failure and advances through only after succ
   await summarisePending(user, { model: model(async () => { throw new Error('down'); }) });
   expect(row.conversation_summary).toBeNull(); expect(row.pending[0].attempts).toBe(1);
   expect(JSON.stringify(modelMessages(state))).toContain('My name is Rahul');
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(user, { model: model(async () => response) });
   expect(row.conversation_summary).toEqual({ text: response.conversation_summary, through: 14 }); expect(row.pending).toEqual([]);
 });
@@ -70,6 +71,7 @@ it('resets summary even with no new messages, preserves seq and invalidates the 
   expect(state.chatId).not.toBe(id); expect(state.messages).toEqual([]); expect(row.conversation_summary).toBeNull();
   expect(row.version).toBeGreaterThan(version); expect(state.nextSequence).toBe(26);
   addMessage(state, { role: 'user', text: 'new chat' }); expect(state.messages[0].seq).toBe(27);
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(user, { model: model(async () => response) });
   expect(row.conversation_summary).toBeNull();
 });
@@ -84,6 +86,24 @@ it('forget all clears every summary and deletion wins during a call', async () =
   expect(row.conversation_summary).toBeNull(); expect(row.older_chats).toBeNull();
   await closeSessionLocked(user, 'owner', state); expect(row.pending).toEqual([]);
 });
+it('an accepted model forget-everything uses the same clear and conversation watermark', async () => {
+  const state = freshConversation(); messages(state, 20);
+  const item = { id: crypto.randomUUID(), kind: 'name' as const, text: 'Rahul', at };
+  row.items = [item]; row.last_chats = [{ at, text: 'Wanted dosa' }]; row.older_chats = { at, text: 'Wanted paneer' };
+  row.pending = [{ id: state.chatId, at, messages: [{ role: 'user', text: 'forget everything', seq: 20 }] }];
+  vi.mocked(takeConversation).mockResolvedValue({ state, owner: '00000000-0000-4000-8000-000000000000' });
+  await summarisePending(user, { model: model(async () => ({ forget: [item.id] })) });
+  expect(row.items).toEqual([]); expect(row.pending).toEqual([]); expect(row.last_chats).toEqual([]); expect(row.older_chats).toBeNull();
+  expect(state.takenSequence).toBe(20); expect(state.chatStartSequence).toBe(20); expect(row.tombstones).toEqual([]);
+});
+it('keeps the sixteen KiB bound when retry metadata grows a full queue', async () => {
+  const first = { id: 'old', at, messages: [{ role: 'user' as const, text: 'dosa' }] };
+  const last = { id: 'new', at, messages: [{ role: 'user' as const, text: 'paneer' }] };
+  row.pending = [first, last];
+  while (Buffer.byteLength(JSON.stringify(row.pending)) < 16_384) first.messages[0].text += 'a';
+  await summarisePending(user, { model: model(async () => { throw new Error('down'); }) });
+  expect(Buffer.byteLength(JSON.stringify(row.pending))).toBeLessThanOrEqual(16_384); expect(row.pending.at(-1)?.id).toBe('new');
+});
 it('panel close and reopen keep the same chat id; idle creates another', async () => {
   const state = freshConversation(); messages(state, 2); await closeSessionLocked(user, 'owner', state);
   await summarisePending(user, { model: model(async () => ({ chat: 'Wanted dosa' })) });
@@ -94,14 +114,99 @@ it('panel close and reopen keep the same chat id; idle creates another', async (
   messages(state, 2); await closeSessionLocked(user, 'owner', state, { idle: true });
   expect(state.chatId).not.toBe(id); expect(state.messages).toHaveLength(6);
 });
-it('drops only the oldest pending chat after three failures and keeps newer work', async () => {
+it('keeps every pending chat through repeated failures and waits for backoff', async () => {
   row.pending = [{ id: 'old', at, messages: [{ role: 'user', text: 'dosa' }] }, { id: 'new', at, messages: [{ role: 'user', text: 'dal' }] }];
-  for (let i = 0; i < 3; i++) await summarisePending(user, { model: model(async () => { throw new Error('down'); }) });
-  expect(row.pending.map(c => c.id)).toEqual(['new']);
-  await summarisePending(user, { model: model(async () => ({ chat: 'Wanted dal' })) }); expect(row.pending).toEqual([]);
+  vi.useFakeTimers();
+  let calls = 0;
+  const failing = model(async () => { calls++; throw new Error('down'); });
+  for (const delay of [60_000, 300_000, 1_800_000, 21_600_000]) {
+    await summarisePending(user, { model: failing });
+    const attempts = calls;
+    await summarisePending(user, { model: failing }); expect(calls).toBe(attempts);
+    await vi.advanceTimersByTimeAsync(delay);
+  }
+  expect(calls).toBe(4); expect(row.pending.map(c => c.id)).toEqual(['old', 'new']);
+  expect(JSON.stringify(compactMemory(row))).toContain('dosa');
+  await summarisePending(user, { model: model(async () => ({ chats: [{ id: 'old', text: 'Wanted dosa' }, { id: 'new', text: 'Wanted dal' }] })) });
+  expect(row.pending).toEqual([]);
+  vi.useRealTimers();
+});
+it('appends newly eligible messages to a pending rolling transcript without duplicates', async () => {
+  const state = freshConversation(); messages(state, 26);
+  await closeSessionLocked(user, 'owner', state, { rolling: true });
+  messages(state, 20);
+  await closeSessionLocked(user, 'owner', state, { rolling: true });
+  expect(row.pending).toHaveLength(1);
+  expect(row.pending[0].messages.map(m => m.seq)).toEqual(Array.from({ length: 34 }, (_, i) => i + 1));
+  expect(row.pending[0].through).toBe(34);
+});
+it('retains unqueued text beyond forty messages until it can be captured', async () => {
+  const state = freshConversation(); messages(state, 46);
+  expect(state.messages[0].seq).toBe(1);
+  await closeSessionLocked(user, 'owner', state, { rolling: true });
+  expect(row.pending[0].messages.map(m => m.seq)).toEqual(Array.from({ length: 34 }, (_, i) => i + 1));
+});
+it('keeps only the newest thirty tombstones, and forget all clears them', async () => {
+  const state = freshConversation();
+  for (let i = 0; i < 32; i++) {
+    const item = { id: crypto.randomUUID(), kind: 'note' as const, text: `fact${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + i % 26)}`, at };
+    row.items = [item]; state.nextSequence = i + 1;
+    await forgetMemory(user, { id: item.id }, { state, owner: 'owner' });
+  }
+  expect(row.tombstones).toHaveLength(30); expect(row.tombstones[0].through).toBe(3); expect(row.tombstones.at(-1)?.through).toBe(32);
+  await forgetMemory(user, { all: true }, { state, owner: 'owner' }); expect(row.tombstones).toEqual([]);
+});
+it('sends only code-made placed orders to the summariser and permits accurate completion wording', async () => {
+  const state = freshConversation();
+  addMessage(state, { role: 'user', text: 'order dosa' });
+  addMessage(state, { role: 'tool', name: 'place_order', text: 'Checked order', placed_dishes: ['Masala Dosa'] });
+  addMessage(state, { role: 'assistant', text: 'Order placed.' });
+  await closeSessionLocked(user, 'owner', state);
+  await summarisePending(user, { model: model(async data => {
+    expect(data.transcripts).toEqual([expect.objectContaining({ placed_orders: ['Masala Dosa'] })]);
+    return { chat: 'User ordered dosa.' };
+  }) });
+  expect(row.last_chats[0]?.text).toBe('User ordered dosa.');
+});
+it('item deletion scrubs summaries, keeps a sequence tombstone and resists old pending words', async () => {
+  const state = freshConversation(); messages(state, 26);
+  const item = { id: crypto.randomUUID(), kind: 'name' as const, text: 'Rahul', at };
+  row.items = [item]; row.last_chats = [{ at, text: 'Rahul likes dosa. Asked for paneer.' }];
+  row.older_chats = { at, text: 'Rahul likes dosa.' }; row.conversation_summary = { text: 'Rahul likes dosa.', through: 14 };
+  await closeSessionLocked(user, 'owner', state, { rolling: true });
+  await forgetMemory(user, { id: item.id }, { state, owner: 'owner' });
+  expect(row.last_chats[0]?.text).toBe('Asked for paneer.'); expect(row.older_chats).toBeNull(); expect(row.conversation_summary).toBeNull();
+  await summarisePending(user, { model: model(async () => response) });
+  expect(row.items).toEqual([]); expect(JSON.stringify(compactMemory(row))).not.toContain('Rahul');
+  addMessage(state, { role: 'user', text: 'My name is Rahul' });
+  await closeSessionLocked(user, 'owner', state);
+  await summarisePending(user, { model: model(async () => response) });
+  expect(row.items[0]?.text).toBe('Rahul');
+});
+it('accepts each transcript independently and retains one with no usable description or fact', async () => {
+  row.pending = [{ id: 'a', at, messages: [{ role: 'user', text: 'dosa' }] }, { id: 'b', at, messages: [{ role: 'user', text: 'paneer' }] }];
+  await summarisePending(user, { model: model(async () => ({ chats: [{ id: 'a', text: 'Asked for dosa' }] })) });
+  expect(row.pending.map(c => c.id)).toEqual(['b']); expect(row.last_chats[0]?.text).toBe('Asked for dosa');
+});
+it('preserves queue age when only older work is due and a description is missing', async () => {
+  row.pending = [{ id: 'old', at, messages: [{ role: 'user', text: 'dosa' }] },
+    { id: 'new', at, retry_after: new Date(Date.now() + 600_000).toISOString(), messages: [{ role: 'user', text: 'paneer' }] }];
+  await summarisePending(user, { model: model(async data => {
+    expect((data.transcripts as { id: string }[]).map(c => c.id)).toEqual(['old']);
+    return { add: [] };
+  }) });
+  expect(row.pending.map(c => c.id)).toEqual(['old', 'new']);
+});
+it.each(['Asked for 2 dosas.', 'Asked for dosa at 9876543210.'])('saves a small quantity or a neutral dish description: %s', text => {
+  return (async () => {
+    row.pending = [{ id: 'a', at, messages: [{ role: 'user', text: 'show me masala dosa and paneer' }] }];
+    await summarisePending(user, { model: model(async () => ({ chats: [{ id: 'a', text }] })) });
+    expect(row.pending).toEqual([]); expect(row.last_chats[0]?.text).toMatch(/dosa/i);
+    expect(row.last_chats[0]?.text).not.toContain('9876543210');
+  })();
 });
 it('reads old rows with null summary columns and missing pending metadata', async () => {
-  row = { items: [], last_chats: [], pending: [{ at, messages: [{ role: 'user', text: 'dosa' }] }], version: 0, conversation_summary: null, older_chats: null, chat_id: null };
+  row = { ...emptyMemory(), items: [], last_chats: [], pending: [{ at, messages: [{ role: 'user', text: 'dosa' }] }], version: 0, conversation_summary: null, older_chats: null, chat_id: null };
   expect((await readMemory(user)).conversation_summary).toBeNull();
   await summarisePending(user, { model: model(async () => ({ chat: 'Wanted dosa' })) });
   expect(row.last_chats[0]?.text).toBe('Wanted dosa');
