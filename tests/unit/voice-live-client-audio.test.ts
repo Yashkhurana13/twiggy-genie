@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createLiveVoiceAudio } from '@/lib/voice-live-audio';
+import { createLiveVoice, type LiveSocket } from '@/lib/voice-live';
+import type { VoiceSnapshot, VoiceTurnResult } from '@/lib/voice-loop';
 
 class Node {
   connect = vi.fn(); disconnect = vi.fn();
@@ -122,4 +124,57 @@ it('does not resurrect playback when the shared context resumes after stop', asy
   s.shared.running.mockReturnValue(new Promise(r => { resolve = r; }));
   const opening = s.audio.start(s.callbacks); await Promise.resolve(); s.audio.stop(); resolve(s.context as unknown as AudioContext); await opening;
   s.audio.play('AAA='); expect(s.sources).toHaveLength(0); expect(s.track.stop).toHaveBeenCalledOnce();
+});
+
+it('keeps frames contiguous when the next checked batch arrives just before queued playback ends', async () => {
+  const s = setup(); await s.audio.start(s.callbacks);
+  const data = btoa(String.fromCharCode(...new Uint8Array(48000)));
+  s.audio.play(data); s.context.currentTime = 6.035; s.audio.play(data);
+  expect(s.sources[0].start.mock.calls[0][0]).toBeCloseTo(5.04);
+  expect(s.sources[1].start.mock.calls[0][0]).toBeCloseTo(6.04, 6);
+  s.context.currentTime = 7.035; s.audio.play(data);
+  expect(s.sources[2].start.mock.calls[0][0]).toBeCloseTo(7.04, 6); s.audio.stop();
+});
+
+it.each([
+  ['Your dosa is ready. Total ₹138. Please check the cart.', ['Your dosa ', 'is ready. ', 'Total one hundred thirty eight rupees. ', 'Please check the cart.']],
+  ['Add kar diya. Total 138 rupaye. Cart mein hai.', ['Add ', 'kar diya. ', 'Total one hundred thirty eight rupaye. ', 'Cart mein hai.']],
+  ['कार्ट में जोड़ दिया। कुल 92 रुपये। नीचे देखें।', ['कार्ट में ', 'जोड़ दिया। ', 'कुल बानवे रुपये। ', 'नीचे देखें।']],
+])('plays the measured Live stream without gaps through the real PCM scheduler: %s', async (reply, pieces) => {
+  const s = setup();
+  const socket: LiveSocket = { onopen: null, onmessage: null, onerror: null, onclose: null, send: vi.fn(), close: vi.fn() };
+  let resolve!: (value: VoiceTurnResult) => void;
+  const turn = new Promise<VoiceTurnResult>(r => { resolve = r; });
+  let snapshot!: VoiceSnapshot;
+  const live = createLiveVoice({ audio: s.audio, connect: () => socket, send: () => turn, bill: () => undefined, language: () => 'en-IN',
+    fetch: async path => Response.json(path.toString().includes('/reply') ? { text: reply } : { token: 't', model: 'm', url: 'wss://live.example' }),
+    timers: { setTimeout, clearTimeout }, onChange: value => { snapshot = value; }, onStatus: () => {}, onSignIn: () => {}, onFallback: () => {},
+  });
+  async function receive(value: object) {
+    socket.onmessage?.(new MessageEvent('message', { data: JSON.stringify(value) }));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  live.start(); await vi.advanceTimersByTimeAsync(0); socket.onopen?.(new Event('open'));
+  await receive({ setupComplete: {} });
+  await receive({ serverContent: { inputTranscription: { text: 'find dosa' } } });
+  await receive({ toolCall: { functionCalls: [{ id: 'c1', name: 'ask_genie', args: { text: 'find dosa' } }] } });
+  await vi.advanceTimersByTimeAsync(1); await receive({ serverContent: { turnComplete: true } });
+  expect(snapshot.state).toBe('thinking');
+  resolve({ done: true, orderPlaced: true }); await vi.advanceTimersByTimeAsync(0);
+  const data = btoa(String.fromCharCode(...new Uint8Array(48000)));
+  for (let i = 0; i < pieces.length; i++) {
+    s.context.currentTime = i === 3 ? 8.035 : 5 + i;
+    await receive({ serverContent: { outputTranscription: { text: pieces[i] } } });
+    if (i < pieces.length - 1) await receive({ serverContent: { modelTurn: { parts: [{ inlineData: { data } }] } } });
+    if (i === 0) expect(s.sources).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(s.sources).toHaveLength(3);
+  expect(s.sources.map(node => node.start.mock.calls[0][0])).toEqual([6.04, 7.04, 8.04]);
+  expect(snapshot.message).toBe(''); expect(socket.close).not.toHaveBeenCalled();
+  await receive({ serverContent: { turnComplete: true } });
+  s.sources[0].onended?.(); s.sources[1].onended?.(); await vi.advanceTimersByTimeAsync(0);
+  expect(socket.close).not.toHaveBeenCalled();
+  s.sources[2].onended?.(); await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot.state).toBe('idle'); expect(snapshot.message).toBe(''); expect(socket.close).toHaveBeenCalledOnce();
 });

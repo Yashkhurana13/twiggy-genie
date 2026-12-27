@@ -52,6 +52,7 @@ async function ask(text: string, args = text, id = text) {
   mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text } });
   await call(args, id);
+  if (['yes', 'haan', 'हाँ'].includes(text) || args === 'yes') await flush(250);
 }
 async function reply(text: string, ...events: GenieEvent[]) {
   spoken = text;
@@ -114,18 +115,18 @@ it('completes search, add, bill and spoken approval through the real Chat, with 
   expect(screen.getByLabelText('Message Genie')).toBeTruthy(); expect(screen.getByText(/Order O1/)).toBeTruthy();
   expect(audio.stop).toHaveBeenCalled(); expect(Socket.latest.close).toHaveBeenCalled();
 });
-it('does not send approval when the independent transcript and tool text differ', async () => {
+it('sends the full non-approving transcript when the tool incorrectly says yes', async () => {
   await mount(); await start(); await ask('check order'); await reply('Total ₹343.', preview()); await read('Total ₹343.');
   await ask('maybe later', 'yes');
-  expect(sent()).toHaveLength(1); expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
-  expect(screen.getByText('Listening… just talk')).toBeTruthy();
+  expect(sent()).toEqual([{ text: 'check order', via: 'voice' }, { text: 'maybe later', via: 'voice', bill: 'bill-A' }]);
+  expect(screen.getByText('Thinking…')).toBeTruthy();
 });
 it('does not send a yes that began before the new bill arrived', async () => {
   await mount(); await start(); await ask('check order');
   mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text: 'yes' } });
   await call('yes', 'early-yes');
-  await reply('Total ₹343.', preview('new-bill')); await flush();
+  await reply('Total ₹343.', preview('new-bill')); await flush(250);
   expect(sent()).toHaveLength(1); expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
 });
 it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interrupts playback', async () => {
@@ -138,6 +139,7 @@ it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interru
   await content({ inputTranscription: { text: 'dosa' } }); expect(screen.getByText(/Heard:.*find dosa/)).toBeTruthy();
   await call('find dosa', 'c');
   expect(screen.getByText('Thinking…')).toBeTruthy(); await reply('Here is dosa.'); await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } });
+  await content({ outputTranscription: { text: 'Here is dosa.' } });
   audio.clear.mockClear(); await content({ interrupted: true }); expect(audio.clear).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
   await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).toHaveBeenCalledOnce();
 });
@@ -212,6 +214,6 @@ it('blocks the user’s approval words when the model should be reading Genie’
 });
 it('shows the on-screen fallback after a short reading and continues the conversation', async () => {
   await mount(); await start(); await ask('find dosa'); await reply('Your dosa is ready and waiting at the restaurant now.');
-  await read('Your dosa is ready and'); expect(audio.play).toHaveBeenCalledOnce();
+  await read('Your dosa is ready and'); expect(audio.play).not.toHaveBeenCalled();
   expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
 });

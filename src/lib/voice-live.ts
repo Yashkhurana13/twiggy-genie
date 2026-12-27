@@ -2,6 +2,7 @@ import { readAnswer } from '@/genie/confirm';
 import { ApiError, type Turn } from './chat-client';
 import { microphoneMessage, type VoiceSnapshot, type VoiceTurnResult } from './voice-loop';
 import type { LiveVoiceAudio } from './voice-live-audio';
+import { checkVoiceReply } from './voice-reply-check';
 
 export type LiveSocket = {
   onopen: ((event: Event) => void) | null;
@@ -25,9 +26,9 @@ type Dependencies = {
   onSignIn(): void;
   onFallback(): void;
 };
-type Utterance = { text: string; bill?: string; started: boolean; called: boolean; held?: Job };
+type Utterance = { text: string; bill?: string; started: boolean; called: boolean; complete: boolean; approval: boolean; held?: Job; quiet?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> };
 type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
-type Reading = { reply: string; spoken: string; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
+type Reading = { reply: string; spoken: string; held: string[]; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
 type ServerMessage = {
   setupComplete?: object;
   serverContent?: {
@@ -45,72 +46,6 @@ const unsure = "I'm not sure I heard you. Tap the button to order, or say it aga
 const silence = 'I didn’t hear anything. Tap the mic to try again, or type.';
 const screenReply = 'Please read the reply on screen.';
 
-function digits(text: string) {
-  return text.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - 0x966));
-}
-function near(a: string, b: string) {
-  if (a === b) return true;
-  if (Math.abs(a.length - b.length) > 1) return false;
-  let i = 0, j = 0, edits = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { i++; j++; }
-    else {
-      if (++edits > 1) return false;
-      if (a.length >= b.length) i++;
-      if (b.length >= a.length) j++;
-    }
-  }
-  return edits + (a.length - i) + (b.length - j) <= 1;
-}
-function latin(text: string) {
-  return /[a-z]/i.test(text) && !/[^a-z]/i.test((text.match(/\p{L}/gu) ?? []).join(''));
-}
-function words(text: string) {
-  return (text.toLowerCase().match(/\p{L}[\p{L}\p{M}]*/gu) ?? []).map(word => /^(rupaye|rupees?)$/.test(word) ? 'rupee' : word);
-}
-function enoughSpoken({ reply, spoken }: Reading) {
-  // A checked amount can render its currency as either a symbol or a word.
-  const comparable = (text: string) => words(text).filter(word => word !== 'rupee' || !/\d/.test(digits(reply)));
-  const expected = comparable(reply), said = comparable(spoken);
-  if (!expected.length) return true;
-  if (!said.length) return false;
-  const devanagari = (text: string) => /^[\p{Script=Devanagari}\s]+$/u.test(words(text).join(' '));
-  // Transliteration and mixed scripts cannot be compared word for word.
-  if (!(latin(reply) && latin(spoken)) && !(devanagari(reply) && devanagari(spoken))) return true;
-  let matched = 0;
-  for (const word of expected) {
-    const index = said.findIndex(value => near(value, word));
-    if (index >= 0) { matched++; said.splice(index, 1); }
-  }
-  return matched >= expected.length * .6;
-}
-function checked(reading: Reading, complete = false) {
-  const { reply, spoken } = reading;
-  if (spoken.length > reply.length * 1.5 + 40) return false;
-  const numbers = (text: string) => digits(text).match(/\d[\d,]*(?:\.\d+)?/g)?.map(n => n.replaceAll(',', '')) ?? [];
-  const allowed = new Set(numbers(reply));
-  // A final digit, or a decimal point with a known continuation, may still be arriving.
-  const trailing = !complete && digits(spoken).match(/\d[\d,]*(?:\.\d*)?$/)?.[0];
-  const partial = trailing && trailing.replaceAll(',', '');
-  const inProgress = partial && (!partial.endsWith('.') || [...allowed].some(number => number.startsWith(partial)));
-  const finished = inProgress ? spoken.slice(0, -trailing.length) : spoken;
-  if (numbers(finished).some(n => !allowed.has(n))) return false;
-  if (inProgress && ![...allowed].some(number => number.startsWith(partial))) return false;
-  if (latin(reply) && latin(spoken)) {
-    const expected = words(reply), said = words(spoken);
-    const limit = Math.max(1, Math.floor(expected.length * .1));
-    let missing = 0, firstMissing = 0;
-    for (const [index, word] of said.entries()) {
-      const partialWord = !complete && index === said.length - 1 && /[a-z]$/i.test(spoken);
-      if (word === 'rupee' && allowed.size || expected.some(value => near(value, word) || (partialWord && value.startsWith(word)))) continue;
-      missing++;
-      if (index < 4) firstMissing++;
-      if (firstMissing > 1 || missing > limit) return false;
-    }
-  }
-  return true;
-}
-
 /** The Live model supplies ears and mouth; every actual turn still belongs to Genie. */
 export function createLiveVoice(deps: Dependencies) {
   let snapshot: VoiceSnapshot = { state: 'idle', level: 0, heard: '', message: '' };
@@ -123,13 +58,13 @@ export function createLiveVoice(deps: Dependencies) {
   let capTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let running: Job | undefined, pending: Job | undefined, reading: Reading | undefined;
-  let previousCall: { text: string; job: Job } | undefined;
+  let previousCall: Job | undefined;
   let utterance: Utterance = fresh();
   const calls = new Map<string, Job>();
   const change = (value: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...value }; deps.onChange(snapshot); };
   const report = (value: Partial<LiveStatus>) => { status = { ...status, ...value }; deps.onStatus(status); };
   const clearTimer = (timer: ReturnType<typeof setTimeout> | undefined) => deps.timers.clearTimeout(timer);
-  function fresh(): Utterance { return { text: '', started: false, called: false }; }
+  function fresh(): Utterance { return { text: '', started: false, called: false, complete: false, approval: false }; }
   function startUtterance() {
     if (!utterance.started) { utterance.started = true; utterance.bill = deps.bill(); }
   }
@@ -140,6 +75,7 @@ export function createLiveVoice(deps: Dependencies) {
     for (const job of calls.values()) clearTimer(job.timer);
     if (pending) clearTimer(pending.timer);
     if (running) clearTimer(running.timer);
+    clearTimer(utterance.quiet); clearTimer(utterance.deadline);
     const old = socket; socket = undefined;
     if (old) { old.onopen = old.onmessage = old.onerror = old.onclose = null; old.close(); }
     clearReading(); deps.audio.stop();
@@ -177,9 +113,9 @@ export function createLiveVoice(deps: Dependencies) {
     return sent;
   }
   function startReading(job: Job, reply: string, result: VoiceTurnResult) {
-    clearTimer(reading?.timer);
+    clearReading();
     const recipient = [job, ...job.repeats ?? []].filter(call => !call.cancelled).at(-1) ?? job;
-    const current: Reading = { reply, spoken: '', received: false, allowed: true, complete: false, result, job: recipient };
+    const current: Reading = { reply, spoken: '', held: [], received: false, allowed: true, complete: false, result, job: recipient };
     reading = current;
     current.timer = deps.timers.setTimeout(() => {
       if (reading === current && !current.received) finishReading(true);
@@ -208,6 +144,41 @@ export function createLiveVoice(deps: Dependencies) {
       pending = job;
     } else void run(job);
   }
+  function settleApproval(value: Utterance, newPiece = false) {
+    if (newPiece) { clearTimer(value.quiet); value.quiet = undefined; }
+    if (!value.complete || !value.text.trim() || value.quiet !== undefined) return;
+    clearTimer(value.deadline);
+    value.quiet = deps.timers.setTimeout(() => {
+      value.quiet = undefined;
+      const job = value.held;
+      if (!job || job.cancelled || !active) return;
+      clearTimer(value.deadline); value.held = undefined;
+      if (!value.called) {
+        value.called = true; previousCall = job;
+        job.input = { text: value.text.trim(), via: 'voice' };
+      }
+      enqueue(job);
+    }, 250);
+  }
+  function holdApproval(job: Job, value: Utterance) {
+    value.approval = true; value.held = job;
+    value.deadline ??= deps.timers.setTimeout(() => {
+      const held = value.held;
+      if (!held || !active) return;
+      clearTimer(value.quiet); clearTimer(held.timer); value.held = undefined;
+      if (!value.called) { value.called = true; previousCall = held; }
+      answer(held, ''); deps.audio.stopWait(); listen(unsure);
+    }, 2000);
+    settleApproval(value);
+  }
+  function discardApproval(value: Utterance) {
+    clearTimer(value.quiet); clearTimer(value.deadline);
+    value.quiet = value.deadline = undefined;
+    if (value.held) {
+      clearTimer(value.held.timer); answer(value.held, ''); value.held.cancelled = true;
+      value.held = undefined;
+    }
+  }
   async function run(job: Job) {
     const ticket = epoch;
     running = job;
@@ -215,12 +186,14 @@ export function createLiveVoice(deps: Dependencies) {
     try {
       let input = job.input;
       const heard = job.utterance?.text.trim() ?? '';
-      if (job.utterance && readAnswer(heard) === 'no' && readAnswer(input.text ?? '') !== 'no') input = { text: heard, via: 'voice' };
-      if (job.utterance && readAnswer(input.text ?? '') === 'yes' && (deps.bill() || job.utterance.bill)) {
-        if (readAnswer(heard) !== 'yes' || job.utterance.bill !== deps.bill()) {
+      if (job.utterance && (job.utterance.approval || (deps.bill() || job.utterance.bill)
+        && (readAnswer(heard) === 'yes' || readAnswer(input.text ?? '') === 'yes'))) {
+        if (heard && readAnswer(heard) !== 'yes') input = { text: heard, via: 'voice' };
+        else if (readAnswer(heard) !== 'yes' || readAnswer(input.text ?? '') !== 'yes' || job.utterance.bill !== deps.bill()) {
           answer(job, ''); listen(unsure); return;
         }
       }
+      else if (job.utterance && readAnswer(heard) === 'no' && readAnswer(input.text ?? '') !== 'no') input = { text: heard, via: 'voice' };
       // Never abort a turn already sent: an order must reach Chat even after End.
       const result = await deps.send(input, new AbortController().signal);
       if (!active || ticket !== epoch || fallback || capped) return;
@@ -256,13 +229,18 @@ export function createLiveVoice(deps: Dependencies) {
       }
     }
   }
+  function releaseFrames(current: Reading) {
+    for (const data of current.held) deps.audio.play(data);
+    current.held = [];
+  }
   function finishReading(timedOut = false) {
     const current = reading;
     if (!current || current.complete || (!current.received && !timedOut)) return;
     clearTimer(current.timer);
     current.complete = true;
-    if (timedOut || !checked(current, true)) { current.allowed = false; deps.audio.clear(); listen(screenReply); }
-    else if (!enoughSpoken(current)) change({ message: screenReply });
+    if (timedOut || !current.allowed || checkVoiceReply(current.reply, current.spoken, true) !== 'allow') {
+      current.allowed = false; current.held = []; deps.audio.clear(); listen(screenReply);
+    } else releaseFrames(current);
     void deps.audio.drained().then(() => {
       if (!active || reading !== current) return;
       reading = undefined;
@@ -281,6 +259,7 @@ export function createLiveVoice(deps: Dependencies) {
       const job = calls.get(id);
       if (!job) continue;
       job.cancelled = true; clearTimer(job.timer);
+      if (job.utterance?.held === job) discardApproval(job.utterance);
       if (pending === job) pending = undefined;
       if (reading?.job === job) interrupt();
       deps.audio.stopWait();
@@ -288,9 +267,15 @@ export function createLiveVoice(deps: Dependencies) {
     const content = message.serverContent;
     if (content?.interrupted) interrupt();
     if (content?.inputTranscription?.text && !status.muted) {
-      previousCall = undefined;
-      if (utterance.called && utterance.text && (!utterance.held || utterance.held.cancelled)) utterance = fresh();
+      if (utterance.called && utterance.complete && utterance.text && !utterance.held) utterance = fresh();
+      if (!utterance.called) previousCall = undefined;
+      // The first transcript after a transcript-free call still belongs to that call.
+      if (utterance.called && !utterance.text && !utterance.held) utterance.complete = false;
       startUtterance(); utterance.text += content.inputTranscription.text;
+      if (!utterance.called && !utterance.held && (deps.bill() || utterance.bill) && readAnswer(utterance.text.trim()) === 'yes') {
+        holdApproval({ name: 'ask_genie', input: { text: utterance.text.trim(), via: 'voice' }, utterance, cancelled: false }, utterance);
+      }
+      if (utterance.held) settleApproval(utterance, true);
       change({ heard: utterance.text }); idleClock();
     }
     for (const call of message.toolCall?.functionCalls ?? []) {
@@ -299,38 +284,42 @@ export function createLiveVoice(deps: Dependencies) {
       const text = typeof call.args?.text === 'string' ? call.args.text : '';
       const job: Job = { id: call.id, name: call.name, input: { text, via: 'voice' }, utterance, cancelled: false };
       calls.set(call.id, job);
-      if (call.name !== 'ask_genie' || !text.trim()) { answer(job, ''); continue; }
-      const normal = digits(text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
-      if (previousCall?.text === normal) {
-        const original = previousCall.job;
+      if (call.name !== 'ask_genie' || !text.trim()) { discardApproval(utterance); answer(job, ''); continue; }
+      if (previousCall) {
+        const original = previousCall;
         if (original.reply !== undefined) {
           if (answer(job, original.reply) && original.reply && original.result) startReading(job, original.reply, original.result);
         } else (original.repeats ??= []).push(job);
         continue;
       }
-      previousCall = { text: normal, job };
+      previousCall = job;
       cue(job);
-      if (readAnswer(text) === 'yes' && (deps.bill() || utterance.bill) && !utterance.text) utterance.held = job;
+      if (utterance.approval || readAnswer(text) === 'yes' && (deps.bill() || utterance.bill)) holdApproval(job, utterance);
       else enqueue(job);
     }
     if (reading && !reading.complete) {
       if (content?.outputTranscription?.text) {
         reading.received = true; clearTimer(reading.timer);
         reading.spoken += content.outputTranscription.text;
-        if (reading.allowed && !checked(reading)) {
-          reading.allowed = false; deps.audio.clear(); listen(screenReply);
+        if (reading.allowed) {
+          const check = checkVoiceReply(reading.reply, reading.spoken);
+          if (check === 'violation') { reading.allowed = false; reading.held = []; deps.audio.clear(); listen(screenReply); }
+          else if (check === 'allow') releaseFrames(reading);
         }
       }
       if (reading.allowed) for (const part of content?.modelTurn?.parts ?? []) {
-        if (part.inlineData?.data) { reading.received = true; clearTimer(reading.timer); deps.audio.play(part.inlineData.data); }
+        if (part.inlineData?.data) { reading.received = true; clearTimer(reading.timer); reading.held.push(part.inlineData.data); }
       }
     }
     if (content?.turnComplete) {
-      const finished = utterance; utterance = fresh();
-      if (finished.held) enqueue(finished.held);
+      const finished = utterance; finished.complete = true;
+      if (finished.held) settleApproval(finished);
       else if (!finished.called && finished.text.trim()) {
+        finished.called = true;
         const job: Job = { name: 'ask_genie', input: { text: finished.text.trim(), via: 'voice' }, utterance: finished, cancelled: false };
-        cue(job); enqueue(job);
+        previousCall = job; cue(job);
+        if (finished.approval) holdApproval(job, finished);
+        else enqueue(job);
       } else finishReading();
     }
   }
@@ -351,7 +340,7 @@ export function createLiveVoice(deps: Dependencies) {
             onAudio(data, level) {
               if (!active || ticket !== epoch || status.muted) return;
               if (level > .02) {
-                if (utterance.called && (!utterance.held || utterance.held.cancelled)) utterance = fresh();
+                if (utterance.called && utterance.complete && utterance.text && !utterance.held) utterance = fresh();
                 startUtterance();
               }
               change({ level });
@@ -389,6 +378,7 @@ export function createLiveVoice(deps: Dependencies) {
     },
     turn(input: Turn) {
       if (!active || !ready || fallback) return;
+      discardApproval(utterance);
       utterance = fresh(); previousCall = undefined; clearReading();
       const job: Job = { input, name: 'ask_genie', cancelled: false };
       cue(job); enqueue(job);
