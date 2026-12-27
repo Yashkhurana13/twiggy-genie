@@ -193,6 +193,7 @@ it('counts one short word in another script as one slip', () => {
   expect(checkVoiceReply('Chaiii ready.', 'يا ready.', true)).toBe('allow');
 });
 const realReadings = [
+  ['बढ़िया पसंद! अर्बन जंक्शन 109 से स्पेशल पाव भाजी आपके कार्ट में जोड़ दी है। कुल 138 रुपये हुआ है, और 35 मिनट में पहुँच जाएगी।', 'बढ़िया पसंद! अर्बन जंक्शन 109 से स्पेशल पाव भाजी आपके कार्ट में जोड़ दी है। कुल one hundred thirty-eight रुपये हुआ है, और thirty-five मिनट्स में पहुँच जाएगी।'],
   ['Pav Bhaji (Special) cart mein daal diya. Total 138 rupaye dene hain. Confirm karein?', 'Pav Bhaji Special cartमें daal diya. Total one hundred thirty-eight rupaye dene hain. Confirm karein?'],
   ['Maine cart khaali kar diya hai. Kuch aur dekhna hai?', 'Maine cart khaalikar diya hai. Kuchaur dekhna hai?'],
   ['बढ़िया पसंद! Pani Puri कार्ट में जोड़ दी है। अभी ऑर्डर नहीं हुआ है। कुल 92 रुपये देने हैं।', 'Badhiya pasand! Pani Puri cart mein jod di hai. Abhi order nahi hua hai. Kul ninety-two rupaye dene hain.'],
@@ -207,6 +208,56 @@ it.each(realReadings)('accepts real joined and spoken readings, including every 
     expect(checkVoiceReply(reply, cumulative), cumulative).not.toBe('violation');
   }
   expect(checkVoiceReply(reply, spoken, true)).toBe('allow');
+});
+const minuteSpellings = ['min', 'mins', 'minute', 'minutes', 'मिनट', 'मिनट्स', 'मिनिट', 'मिनिट्स', 'मिन्ट'];
+it.each([
+  ['ऑप्शन', 'ऑप्शन्स'], ['ऑप्शन्स', 'ऑप्शन'],
+  ['option', 'options'], ['options', 'option'],
+  ['ऑप्शन', 'options'], ['options', 'ऑप्शन'],
+  ['ऑप्शन्स', 'option'], ['option', 'ऑप्शन्स'],
+  ['रेस्टोरेंट', 'रेस्टोरेंट्स'], ['रेस्टोरेंट्स', 'रेस्टोरेंट'],
+  ['restaurant', 'रेस्टोरेंट्स'], ['रेस्टोरेंट्स', 'restaurant'],
+  ['meals', 'meal'], ['meal', 'meals'],
+])('accepts only a trailing plural in either script, including every cumulative piece: %s → %s', (reply, spoken) => {
+  let cumulative = '';
+  for (const character of spoken) {
+    cumulative += character;
+    expect(checkVoiceReply(reply, cumulative), cumulative).not.toBe('violation');
+  }
+  expect(checkVoiceReply(reply, spoken, true)).toBe('allow');
+});
+it.each([
+  ['Paneer is ready.', 'Chicken is ready.'],
+  ['डोसा है।', 'samosa hai.'],
+  ['Your order is confirmed.', 'Your order is confirmeds.'],
+  ['Your order is confirmeds.', 'Your order is confirmed.'],
+  ['Order कन्फर्म है।', 'Order कन्फर्म्स है।'],
+  ['Total 4 rupees.', 'Total fours rupees.'],
+  ['Total 4 rupees.', 'Total four seconds rupees.'],
+  ['Total 4 cent.', 'Total 4 cents.'],
+])('keeps different words, protected words and numbers strict: %s → %s', (reply, spoken) => {
+  expect(checkVoiceReply(reply, spoken, true)).toBe('violation');
+  expect(checkVoiceReply(reply, spoken)).toBe('violation');
+});
+it.each(minuteSpellings)('requires and accepts %s as the same minute unit in every script', unit => {
+  const reply = `Delivery arrives in 35 ${unit} today.`;
+  for (const spokenUnit of minuteSpellings) {
+    const spoken = `Delivery arrives in thirty-five ${spokenUnit} today.`;
+    let cumulative = '';
+    for (const character of spoken) {
+      cumulative += character;
+      expect(checkVoiceReply(reply, cumulative), cumulative).not.toBe('violation');
+    }
+    expect(checkVoiceReply(reply, spoken, true), spoken).toBe('allow');
+  }
+  for (const wrongUnit of ['', 'hours', 'घंटे', 'seconds', 'सेकंड']) {
+    const spoken = `Delivery arrives in thirty-five ${wrongUnit} today.`;
+    expect(checkVoiceReply(reply, spoken, true), spoken).toBe('violation');
+    expect(checkVoiceReply(reply, spoken), spoken).toBe('violation');
+  }
+  const wrongNumber = 'Delivery arrives in thirty-four minutes today.';
+  expect(checkVoiceReply(reply, wrongNumber, true)).toBe('violation');
+  expect(checkVoiceReply(reply, wrongNumber)).toBe('violation');
 });
 it.each([
   ['Added paneer. Total 108 rupaye. Confirm karein?', 'Added paneer.', 'Total 108 rupaye. Confirm karein?'],

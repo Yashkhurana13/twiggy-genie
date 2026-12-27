@@ -52,7 +52,14 @@ aliases('gayi', 'gayi gayi गई गयी');
 aliases('chuka', 'chuka चुका');
 aliases('chuki', 'chuki चुकी');
 aliases('di', 'di दी');
-const transliterations = new Map([['कर', 'kar'], ['कुल', 'kul'], ['ऑर्डर', 'order'], ['हो', 'ho']]);
+const transliterations = new Map([['कर', 'kar'], ['कुल', 'kul'], ['ऑर्डर', 'order'], ['हो', 'ho'], ['ऑप्शन', 'option']]);
+const minutes = new Set('min mins minute minutes मिनट मिनट्स मिनिट मिनिट्स मिन्ट'.split(' '));
+function ordinaryWord(word: string) {
+  if (minutes.has(word)) return 'minute';
+  const singular = word.replace(/(?:s|्स)$/u, '');
+  const value = (singular.match(/\p{L}/gu)?.length ?? 0) >= 4 ? singular : word;
+  return transliterations.get(value) ?? value;
+}
 
 const consonants: Record<string, string> = {
   क: 'k', ख: 'kh', ग: 'g', घ: 'gh', ङ: 'n', च: 'ch', छ: 'chh', ज: 'j', झ: 'jh', ञ: 'n',
@@ -79,7 +86,7 @@ function differentScripts(a: Token, b: Token) {
   return a.devanagari !== b.devanagari || /\p{Script=Latin}/u.test(a.value) !== /\p{Script=Latin}/u.test(b.value);
 }
 function short(token: Token, other?: Token) {
-  return token.kind === 'word' && ([...(token.spelling ?? token.value)].length <= 4
+  return token.kind === 'word' && token.value !== 'minute' && ([...(token.spelling ?? token.value)].length <= 4
     || other && differentScripts(token, other) && skeleton(token.value).length <= 1);
 }
 const numberVocabulary = [...numeric.keys(), ...scales.keys()].sort((a, b) => b.length - a.length);
@@ -182,7 +189,7 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
       if (value === undefined) return;
       result.push({ value: String(value), kind: 'number', devanagari }); i = last;
     } else {
-      result.push({ value: canonical.get(word) ?? transliterations.get(word) ?? word, spelling: word, kind: canonical.has(word) ? 'protected' : 'word', devanagari,
+      result.push({ value: canonical.get(word) ?? ordinaryWord(word), spelling: word, kind: canonical.has(word) ? 'protected' : 'word', devanagari,
         partial: !complete && i === raw.length - 1 && end === text.length });
     }
   }
