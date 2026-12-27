@@ -483,12 +483,11 @@ it.each(routes)('keeps a typed turn streaming after %s without reading its hidde
   await reply({ type: 'text', text: 'First sentence.' });
   close(route);
   expect(streamSignal?.aborted).toBe(false);
-  await reply({ type: 'text', text: 'Finished while closed.' }, { type: 'question', question: 'Anything else?', choices: ['Yes', 'No'] }, { type: 'done' });
+  await reply({ type: 'text', text: ' Finished while closed.' }, { type: 'question', question: 'Anything else?', choices: ['Yes', 'No'] }, { type: 'done' });
   expect(synthesis.speak).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Open panel' }));
   expect(screen.getByText('Dosa please')).toBeTruthy();
-  expect(screen.getByText('First sentence.')).toBeTruthy();
-  expect(screen.getByText('Finished while closed.')).toBeTruthy();
+  expect(screen.getByText('First sentence. Finished while closed.')).toBeTruthy();
   expect(screen.getByText('Anything else?')).toBeTruthy();
 });
 
@@ -568,4 +567,60 @@ it.each(['slow', 'failed'])('keeps New chat available for typing while its greet
   await act(async () => {});
   expect(screen.getByText(fallbackGreeting)).toBeTruthy(); expect(screen.queryByText('A late greeting')).toBeNull();
   await reply({ type: 'done' });
+});
+
+const sentenceReply = 'Urban Junction 109 se Pav Bhaji (Special) add kar di hai. Total 138 rupaye hai aur 35 minutes mein aa jayegi. Confirm karein?';
+const billEvent: GenieEvent = { type: 'preview', stage: 'first', bill: 'bill-text', preview: {
+  ...cart, address: 'MG Road', confirmation_id: 'private', expires_at: new Date(Date.now() + 600_000).toISOString(), needs_acknowledgement: false, reasons: [],
+} };
+it.each([
+  billEvent,
+  { type: 'options', options: [{ dish: cart.items[0].dish, restaurant: cart.restaurant!, eta_minutes: 25, reason: 'Quick' }] },
+  { type: 'question', question: 'Choose a dish?', choices: ['Dosa'] },
+  { type: 'tool_start', id: 'lookup', label: 'Finding your dish' },
+  { type: 'tool_end', id: 'lookup', label: 'Found your dish', ok: true, detail: {} },
+  { type: 'order', order },
+] satisfies GenieEvent[])('joins streamed sentences around invisible events, preserving the $type boundary and earlier nodes', async visible => {
+  class Events extends EventTarget { close = vi.fn(); }
+  vi.stubGlobal('EventSource', Events);
+  await mount(); await send();
+  await reply({ type: 'text', text: '  Before the card.' }, visible);
+  const group = screen.getByRole('group', { name: 'Genie reply' });
+  const before = group.querySelector('.genie-text')!;
+  const boundary = group.querySelector('.preview-card, .option-list, .question, .tool-line, .order-card')!;
+  expect(boundary).toBeTruthy();
+  await reply({ type: 'text', text: ' Urban Junction 109 se Pav Bhaji (Special) add kar di hai.' });
+  const bubble = group.querySelectorAll('.genie-text')[1];
+  const avatar = bubble.querySelector('.genie-badge');
+  await reply({ type: 'cart', cart }, { type: 'mode', mode: 'ai', model: null });
+  await reply({ type: 'text', text: ' Total 138 rupaye hai aur 35 minutes mein aa jayegi.' });
+  expect(bubble.textContent).toBe('Genie: Urban Junction 109 se Pav Bhaji (Special) add kar di hai. Total 138 rupaye hai aur 35 minutes mein aa jayegi.');
+  await reply({ type: 'text', text: ' Confirm karein?' }, { type: 'done' });
+  expect(Array.from(group.querySelectorAll('.genie-text'), node => node.textContent)).toEqual(['Genie: Before the card.', `Genie: ${sentenceReply}`]);
+  expect(group.querySelectorAll('.genie-badge')).toHaveLength(2);
+  expect(within(group).getAllByText('Genie:')).toHaveLength(2);
+  expect(group.querySelectorAll('.genie-text')[0]).toBe(before);
+  expect(group.querySelectorAll('.genie-text')[1]).toBe(bubble);
+  expect(bubble.querySelector('.genie-badge')).toBe(avatar);
+  expect(before.textContent).toBe('Genie: Before the card.');
+  expect(before.compareDocumentPosition(boundary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(boundary.compareDocumentPosition(bubble) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+it('restores sentence events as one trimmed bubble per turn, with the saved bill after its text', async () => {
+  chatResponse({ messages: [
+    { role: 'user', text: 'Earlier question' },
+    { role: 'assistant', text: ' Urban Junction 109 se Pav Bhaji (Special) add kar di hai.' },
+    { role: 'assistant', text: ' Total 138 rupaye hai aur 35 minutes mein aa jayegi.' },
+    { role: 'assistant', text: ' Confirm karein?' },
+    { role: 'user', text: 'Another question' },
+    { role: 'assistant', text: ' Another answer.' },
+    { role: 'assistant', text: ' Still here.' },
+  ], preview: { preview: billEvent.preview, stage: 'first', bill: 'saved-bill' } });
+  await mount(); await screen.findByRole('region', { name: 'Check your order' });
+  const groups = screen.getAllByRole('group', { name: 'Genie reply' });
+  expect(Array.from(groups[0].querySelectorAll('.genie-text'), node => node.textContent)).toEqual([`Genie: ${sentenceReply}`]);
+  expect(Array.from(groups[1].querySelectorAll('.genie-text'), node => node.textContent)).toEqual(['Genie: Another answer. Still here.']);
+  expect(within(groups[0]).getAllByText('Genie:')).toHaveLength(1);
+  expect(within(groups[1]).getAllByText('Genie:')).toHaveLength(1);
+  expect(groups[1].querySelector('.genie-text')!.compareDocumentPosition(screen.getByRole('region', { name: 'Check your order' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
