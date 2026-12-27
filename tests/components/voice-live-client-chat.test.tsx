@@ -44,10 +44,14 @@ async function start(complete = true) {
   }
 }
 async function content(value: object) { Socket.latest.receive({ serverContent: value }); await flush(); }
+async function call(text: string, id: string) {
+  Socket.latest.receive({ toolCall: { functionCalls: [{ id, name: 'ask_genie', args: { text } }] } });
+  await content({ turnComplete: true });
+}
 async function ask(text: string, args = text, id = text) {
   mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text } });
-  Socket.latest.receive({ toolCall: { functionCalls: [{ id, name: 'ask_genie', args: { text: args } }] } }); await flush();
+  await call(args, id);
 }
 async function reply(text: string, ...events: GenieEvent[]) {
   spoken = text;
@@ -91,11 +95,20 @@ it('completes search, add, bill and spoken approval through the real Chat, with 
   await mount(); await start();
   await ask('find dosa'); expect(sent()).toEqual([{ text: 'find dosa', via: 'voice' }]);
   await reply('Here is a dosa.', { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'A good pick.' }] }); await read('Here is a dosa.');
-  await ask('add dosa'); await reply('Added dosa.', { type: 'cart', cart }); await read('Added dosa.');
+  await ask('add dosa'); await call('add dosa', 'add-before');
+  await reply('Added dosa.', { type: 'cart', cart }); await flush(300); await call('add dosa', 'add-after');
+  expect(sent().filter(input => input.text === 'add dosa')).toHaveLength(1);
+  expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'add-after', name: 'ask_genie', response: { reply: 'Added dosa.' } }] } });
+  await read('Added dosa.');
   await ask('check my order'); await reply('Your total is ₹343.', preview()); await read('Your total is ₹343.');
   expect(screen.getByRole('region', { name: 'Check your order' })).toBeTruthy();
   await ask('haan', 'yes'); expect(sent().at(-1)).toEqual({ text: 'yes', via: 'voice', bill: 'bill-A' });
+  await call('yes', 'yes-before');
   await reply('Your order is placed.', { type: 'order', order });
+  await flush(300); await call('yes', 'yes-after');
+  expect(sent().filter(input => input.text === 'yes')).toHaveLength(1);
+  expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'yes-after', name: 'ask_genie', response: { reply: 'Your order is placed.' } }] } });
+  expect(Socket.latest.close).not.toHaveBeenCalled();
   expect(screen.getByText('Genie is speaking. Talk to interrupt.')).toBeTruthy();
   await read('Your order is placed.'); expect(audio.play).toHaveBeenCalledTimes(4);
   expect(screen.getByLabelText('Message Genie')).toBeTruthy(); expect(screen.getByText(/Order O1/)).toBeTruthy();
@@ -103,7 +116,7 @@ it('completes search, add, bill and spoken approval through the real Chat, with 
 });
 it('does not send approval when the independent transcript and tool text differ', async () => {
   await mount(); await start(); await ask('check order'); await reply('Total ₹343.', preview()); await read('Total ₹343.');
-  await ask('maybe later', 'yes'); await content({ turnComplete: true });
+  await ask('maybe later', 'yes');
   expect(sent()).toHaveLength(1); expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
   expect(screen.getByText('Listening… just talk')).toBeTruthy();
 });
@@ -111,7 +124,7 @@ it('does not send a yes that began before the new bill arrived', async () => {
   await mount(); await start(); await ask('check order');
   mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', 0); mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text: 'yes' } });
-  Socket.latest.receive({ toolCall: { functionCalls: [{ id: 'early-yes', name: 'ask_genie', args: { text: 'yes' } }] } }); await flush();
+  await call('yes', 'early-yes');
   await reply('Total ₹343.', preview('new-bill')); await flush();
   expect(sent()).toHaveLength(1); expect(screen.getByText("I'm not sure I heard you. Tap the button to order, or say it again.")).toBeTruthy();
 });
@@ -123,7 +136,7 @@ it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interru
   fireEvent.click(screen.getByRole('button', { name: 'Unmute microphone' })); expect(audio.mute).toHaveBeenLastCalledWith(false);
   await content({ inputTranscription: { text: 'find ' } }); expect(screen.getByText(/Heard:.*find/)).toBeTruthy();
   await content({ inputTranscription: { text: 'dosa' } }); expect(screen.getByText(/Heard:.*find dosa/)).toBeTruthy();
-  Socket.latest.receive({ toolCall: { functionCalls: [{ id: 'c', name: 'ask_genie', args: { text: 'find dosa' } }] } }); await flush();
+  await call('find dosa', 'c');
   expect(screen.getByText('Thinking…')).toBeTruthy(); await reply('Here is dosa.'); await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } });
   audio.clear.mockClear(); await content({ interrupted: true }); expect(audio.clear).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
   await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).toHaveBeenCalledOnce();
@@ -168,4 +181,37 @@ it('exposes live and stops on identity change or sign-out through the hook', asy
   act(() => result.current.accept()); await flush(); Socket.latest.onopen?.(); Socket.latest.receive({ setupComplete: {} }); await flush(); expect(result.current.live).toBe(true);
   rerender({ ...options, identity: 'two' }); expect(result.current.active).toBe(false); expect(result.current.live).toBe(false);
   act(() => result.current.accept()); await flush(); rerender({ ...options, enabled: false }); expect(result.current.active).toBe(false); expect(audio.stop).toHaveBeenCalled();
+});
+
+it('sends a true second add when the user says the same words again', async () => {
+  await mount(); await start(); await ask('ek aur add kar do'); await reply('Added dosa.', { type: 'cart', cart }); await read('Added dosa.');
+  await ask('ek aur add kar do', 'ek aur add kar do', 'second-add');
+  expect(sent()).toEqual([{ text: 'ek aur add kar do', via: 'voice' }, { text: 'ek aur add kar do', via: 'voice' }]);
+  await reply('Added another dosa.', { type: 'cart', cart }); await read('Added another dosa.');
+  expect(audio.play).toHaveBeenCalledTimes(2); expect(screen.getByText('Listening… just talk')).toBeTruthy();
+});
+it('ignores early completions through a slow Genie turn and preserves the later audio', async () => {
+  await mount(); await start(); await ask('find dosa'); await flush(9000);
+  expect(screen.getByText('Thinking…')).toBeTruthy();
+  await reply('Here is a dosa.'); await content({ turnComplete: true });
+  expect(audio.drained).not.toHaveBeenCalled(); await read('Here is a dosa.');
+  expect(audio.play).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
+});
+it('shows the on-screen fallback at eight seconds with no output and accepts the next utterance', async () => {
+  await mount(); await start(); await ask('find dosa'); await reply('Here is a dosa.');
+  await flush(7999); expect(screen.queryByText('Please read the reply on screen.')).toBeNull();
+  await flush(1); expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
+  expect(audio.play).not.toHaveBeenCalled(); await ask('add dosa'); await reply('Added dosa.', { type: 'cart', cart }); await read('Added dosa.');
+  expect(sent()).toHaveLength(2); expect(audio.play).toHaveBeenCalledOnce();
+});
+it('blocks the user’s approval words when the model should be reading Genie’s reply', async () => {
+  await mount(); await start(); await ask('check order'); await reply('Total ₹343.', preview()); await read('Total ₹343.');
+  await ask('yes'); await reply('Your order is placed.', { type: 'order', order });
+  audio.play.mockClear(); await read('Yes, confirm the order.');
+  expect(audio.play).not.toHaveBeenCalled(); expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText(/Order O1/)).toBeTruthy();
+});
+it('shows the on-screen fallback after a short reading and continues the conversation', async () => {
+  await mount(); await start(); await ask('find dosa'); await reply('Your dosa is ready and waiting at the restaurant now.');
+  await read('Your dosa is ready and'); expect(audio.play).toHaveBeenCalledOnce();
+  expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
 });

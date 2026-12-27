@@ -26,8 +26,8 @@ type Dependencies = {
   onFallback(): void;
 };
 type Utterance = { text: string; bill?: string; started: boolean; called: boolean; held?: Job };
-type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout> };
-type Reading = { reply: string; spoken: string; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job };
+type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
+type Reading = { reply: string; spoken: string; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
 type ServerMessage = {
   setupComplete?: object;
   serverContent?: {
@@ -62,6 +62,28 @@ function near(a: string, b: string) {
   }
   return edits + (a.length - i) + (b.length - j) <= 1;
 }
+function latin(text: string) {
+  return /[a-z]/i.test(text) && !/[^a-z]/i.test((text.match(/\p{L}/gu) ?? []).join(''));
+}
+function words(text: string) {
+  return (text.toLowerCase().match(/\p{L}[\p{L}\p{M}]*/gu) ?? []).map(word => /^(rupaye|rupees?)$/.test(word) ? 'rupee' : word);
+}
+function enoughSpoken({ reply, spoken }: Reading) {
+  // A checked amount can render its currency as either a symbol or a word.
+  const comparable = (text: string) => words(text).filter(word => word !== 'rupee' || !/\d/.test(digits(reply)));
+  const expected = comparable(reply), said = comparable(spoken);
+  if (!expected.length) return true;
+  if (!said.length) return false;
+  const devanagari = (text: string) => /^[\p{Script=Devanagari}\s]+$/u.test(words(text).join(' '));
+  // Transliteration and mixed scripts cannot be compared word for word.
+  if (!(latin(reply) && latin(spoken)) && !(devanagari(reply) && devanagari(spoken))) return true;
+  let matched = 0;
+  for (const word of expected) {
+    const index = said.findIndex(value => near(value, word));
+    if (index >= 0) { matched++; said.splice(index, 1); }
+  }
+  return matched >= expected.length * .6;
+}
 function checked(reading: Reading, complete = false) {
   const { reply, spoken } = reading;
   if (spoken.length > reply.length * 1.5 + 40) return false;
@@ -74,13 +96,16 @@ function checked(reading: Reading, complete = false) {
   const finished = inProgress ? spoken.slice(0, -trailing.length) : spoken;
   if (numbers(finished).some(n => !allowed.has(n))) return false;
   if (inProgress && ![...allowed].some(number => number.startsWith(partial))) return false;
-  const latin = (text: string) => /[a-z]/i.test(text) && !/[^a-z]/i.test((text.match(/\p{L}/gu) ?? []).join(''));
   if (latin(reply) && latin(spoken)) {
-    const words = reply.toLowerCase().match(/[a-z]+/g) ?? [];
-    const said = spoken.toLowerCase().match(/[a-z]+/g) ?? [];
-    let missing = 0;
+    const expected = words(reply), said = words(spoken);
+    const limit = Math.max(1, Math.floor(expected.length * .1));
+    let missing = 0, firstMissing = 0;
     for (const [index, word] of said.entries()) {
-      if (!words.some(value => near(value, word) || (!complete && index === said.length - 1 && value.startsWith(word))) && ++missing > 4) return false;
+      const partialWord = !complete && index === said.length - 1 && /[a-z]$/i.test(spoken);
+      if (word === 'rupee' && allowed.size || expected.some(value => near(value, word) || (partialWord && value.startsWith(word)))) continue;
+      missing++;
+      if (index < 4) firstMissing++;
+      if (firstMissing > 1 || missing > limit) return false;
     }
   }
   return true;
@@ -98,6 +123,7 @@ export function createLiveVoice(deps: Dependencies) {
   let capTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let running: Job | undefined, pending: Job | undefined, reading: Reading | undefined;
+  let previousCall: { text: string; job: Job } | undefined;
   let utterance: Utterance = fresh();
   const calls = new Map<string, Job>();
   const change = (value: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...value }; deps.onChange(snapshot); };
@@ -107,7 +133,7 @@ export function createLiveVoice(deps: Dependencies) {
   function startUtterance() {
     if (!utterance.started) { utterance.started = true; utterance.bill = deps.bill(); }
   }
-  function clearReading() { reading = undefined; deps.audio.clear(); deps.audio.stopWait(); }
+  function clearReading() { clearTimer(reading?.timer); reading = undefined; deps.audio.clear(); deps.audio.stopWait(); }
   function release() {
     ready = false; abort?.abort();
     clearTimer(setupTimer); clearTimer(idleTimer); clearTimer(capTimer); clearTimer(pendingTimer); pendingTimer = undefined;
@@ -120,7 +146,7 @@ export function createLiveVoice(deps: Dependencies) {
   }
   function end(message = '') {
     ++epoch; active = false; fallback = false; pending = undefined;
-    release(); calls.clear(); utterance = fresh();
+    release(); calls.clear(); utterance = fresh(); previousCall = undefined;
     report({ live: false, connecting: false, muted: false });
     change({ state: 'idle', level: 0, message });
   }
@@ -141,9 +167,24 @@ export function createLiveVoice(deps: Dependencies) {
     catch { failed(); return false; }
   }
   function answer(job: Job, reply: string) {
-    if (job.cancelled) return false;
-    if (job.id) return write({ toolResponse: { functionResponses: [{ id: job.id, name: job.name, response: { reply } }] } });
-    return !!reply && write({ realtimeInput: { text: '[GENIE REPLY] ' + reply } });
+    job.reply = reply;
+    let sent = false;
+    for (const call of [job, ...job.repeats ?? []]) {
+      if (call.cancelled) continue;
+      if (call.id) sent = write({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { reply } }] } }) || sent;
+      else if (reply) sent = write({ realtimeInput: { text: '[GENIE REPLY] ' + reply } }) || sent;
+    }
+    return sent;
+  }
+  function startReading(job: Job, reply: string, result: VoiceTurnResult) {
+    clearTimer(reading?.timer);
+    const recipient = [job, ...job.repeats ?? []].filter(call => !call.cancelled).at(-1) ?? job;
+    const current: Reading = { reply, spoken: '', received: false, allowed: true, complete: false, result, job: recipient };
+    reading = current;
+    current.timer = deps.timers.setTimeout(() => {
+      if (reading === current && !current.received) finishReading(true);
+    }, 8000);
+    change({ state: 'speaking', level: 0 });
   }
   function idleClock() {
     clearTimer(idleTimer);
@@ -182,17 +223,17 @@ export function createLiveVoice(deps: Dependencies) {
       }
       // Never abort a turn already sent: an order must reach Chat even after End.
       const result = await deps.send(input, new AbortController().signal);
-      if (!active || ticket !== epoch || fallback || capped || job.cancelled) return;
+      if (!active || ticket !== epoch || fallback || capped) return;
+      job.result = result;
       if (!result.done) { answer(job, ''); listen(result.secondConfirmation ? 'Tap the button to confirm this order.' : 'You can still type your message.'); return; }
       const response = await deps.fetch('/api/voice/reply', { method: 'POST', signal: abort?.signal });
       if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
       const value: { text?: unknown } = await response.json();
-      if (!active || ticket !== epoch || fallback || capped || job.cancelled) return;
+      if (!active || ticket !== epoch || fallback || capped) return;
       const reply = typeof value.text === 'string' ? value.text.trim() : '';
       deps.audio.stopWait();
       if (answer(job, reply) && reply) {
-        reading = { reply, spoken: '', allowed: true, complete: false, result, job };
-        change({ state: 'speaking', level: 0 });
+        startReading(job, reply, result);
       } else listen();
     } catch (error) {
       if (active && ticket === epoch) failed(error);
@@ -215,16 +256,18 @@ export function createLiveVoice(deps: Dependencies) {
       }
     }
   }
-  function finishReading() {
+  function finishReading(timedOut = false) {
     const current = reading;
-    if (!current || current.complete) return;
+    if (!current || current.complete || (!current.received && !timedOut)) return;
+    clearTimer(current.timer);
     current.complete = true;
-    if (!checked(current, true)) { current.allowed = false; deps.audio.clear(); listen(screenReply); }
+    if (timedOut || !checked(current, true)) { current.allowed = false; deps.audio.clear(); listen(screenReply); }
+    else if (!enoughSpoken(current)) change({ message: screenReply });
     void deps.audio.drained().then(() => {
       if (!active || reading !== current) return;
       reading = undefined;
-      if (current.result.secondConfirmation) end('Tap the button to confirm this order.');
-      else if (current.result.orderPlaced) end();
+      if (current.result.secondConfirmation) end(snapshot.message || 'Tap the button to confirm this order.');
+      else if (current.result.orderPlaced) end(snapshot.message);
       else listen(snapshot.message);
     }).catch(() => failed());
   }
@@ -245,6 +288,7 @@ export function createLiveVoice(deps: Dependencies) {
     const content = message.serverContent;
     if (content?.interrupted) interrupt();
     if (content?.inputTranscription?.text && !status.muted) {
+      previousCall = undefined;
       if (utterance.called && utterance.text && (!utterance.held || utterance.held.cancelled)) utterance = fresh();
       startUtterance(); utterance.text += content.inputTranscription.text;
       change({ heard: utterance.text }); idleClock();
@@ -256,19 +300,29 @@ export function createLiveVoice(deps: Dependencies) {
       const job: Job = { id: call.id, name: call.name, input: { text, via: 'voice' }, utterance, cancelled: false };
       calls.set(call.id, job);
       if (call.name !== 'ask_genie' || !text.trim()) { answer(job, ''); continue; }
+      const normal = digits(text).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+      if (previousCall?.text === normal) {
+        const original = previousCall.job;
+        if (original.reply !== undefined) {
+          if (answer(job, original.reply) && original.reply && original.result) startReading(job, original.reply, original.result);
+        } else (original.repeats ??= []).push(job);
+        continue;
+      }
+      previousCall = { text: normal, job };
       cue(job);
       if (readAnswer(text) === 'yes' && (deps.bill() || utterance.bill) && !utterance.text) utterance.held = job;
       else enqueue(job);
     }
     if (reading && !reading.complete) {
       if (content?.outputTranscription?.text) {
+        reading.received = true; clearTimer(reading.timer);
         reading.spoken += content.outputTranscription.text;
         if (reading.allowed && !checked(reading)) {
           reading.allowed = false; deps.audio.clear(); listen(screenReply);
         }
       }
       if (reading.allowed) for (const part of content?.modelTurn?.parts ?? []) {
-        if (part.inlineData?.data) deps.audio.play(part.inlineData.data);
+        if (part.inlineData?.data) { reading.received = true; clearTimer(reading.timer); deps.audio.play(part.inlineData.data); }
       }
     }
     if (content?.turnComplete) {
@@ -285,7 +339,7 @@ export function createLiveVoice(deps: Dependencies) {
     start() {
       if (active || running) return;
       const ticket = ++epoch;
-      active = true; fallback = capped = false; utterance = fresh(); calls.clear();
+      active = true; fallback = capped = false; utterance = fresh(); calls.clear(); previousCall = undefined;
       abort = new AbortController();
       report({ live: true, connecting: true, muted: false });
       change({ state: 'listening', level: 0, heard: '', message: '' });
@@ -335,7 +389,7 @@ export function createLiveVoice(deps: Dependencies) {
     },
     turn(input: Turn) {
       if (!active || !ready || fallback) return;
-      utterance = fresh(); clearReading();
+      utterance = fresh(); previousCall = undefined; clearReading();
       const job: Job = { input, name: 'ask_genie', cancelled: false };
       cue(job); enqueue(job);
     },
