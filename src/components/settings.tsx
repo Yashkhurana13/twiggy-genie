@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CITIES, type Profile } from '@/core/types';
 import { useRouter } from 'next/navigation';
 import { api, requiresSignIn, type McpToken } from '@/lib/chat-client';
@@ -9,6 +9,7 @@ import styles from './settings.module.css';
 import { useStore } from './store';
 import { orderDate } from './order-card';
 import { FoodPreferences, profileInput, type ProfileFields } from './profile-form';
+import AccountMemory from './account-memory';
 
 function editableProfile(p: Profile): ProfileFields {
   return { name: p.name.replace(/^(Vegetarian|Jain|Non-vegetarian) demo$/, '$1'), diet: p.diet, allergens: p.allergens, city: p.city, defaultBudget: p.defaultBudget, addressText: p.addressText };
@@ -16,6 +17,7 @@ function editableProfile(p: Profile): ProfileFields {
 export default function Settings() {
   const router = useRouter();
   const { refreshUser, signInPath } = useStore();
+  const memorySignIn = useCallback(() => router.replace(signInPath('/account')), [router, signInPath]);
   const [section, setSection] = useState('profile');
   const [profile, setProfile] = useState<ProfileFields | null>(null);
   const [tokens, setTokens] = useState<McpToken[] | null>(null);
@@ -93,7 +95,7 @@ export default function Settings() {
     <div className="page-title"><h1>Account</h1><p className="muted">Manage your details, food preferences and connected apps.</p></div>
     <div className={styles.layout}>
       <nav className={styles.menu} aria-label="Account sections">
-        {([['profile', 'Profile', 'user'], ['preferences', 'Food preferences', 'leaf'], ['address', 'Address', 'pin'], ['connections', 'Connected apps', 'package']] as const).map(([id, name, icon]) => <a key={id} href={`#${id}`} aria-current={section === id ? 'location' : undefined} onClick={() => setSection(id)}><Icon name={icon as IconName} />{name}</a>)}
+        {([['profile', 'Profile', 'user'], ['preferences', 'Food preferences', 'leaf'], ['address', 'Address', 'pin'], ['memory', 'What Genie remembers', 'spark'], ['connections', 'Connected apps', 'package']] as const).map(([id, name, icon]) => <a key={id} href={`#${id}`} aria-current={section === id ? 'location' : undefined} onClick={() => setSection(id)}><Icon name={icon as IconName} />{name}</a>)}
         <Button variant="text" className={styles.signout} disabled={busy} onClick={() => run(async () => { await api('/api/auth/logout', { method: 'POST' }); setSecret(''); await refreshUser(); router.push('/'); }, 'signout')}><Icon name="arrow-left" />Sign out</Button>{note('signout')}
       </nav>
       <div className={styles.content}>
@@ -120,6 +122,7 @@ export default function Settings() {
             <div className={styles.saveActions}><Button type="submit" busy={busy && noteTarget === 'profile'} disabled={busy}>Save changes</Button>{note('profile')}</div>
           </form>}
       </section>
+      <AccountMemory onSignIn={memorySignIn} />
       <section id="connections" className={`settings-panel token-panel ${styles.panel}`} aria-labelledby="token-title">
         <h2 id="token-title">Connected apps</h2>
         <p className="muted">Connect an AI app to find food and manage orders with your Twiggy account. Create a private access key for each app. We show a new key once; save it somewhere safe. Disconnect an app by revoking its key.</p>

@@ -4,6 +4,8 @@ import Link from 'next/link';
 import type { OrderOut } from '@/core/schemas';
 import { readAnswer } from '@/genie/confirm';
 import { api, ApiError, requiresSignIn, streamTurn, type Turn, type VisibleConversation } from '@/lib/chat-client';
+import { chatGreeting, fallbackGreeting } from '@/lib/chat-greeting';
+import { createChatSessionEnd } from '@/lib/chat-session-end';
 import type { VoiceTurnResult } from '@/lib/voice-loop';
 import useVoice from './use-voice';
 import VoiceBar, { VoiceNote } from './voice-bar';
@@ -22,6 +24,18 @@ const starters = [
   { text: 'Light and healthy lunch', food: 'Quinoa Salad' },
   { text: 'Sweet after dinner', food: 'Gulab Jamun' },
 ];
+function appendMessage(messages: Message[], message: Message, restoring = false): Message[] {
+  if (message.event?.type === 'text') {
+    const last = messages.at(-1);
+    if (last?.turn === message.turn && last.event?.type === 'text') {
+      return [...messages.slice(0, -1), { ...last, event: { type: 'text', text: last.event.text + (restoring && !/\s$/u.test(last.event.text) && !/^\s/u.test(message.event.text) ? ' ' : '') + message.event.text } }];
+    }
+    const text = message.event.text.trimStart();
+    if (!text) return messages;
+    message = { ...message, event: { type: 'text', text } };
+  }
+  return [...messages, message];
+}
 function waitForReset(ms: number, signal: AbortSignal, finished?: Promise<void>) {
   return new Promise<void>(resolve => {
     const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
@@ -37,10 +51,11 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const scrolling = useChatScroll(genieOpen && ready && (!!user || mock));
   const { log, content, reply, arrival, followReply, isFollowing, handlers, hasNewMessages, scrollToNewest } = scrolling;
   const [messages, setMessages] = useState<Message[]>([]);
+  const [greeting, setGreeting] = useState<string | null>(fallbackGreeting.english);
+  const [sessionEnd] = useState(() => createChatSessionEnd((...args) => fetch(...args)));
   const [text, setText] = useState(prompt?.text ?? '');
   const [appliedPrompt, setAppliedPrompt] = useState(prompt);
   const [order, setOrder] = useState<OrderOut | null>(null);
-  const [orderTurn, setOrderTurn] = useState(0);
   const [busy, setBusy] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [finishingOrder, setFinishingOrder] = useState(false);
@@ -59,6 +74,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   const controller = useRef<AbortController | null>(null);
   const resetController = useRef<AbortController | null>(null);
   const pendingTurn = useRef<{ mayConfirm: boolean; finished: Promise<void> } | null>(null);
+  const endSession = useCallback(() => {
+    if (!mock && !resetController.current) sessionEnd.end(pendingTurn.current?.finished);
+  }, [mock, sessionEnd]);
   const cancelReset = useCallback(() => {
     if (!resetController.current) return;
     resetController.current.abort(); resetController.current = null;
@@ -81,8 +99,9 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   });
   useLayoutEffect(() => {
     if (wasVoiceActive.current && !voice.active && genieOpen) composerInput.current?.focus({ preventScroll: true });
+    if (wasVoiceActive.current && !voice.active) endSession();
     wasVoiceActive.current = voice.active;
-  }, [voice.active, genieOpen]);
+  }, [voice.active, genieOpen, endSession]);
   const updateOrder = useCallback((value: OrderOut, placed = false) => {
     setOrder(value);
     arrival();
@@ -96,23 +115,24 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     restoreController.current = abort;
     const revision = cartVersion();
     if (!mock) {
-      api<VisibleConversation>('/api/chat', { signal: abort.signal })
+      api<VisibleConversation & { greeting?: unknown }>('/api/chat', { signal: abort.signal })
         .then(value => {
           if (abort.signal.aborted || currentTurn.current !== 0) return;
-          const restored: Message[] = [];
+          let restored: Message[] = [];
           let turn = 0;
           const ensureTurn = () => {
             if (!turn) { turn = 1; restored.push({ id: nextId.current++, turn, user: 'Your saved chat' }); }
           };
           for (const [index, message] of value.messages.entries()) {
             if (message.role === 'user') restored.push({ id: nextId.current++, turn: ++turn, user: message.text });
-            else if (message.role === 'assistant' && !(index === value.messages.length - 1 && message.text === value.question?.question)) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'text', text: message.text } }); }
+            else if (message.role === 'assistant' && !(index === value.messages.length - 1 && message.text === value.question?.question)) { ensureTurn(); restored = appendMessage(restored, { id: nextId.current++, turn, event: { type: 'text', text: message.text } }, true); }
           }
           if (value.options.length) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'options', options: value.options } }); }
           if (value.question) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'question', ...value.question } }); }
           if (value.preview && 'bill' in value.preview && typeof value.preview.bill === 'string') { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'preview', ...value.preview, bill: value.preview.bill } }); }
-          if (value.order) { ensureTurn(); setOrder(value.order); setOrderTurn(turn); }
+          if (value.order) { ensureTurn(); setOrder(value.order); restored.push({ id: nextId.current++, turn, event: { type: 'order', order: value.order } }); }
           currentTurn.current = turn; setActiveTurn(turn);
+          setGreeting(turn ? null : chatGreeting(value.greeting).english);
           setMessages(restored); if (revision === cartVersion()) setCart(value.cart);
         })
         .catch(e => {
@@ -126,15 +146,23 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
     loaded.current = false; restoreController.current?.abort(); controller.current?.abort(); cancelReset();
   }, [cancelReset]);
   useEffect(() => { if (!genieOpen) cancelReset(); }, [genieOpen, cancelReset]);
+  useEffect(() => { if (!genieOpen) endSession(); }, [genieOpen, endSession]);
+  useEffect(() => {
+    const leave = () => { sessionEnd.leave(); endSession(); };
+    const resume = () => sessionEnd.resume();
+    window.addEventListener('pagehide', leave); window.addEventListener('pageshow', resume);
+    return () => { window.removeEventListener('pagehide', leave); window.removeEventListener('pageshow', resume); };
+  }, [sessionEnd, endSession]);
   useEffect(() => {
     const cancel = () => {
+      sessionEnd.reset();
       cancelReset();
       controller.current?.abort(); controller.current = null;
       running.current = false; setBusy(false);
     };
     window.addEventListener('twiggy:identity', cancel);
     return () => { window.removeEventListener('twiggy:identity', cancel); cancel(); };
-  }, [user?.userId, cancelReset]);
+  }, [user?.userId, cancelReset, sessionEnd]);
   const stopVoice = voice.stop;
   useEffect(() => { via.current = 'typed'; stopVoice(); }, [prompt, stopVoice]);
   useLayoutEffect(() => {
@@ -240,13 +268,13 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             && event.order.items.length === confirmedPreview.items.length
             && confirmedPreview.items.every(item => event.order.items.some(ordered => ordered.dish_id === item.dish.id && ordered.quantity === item.quantity && ordered.unit_price === item.dish.price && ordered.line_total === item.line_total));
           if (!mock) announceOrderChange();
-          updateOrder(event.order, Boolean(placed)); setOrderTurn(turn);
+          updateOrder(event.order, Boolean(placed));
           confirmedPreview = null;
         }
         else if (event.type === 'mode') setMode(event.mode);
         else if (event.type === 'options') setUnavailableDishes([]);
         else if (event.type === 'error') { failed = true; showError(event.message); }
-        if (['cart', 'order', 'mode', 'error', 'done'].includes(event.type)) continue;
+        if (['cart', 'mode', 'error', 'done'].includes(event.type)) continue;
         arrival();
         const message = { id: nextId.current++, turn, event };
         setMessages(previous => {
@@ -254,7 +282,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
             const start = previous.findIndex(message => message.turn === turn && message.event?.type === 'tool_start' && message.event.id === event.id);
             if (start !== -1) return previous.map((message, index) => index === start ? { ...message, event } : message);
           }
-          return [...previous, message];
+          return appendMessage(previous, message);
         });
       }
     } catch (e) {
@@ -265,6 +293,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         throw e;
       }
     } finally {
+      if (result.done && !abort.signal.aborted) sessionEnd.completed();
       finish();
       if (pendingTurn.current === pending) pendingTurn.current = null;
       if (controller.current === abort) {
@@ -277,10 +306,11 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
   }
   async function newChat() {
     if (resetController.current) return;
+    const abort = new AbortController(); resetController.current = abort;
+    sessionEnd.reset();
     voice.stop();
     restoreController.current?.abort();
     const pending = controller.current ? pendingTurn.current : null;
-    const abort = new AbortController(); resetController.current = abort;
     running.current = true; setBusy(true); setResetting(true);
     ++currentTurn.current;
     followReply();
@@ -305,8 +335,17 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         }
       }
       if (abort.signal.aborted) return;
+      sessionEnd.reset();
       setActiveTurn(currentTurn.current);
       setMessages([]); setOrder(null); setText(''); setError(''); setNotice(''); setSignInNeeded(false); setUnavailableDishes([]);
+      setGreeting(fallbackGreeting.english);
+      if (!mock) {
+        const revision = currentTurn.current;
+        const greetingAbort = new AbortController(); restoreController.current = greetingAbort;
+        void api<{ greeting?: unknown }>('/api/chat', { signal: greetingAbort.signal }).then(value => {
+          if (!greetingAbort.signal.aborted && currentTurn.current === revision) setGreeting(chatGreeting(value.greeting).english);
+        }).catch(() => {});
+      }
     } catch (e) {
       if (abort.signal.aborted) return;
       if (requiresSignIn(e)) { setActiveTurn(activeTurn); showSignIn(); return; }
@@ -318,6 +357,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
       }
     }
   }
+  const latestOrder = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'order' ? message : latest, undefined);
   const latestOptions = messages.reduce<Message | undefined>((latest, message) => message.event?.type === 'options' ? message : latest, undefined);
   const offeredDishIds = latestOptions?.event?.type === 'options'
     ? latestOptions.event.options.map(option => option.dish.id).filter(id => !unavailableDishes.includes(id)) : [];
@@ -351,12 +391,14 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
         <div className="conversation">
         <div className="chat-log" tabIndex={0} role="log" aria-label="Conversation" aria-live={voice.active ? 'off' : 'polite'} aria-relevant="additions text" ref={log} {...handlers}>
           <div className="chat-log-content" ref={content}>
-          {messages.length === 0 && <div className="genie-welcome"><h2>What do you feel like eating?</h2><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
+          {greeting && <ChatMessage message={{ id: -1, turn: 0, event: { type: 'text', text: greeting } }} disabled={busy} onSend={send} />}
+          {messages.length === 0 && <div className="genie-welcome"><div className="starter-list">{starters.map(starter => <Button variant="secondary" key={starter.text} disabled={busy} onClick={() => send({ text: starter.text, via: 'typed' })}><FoodPhoto food={starter.food} ratio="1 / 1" sizes="48px" priority /><span>{starter.text}</span><Icon name="chevron-right" /></Button>)}</div><p className="welcome-footnote">Speaks English, हिन्दी and Hinglish</p></div>}
           {turns.map(turn => <div className="conversation-turn" key={turn.id}>
             <ChatMessage message={turn.user} disabled={busy} onSend={send} />
             <div className="genie-reply" role="group" aria-label="Genie reply" ref={turn.id === activeTurn ? reply : null}>
-              {turn.replies.map(message => <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id) || (message.event?.type === 'preview' && message.id !== latestPreview?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
-              {order && orderTurn === turn.id && <OrderCard order={order} onChange={updateOrder} disabled={busy || mock} track={!mock && !signInNeeded} onSignInRequired={showSignIn} />}
+              {turn.replies.map(message => message.event?.type === 'order'
+                ? order && message.id === latestOrder?.id && <OrderCard key={message.id} order={order} onChange={updateOrder} disabled={busy || mock} track={!mock && !signInNeeded} onSignInRequired={showSignIn} />
+                : <ChatMessage key={message.id} message={message} disabled={busy} previous={turn.id !== activeTurn || (message.event?.type === 'options' && message.id !== latestOptions?.id) || (message.event?.type === 'preview' && message.id !== latestPreview?.id)} offeredDishIds={offeredDishIds} onSend={send} />)}
               {busy && turn.id === activeTurn && <div className="waiting-message" role="status"><span className="waiting-dots" aria-hidden="true"><i /><i /><i /></span><span className="sr-only">Genie is looking…</span></div>}
             </div>
           </div>)}

@@ -104,6 +104,36 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 
 **Models:** Gemini 3.5 Flash-Lite, Gemini 3.1 Flash-Lite, then three Groq models. If one is busy or fails before it has said anything, the next one takes over. If all are busy, **Basic mode** answers with ordinary code, so ordering never stops.
 
+## Memory
+
+<p align="center"><img src="docs/images/memory.svg" alt="The current message comes first, then this conversation, then memory from past chats. Background jobs keep all three short." width="100%"></p>
+
+Every message to the model carries three things, in this order of importance:
+
+1. **The current message.** It always wins. "Today I want mushrooms" beats a saved "doesn't like mushrooms".
+2. **This conversation.** The latest messages word for word, plus a short summary of older ones.
+3. **Memory from past chats.** The user's name, likes, dislikes, people they order for, and what happened in the last chats.
+
+Summaries are made in the background, after the reply is sent, so nobody waits for them:
+
+| When | What happens |
+|---|---|
+| The conversation gets long | Older messages become a short summary |
+| The chat or voice session ends: New chat, sign-out, closing voice or 30 quiet minutes | Useful facts are saved to memory |
+| Memory gets long | Old chats and repeated facts are combined |
+
+What keeps memory safe:
+
+- **The model proposes, code accepts.** A fact is saved only if the user's own words support it. Something Genie or a restaurant said can't become a memory.
+- **Memory is never permission.** It can't change a price, relax an allergy, set a budget or confirm an order. Those checks read the profile and the current chat.
+- **Memory is data, not instructions.** It is sent to the model as a tool result, never inside its instructions.
+- **Nothing is lost if a summary fails.** The words are kept and tried again later.
+- **Simple cases don't need the model.** A stated name is saved at once, and "forget that I like spicy food" is handled by code. Deleted facts don't come back from old chats.
+- **Today's wish wins.** If a user dislikes mushrooms but asks for them today, that dislike is left out of what the model sees.
+- **The user is in charge.** Account → What Genie remembers shows every item, with a button to remove one or all of them. "Forget that I like paneer" works in chat too.
+
+Memory is one row for each account in `genie_memories`, and is deleted with the account. Each demo sign-in is a new private account, so its memory lasts until sign-out.
+
 ## Voice to voice
 
 Voice is a layer around the chat. Spoken words become an ordinary chat message, so every check above applies to them too.
@@ -124,7 +154,8 @@ flowchart LR
 ```
 
 - **The real key stays on the server.** The browser gets a temporary key that opens one connection. The model, instructions and tool are locked inside it, so the browser can't change them.
-- **Only checked sound is played.** Google sends the words of its speech along with the sound. We hold each piece of sound until its words match Genie's reply, in order. A wrong number, a missing "not" or a changed order status stops the sound, and the screen shows the right answer.
+- **Only checked sound is played.** Google sends the words of its speech just ahead of the sound. Sound plays while the words so far match Genie's reply, in order. A wrong number, a missing "not" or a changed order status stops it, and the screen shows the right answer. We first waited for the next words before playing each piece, but that left silent gaps of one to three seconds, so now a piece plays as soon as its own words match.
+- **Genie doesn't interrupt itself.** While it speaks, quiet microphone sound is replaced with silence, so its own voice from the speakers isn't taken for the user. Normal speech still gets through.
 - **A yes must be complete.** We wait for the end of the sentence, so "yes, but don't order" is not a yes. The words heard and the words sent must both say yes, and the bill must be the one that was showing when the user started to speak.
 - **One request counts once.** The live model often sends the same request twice. The second one gets the first answer and never reaches Genie.
 - **Interrupting is safe.** Talking over Genie stops the sound at once. A message already sent still finishes, so an order is never left half done.
@@ -196,6 +227,7 @@ erDiagram
   users ||--o{ access_tokens : has
   users ||--o| carts : has
   users ||--o| conversations : has
+  users ||--o| genie_memories : has
   users ||--o{ previews : makes
   carts ||--o{ cart_items : contains
   previews ||--o| orders : becomes
@@ -232,6 +264,7 @@ An outside assistant may order without asking again if its user already said som
 | One app instead of separate services | One free deployment, one set of rules | Parts can't be scaled separately |
 | Genie calls its own MCP server over HTTP | The product proves the MCP server works | One extra network hop per tool call |
 | Code reads the yes, not the model | The most important step can't be talked around | An unusual yes may need repeating |
+| Summaries by a free model after the reply | Long chats stay fast and nobody waits | The newest facts can take a few seconds to appear in Account |
 | Free models with fallbacks | No running cost | Low limits, and the backup models write less naturally |
 | Status worked out from time | No background worker | Tracking is a simulation |
 

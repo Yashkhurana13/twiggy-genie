@@ -2,6 +2,7 @@ import dishData from '../../data/dishes.json';
 import restaurantData from '../../data/restaurants.json';
 import { hindiBudgetPattern } from './limits';
 import { normaliseDigits } from './sanitise';
+import { categoryAliases, foodCategory } from '@/core/food-categories';
 
 export function words(text: string): string[] {
   return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
@@ -25,6 +26,7 @@ const qualifiers = new Set('veg nonveg vegetarian vegan jain light mild spicy ho
 
 /** An unknown phrase containing one food word is still an unknown name. */
 export function knownSearchName(text: string): boolean {
+  if (foodCategory(text)) return true;
   const name = normalName(text);
   if (catalogueNames.some(full => full.includes(name))) return true;
   const tokens = nameWords(text);
@@ -40,6 +42,7 @@ const sentenceWords = new Set(`
   will like need feel feeling hungry hunger eat eating to and it this that the a an
   get give show find search suggest recommend order ordering from some something anything
   food foods meal meals breakfast brunch lunch dinner supper snack snacks tiffin please
+  dish dishes item items wali डिश डिशें remember forget yaad rakhna याद रखना
   hello hi thanks good great nice tasty best top places place restaurants restaurant nearby
   cheap cheaper cheapest quick quickly fast light tonight today now family for of at on
   spicy mild very not less teekha teekhi teekhe tikha tikhi halka halki kuch meetha
@@ -58,6 +61,7 @@ const sentenceWords = new Set(`
   में मैं बहुत भूखा भूखी क्या सकते सकता ऐसा जो मिल
 `.trim().split(/\s+/u));
 const completeNames = [...new Set([
+  ...categoryAliases,
   ...dishData.flatMap(({ name }) => [name, name.replace(/\s*\([^)]*\)\s*$/, '')]),
   ...restaurantData.map(({ name }) => name), ...restaurantData.map(({ cuisine }) => cuisine),
 ])].sort((a, b) => b.length - a.length);
@@ -65,9 +69,18 @@ const completeNamePattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${completeNa
   name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')).join('|')})(?![\\p{L}\\p{M}\\p{N}])`, 'giu');
 
 /** Strip sentence scaffolding, protecting whole catalogue names before removing any words. */
+export function foodRequestText(text: string): string {
+  if (/\b(?:remember|forget|yaad|hate|dislike|love|like|pasand)\b|(?<![\p{L}\p{M}])(?:याद|पसंद)(?![\p{L}\p{M}])/iu.test(text)) {
+    const clauses = text.split(/[,;.!?।]|\b(?:and|but|aur|lekin)\b|और|लेकिन/iu);
+    const request = clauses.filter(clause => /\b(?:show|find|search|get|suggest|recommend|dikhao|dikha|chahiye|mangwao)\b|दिखा|चाहिए|खोजो/iu.test(clause)).at(-1);
+    if (request) return request.trim();
+    if (/^\s*(?:remember|forget|yaad rakhna|याद रखना)/iu.test(text)) return '';
+  }
+  return text;
+}
 export function readFoodQuery(text: string, cuisine?: string, diet?: string): string | undefined {
   const names: string[] = [];
-  let query = normaliseDigits(text).replace(completeNamePattern, name => {
+  let query = normaliseDigits(foodRequestText(text)).replace(completeNamePattern, name => {
     names.push(name);
     return String.fromCharCode(0xe000 + names.length - 1);
   });
@@ -82,7 +95,8 @@ export function readFoodQuery(text: string, cuisine?: string, diet?: string): st
   if (diet) query = query.replace(/\b(?:vegetarian|pure veg|veg|jain)\b|शाकाहारी/gu, ' ');
   if (cuisine && cuisine !== 'Biryani') {
     query = query.replaceAll(cuisine.toLowerCase(), ' ');
-    for (let i = 0; i < names.length; i++) if (names[i].toLowerCase() === cuisine.toLowerCase()) names[i] = '';
+    for (let i = 0; i < names.length; i++) if (names[i].toLowerCase() === cuisine.toLowerCase()
+      || (cuisine === 'Desserts' && foodCategory(names[i]) === 'desserts')) names[i] = '';
   }
   query = query.replace(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}]+)?/gu,
     word => sentenceWords.has(word.toLowerCase().replaceAll('’', "'")) ? ' ' : word);

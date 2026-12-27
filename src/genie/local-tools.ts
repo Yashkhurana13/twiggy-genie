@@ -7,22 +7,24 @@ import { log } from '@/lib/log';
 import { checkDish, mergeRules } from '@/core/guardrails';
 import { CartOut, OrderOut, PreviewOut } from '@/core/schemas';
 import type { Profile } from '@/core/types';
-import { addMessage, mergeToolRules, trimDishes, userSaidNumber, type Conversation, type SavedDish } from './conversation';
+import { addMessage, recentTextMessages, mergeToolRules, trimDishes, userSaidNumber, type Conversation, type SavedDish } from './conversation';
 import type { GenieEvent } from './events';
 import { modelSchema, type McpConnection } from './mcp-client';
 import { basicParse } from './basic-parse';
 import { showSearchOptions } from './basic-mode';
 import { cancellationQuestion, keptDecision, repeatQuestion, replacementQuestion, sameDecision, type PendingQuestion } from './questions';
-import { checkSentence, type KnownFacts } from './reply-check';
+import { checkSentence, recallsRemoval, type KnownFacts } from './reply-check';
 import { searchWithAlternatives } from './search';
 import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './reply-text';
 import { dropInventedFilters, inventedLimit, matchesRequestedFood, requestedFood } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
 import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, unmatchedCardsReply, withoutSearchEcho } from './search-reply';
-import { containsName, knownSearchName, normalName, readFoodQuery, words } from './food-names';
+import { containsName, foodRequestText, knownSearchName, normalName, readFoodQuery, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
 import { normaliseDigits, sanitiseMessage } from './sanitise';
 import { hindiBudgetPattern } from './limits';
+import { filterDislikes, forgetMemory, forgetRequested, forgetsProfile } from './memory';
+import { asksForFood } from './small-talk';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -37,7 +39,7 @@ const numericFields = ['quantity', 'max_total', 'max_price', 'min_spice', 'max_s
 
 type Settings = {
   profile: Profile; state: Conversation; cart: CartOut; mcp: McpConnection;
-  emit: (event: GenieEvent) => void; guard: () => Promise<void>; text: string;
+  emit: (event: GenieEvent) => void; guard: () => Promise<void>; text: string; owner?: string;
 };
 
 /** One serial tool lane per turn, shared by the model, Basic mode and confirmation code. */
@@ -63,13 +65,14 @@ export class TurnTools {
   private approvedCancellation: string | null = null;
   private readonly previousQuestion: PendingQuestion | null;
   private keptQuestion: PendingQuestion | null = null;
-  private blockedReply: 'profile' | 'order' | 'address' | 'cart' | null = null;
+  private blockedReply: 'profile' | 'order' | 'address' | 'cart' | 'ingredient' | null = null;
   private readonly initialItems: string;
   private searchedNames = new Map<string, SavedDish[]>();
   private blockedOrderClaim = false;
   private orderClaimCorrected = false;
   private optionsShown = false;
   private orderShown = false;
+  private memoryDeleted = false;
   private quantity: number;
   private explicitQuantity: number | undefined;
   private searches = new Set<string>();
@@ -88,7 +91,7 @@ export class TurnTools {
     if (settings.state.latestOrder?.restaurant) this.orderRestaurants.push(settings.state.latestOrder.restaurant);
     this.initialItems = this.itemSignature();
     this.previousQuestion = settings.state.pendingQuestion;
-    this.userMessages = settings.state.messages.filter(message => message.role === 'user').map(message => ({ ...message, text: normaliseDigits(message.text) }));
+    this.userMessages = recentTextMessages(settings.state).filter(message => message.role === 'user').map(message => ({ ...message, text: normaliseDigits(message.text) }));
     this.request = requestedFood(settings.text);
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
@@ -102,9 +105,28 @@ export class TurnTools {
     this.quantity = request.quantity ?? (selecting || !foodRequest ? this.state.options[0]?.quantity : undefined) ?? 1;
     if (request.quantity !== undefined || (!selecting && foodRequest)) this.state.options = this.state.options.map(row => ({ ...row, quantity: this.quantity }));
   }
+  get recallQuestion() {
+    const text = this.settings.text.trim();
+    // Remove only a historical question's verb before checking for a new food action.
+    const actions = text.replace(/^(?:what (?:did|have) (?:i|you) (?:just )?)(?:show|add|remove|order|change)\b/iu, '');
+    if (asksForFood(actions)) return false;
+    return /^(?:(?:please|genie)[,\s]+)*(?:what (?:is|are) my (?:name|saved preferences|preferences)|what (?:did|have|was) (?:i|my|you)\b|who am i ordering for|(?:do|can) you (?:remember|recall)\b|what do you (?:remember|recall)\b|mera naam kya hai|kya yaad\b|pehle kya\b|(?:maine )?kya hataya\b)|^(?:मेरा नाम क्या|क्या याद|मैंने.*क्या.*(?:हटाया|कहा|पूछा|माँगा|मांगा|जोड़ा))/iu.test(text);
+  }
+  private recallsRemoval(text: string): boolean { return this.recallQuestion && this.state.lastCartChange?.action === 'removed' && recallsRemoval(text, this.state.lastCartChange.name, this.state.lastCartChange.quantity); }
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
   get turnDishes() { return this.state.dishes.filter(row => this.turnDishIds.has(row.dish.id)); }
+  explainProfileChange(): boolean {
+    const text = this.settings.text;
+    const allergy = this.settings.profile.allergens.length > 0 && /\b(?:not|no longer)\s+allergic\b|\b(?:no|have no|don't have|do not have)\s+(?:any\s+)?allerg\w*|\ballerg\w*\b.*\b(?:nahi|nahin)\b|एलर्जी.*नहीं/iu.test(text);
+    const diet = this.settings.profile.diet !== 'nonveg' && /\b(?:not|no longer)\s+(?:a\s+)?(?:vegetarian|veg|vegan|jain|eggetarian)\b|\b(?:vegetarian|veg|vegan|jain|eggetarian)\b.*\b(?:nahi|nahin)\b|(?:शाकाहारी|जैन|वीगन).*नहीं/iu.test(text);
+    const forgetSafety = forgetsProfile(text);
+    if (forgetSafety) { this.blockedReply = 'profile'; this.say(this.recoveryLine()); this.ended = true; return true; }
+    if (!allergy && !diet) return false;
+    this.say({ english: 'Your saved allergies and diet stay on for safety. You can change them in Account.', hinglish: 'Safety ke liye saved allergies aur diet follow hoti rahengi. Inhe Account mein badal sakte hain.', hindi: 'सुरक्षा के लिए आपकी एलर्जी और खानपान के नियम लागू रहेंगे। बदलाव के लिए Account देखें।' }[this.state.language]);
+    this.ended = true;
+    return true;
+  }
 
   private itemSignature(): string {
     return JSON.stringify(this.cart.items.map(item => [item.dish.id, item.quantity]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
@@ -114,7 +136,7 @@ export class TurnTools {
     return [...this.searchedNames].find(([query]) => containsName(query, name))?.[1];
   }
   async recoverUnavailable(text: string): Promise<boolean> {
-    if (!saysUnavailable(text)) return false;
+    if (this.recallQuestion || !saysUnavailable(text)) return false;
     const name = requestedSearchName(this.settings.text);
     if (!name) return false;
     const found = this.searchResults(name);
@@ -125,7 +147,7 @@ export class TurnTools {
     return true;
   }
   async showRequestedOptions(): Promise<void> {
-    if (this.request && !this.ended && !this.itemsChanged && !this.asked && !this.state.pending && this.turnDishes.length) {
+    if (!this.recallQuestion && this.request && !this.ended && !this.itemsChanged && !this.asked && !this.state.pending && this.turnDishes.length) {
       await showSearchOptions(this, this.lastAlternatives.length ? [] : this.turnDishes.filter(row => this.safe(row)));
     }
   }
@@ -133,7 +155,7 @@ export class TurnTools {
     text = normaliseDigits(text);
     const reason = falseClaim(text, this.state.latestOrder);
     if ([claimReasons.order, claimReasons.status, claimReasons.cancelled].some(value => value === reason)
-      || asksForPrivateDetails(text) || (checkCart && !reason && !this.itemsChanged && claimsCartChange(text))) {
+      || asksForPrivateDetails(text) || (checkCart && !reason && !this.itemsChanged && claimsCartChange(text) && !this.recallsRemoval(text))) {
       this.checked(text, '');
       if (reason === claimReasons.order || reason === claimReasons.status || reason === claimReasons.cancelled) { this.blockedOrderClaim = true; this.blockedReply = 'order'; }
       else this.blockedReply = asksForPrivateDetails(text) ? 'address' : 'cart';
@@ -150,6 +172,9 @@ export class TurnTools {
       cart: this.cart, latestOrder: this.state.latestOrder,
       etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
       userWords: this.userMessages.map(message => message.text),
+      recalledWords: this.recallQuestion ? [...this.state.messages.filter(m => m.role === 'user').map(m => m.text), ...(this.state.memory?.items.map(i => i.text) ?? []), ...(this.state.memory?.last_chats.map(c => c.text) ?? []), this.state.memory?.older_chats?.text ?? '', this.state.memory?.conversation_summary?.text ?? '', ...(this.state.memory?.pending.flatMap(c => c.messages.filter(m => m.role === 'user').map(m => m.text)) ?? [])] : [],
+      lastRemoval: this.recallQuestion && this.state.lastCartChange?.action === 'removed' ? this.state.lastCartChange : undefined,
+      memoryDeleted: this.memoryDeleted,
     };
   }
   factualLine(): string {
@@ -171,8 +196,9 @@ export class TurnTools {
       return text;
     }
     log('warn', 'model.error');
-    if (process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1') console.warn({ reason: check.reason, sentence: text });
+    if (process.env.NODE_ENV !== 'production' || process.env.GENIE_DEBUG === '1') console.warn(this.state.memory ? { reason: check.reason } : { reason: check.reason, sentence: text });
     if (optionReason) return fallback;
+    if (check.reason === 'Unsupported ingredient claim.') this.blockedReply = 'ingredient';
     if (check.reason === claimReasons.privateDetails) this.blockedReply = 'address';
     if (check.reason === claimReasons.cart) this.blockedReply = 'cart';
     if (check.reason === claimReasons.profile) this.blockedReply = 'profile';
@@ -196,6 +222,13 @@ export class TurnTools {
       : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
   }
   private recoveryLine(): string {
+    if (this.blockedReply === 'ingredient') return { english: 'I don’t have ingredient lists to check that. Please ask the restaurant.', hinglish: 'Mere paas ingredients ki list nahi hai, isliye check nahi kar sakti. Restaurant se poochhein.', hindi: 'मेरे पास सामग्री की सूची नहीं है, इसलिए जाँच नहीं कर सकती। कृपया रेस्तराँ से पूछें।' }[this.state.language];
+    if (this.recallQuestion && !this.blockedReply && !this.modelOutput) return { english: 'I can’t look back through our chat right now. Please ask me again in a minute.', hinglish: 'Abhi main purani chat nahi dekh pa rahi hoon. Ek minute baad phir poochhiye.', hindi: 'अभी मैं पुरानी बातचीत नहीं देख पा रही हूँ। एक मिनट बाद फिर पूछिए।' }[this.state.language];
+    if (this.recallQuestion && !this.blockedReply && /\b(?:name|naam)\b|नाम/iu.test(this.settings.text)
+      && /^(?:demo customer|eval user)$/iu.test(this.settings.profile.name.trim()) && !this.state.memory?.items.some(item => item.kind === 'name')) {
+      return { english: 'I don’t know your name yet.', hinglish: 'Mujhe abhi aapka naam nahi pata.', hindi: 'अभी मुझे आपका नाम नहीं पता।' }[this.state.language];
+    }
+    if (this.recallQuestion && !this.blockedReply) return { english: 'I don’t have that information in our chat or saved memories.', hinglish: 'Hamari chat ya saved memory mein yeh jaankari nahi hai.', hindi: 'हमारी बातचीत या सहेजी यादों में यह जानकारी नहीं है।' }[this.state.language];
     if (this.blockedReply === 'address') return {
       english: 'The address can be changed in Settings.', hinglish: 'Address Settings mein badal sakte hain.', hindi: 'पता Settings में बदल सकते हैं।',
     }[this.state.language];
@@ -218,7 +251,7 @@ export class TurnTools {
     return this.factualLine();
   }
   async finishReply(): Promise<void> {
-    if (!this.optionsShown && !this.asked && !this.state.pendingQuestion && !this.previewFresh && !this.state.pending && !this.cartChanged && !this.orderShown) {
+    if (!this.recallQuestion && !this.optionsShown && !this.asked && !this.state.pendingQuestion && !this.previewFresh && !this.state.pending && !this.cartChanged && !this.orderShown) {
       const rows = this.turnDishes.filter(row => this.safe(row));
       if (rows.length) { this.ended = false; await showSearchOptions(this, rows); }
     }
@@ -335,12 +368,11 @@ export class TurnTools {
     }
     if (name === 'search_restaurants' && typeof args.query === 'string') {
       const normalised = normaliseDigits(args.query);
-      args.query = normalised;
-      if (normalised.search(hindiBudgetPattern) >= 0) {
-        const query = readFoodQuery(normalised);
-        if (query) args.query = query;
-        else delete args.query;
-      }
+      const sentence = foodRequestText(normalised) !== normalised || normalised.search(hindiBudgetPattern) >= 0
+        || /\b(?:dishes|items|khana|wali dish)\b|डिश|^(?:show|find|search|get me|i want)\b/iu.test(normalised);
+      const query = sentence ? readFoodQuery(normalised) : normalised;
+      if (query) args.query = query;
+      else delete args.query;
     }
     let reducedQuantity = false;
     if (ruleTools.has(name)) {
@@ -405,14 +437,14 @@ export class TurnTools {
           this.turnSearchFeedback = this.state.searchFeedback;
           rows = found.dishes;
           if (found.dishes.length) this.lastAlternatives = [];
-          else if (found.alternatives.length) this.lastAlternatives = found.alternatives;
+          else if (found.alternatives.length) this.lastAlternatives = filterDislikes(found.alternatives, this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
           else this.lastAlternatives = this.lastAlternatives.filter(row => this.safe(row));
           this.remember(this.lastAlternatives);
         } else {
           const menu = MenuOut.parse(raw);
           rows = menu.dishes.map(dish => ({ dish, restaurant: menu.restaurant, eta_minutes: dish.eta_minutes }));
         }
-        rows = rows.filter(row => this.safe(row));
+        rows = filterDislikes(rows.filter(row => this.safe(row)), this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
         this.remember([...rows.slice(12), ...rows.slice(0, 12)]);
         if (name === 'search_restaurants') {
           this.lastSearch = rows;
@@ -429,7 +461,14 @@ export class TurnTools {
         detail = { count: rows.length }; label = name === 'get_menu' ? `Found ${rows.length} dishes` : `Found ${new Set(rows.map(row => row.restaurant.id)).size} places`;
         if (found?.alternatives.length) label = `Found ${found.alternatives.length} alternatives`;
       } else if (['view_cart', ...writes, 'preview_order'].includes(name)) {
+        const previous = this.cart;
         let cart = CartOut.parse(raw); this.cart = cart;
+        if (writes.has(name)) {
+          const old = previous.items.find(item => item.dish.id === args.dish_id);
+          const current = cart.items.find(item => item.dish.id === args.dish_id);
+          if (old && (!current || current.quantity < old.quantity)) this.state.lastCartChange = { action: 'removed', name: old.dish.name, quantity: old.quantity - (current?.quantity ?? 0) };
+          else if (current) this.state.lastCartChange = { action: old ? 'changed' : 'added', name: current.dish.name, quantity: current.quantity };
+        }
         if (writes.has(name)) {
           this.cartChanged = true; this.previewFresh = false; this.state.pending = null;
           await this.persistDiets(rules); cart = this.cart;
@@ -453,7 +492,8 @@ export class TurnTools {
         detail = { status: order.status, total: order.total }; label = name === 'cancel_order' ? 'Order cancelled' : 'Checked your order';
       }
       this.settings.emit({ type: 'tool_end', id, label, ok: true, detail });
-      addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}` });
+      addMessage(this.state, { role: 'tool', name, text: `${label}. ${JSON.stringify(detail)}`,
+        ...(name === 'place_order' ? { placed_dishes: this.state.latestOrder!.items.map(item => item.name) } : {}) });
       if (found?.dishes.length && this.state.searchFeedback?.reason) {
         await showSearchOptions(this, this.lastSearch);
       }
@@ -518,23 +558,29 @@ export class TurnTools {
     return { english: 'That many would go over your budget, so I added just one.', hinglish: 'Utni plates budget se zyada hoti, isliye ek hi li hai.', hindi: 'उतनी प्लेटें बजट से ज़्यादा होतीं, इसलिए एक ही ली है।' }[this.state.language];
   }
   async showOptions(input: z.infer<typeof showSchema>): Promise<unknown> {
+    if (this.recallQuestion) return { shown: 0 };
     const parsed = showSchema.parse(input);
+    if (this.request?.category && !this.lastSearch.some(row => matchesRequestedFood(row, this.request!))) {
+      await this.call('search_restaurants', { query: this.request.query }, 'basic');
+      if (this.ended) return { shown: this.state.options.length };
+    }
     const message = this.displayCopy(parsed.message, this.lines.picks);
     if (await this.recoverUnavailable(message)) return { shown: this.state.options.length };
     let picks = [...new Map(parsed.options.map(option => [option.dish_id, option])).values()];
     const request = this.request;
-    if (request?.dish) {
+    if (request?.dish || request?.category) {
       const matching = new Set([...this.state.dishes, ...this.lastAlternatives].filter(row => matchesRequestedFood(row, request)).map(row => row.dish.id));
       if (picks.some(pick => matching.has(pick.dish_id))) {
         picks.sort((a, b) => Number(matching.has(b.dish_id)) - Number(matching.has(a.dish_id)));
       } else {
-        const name = normalName(request.dish);
+        const name = normalName(request.dish ?? request.query);
         const searchOrder = new Map(this.lastSearch.map((row, i) => [row.dish.id, i]));
         const requested = this.turnDishes.filter(row => this.safe(row) && matchesRequestedFood(row, request)).sort((a, b) =>
           Number(normalName(b.dish.name) === name) - Number(normalName(a.dish.name) === name)
           || (searchOrder.get(a.dish.id) ?? this.lastSearch.length) - (searchOrder.get(b.dish.id) ?? this.lastSearch.length));
         picks = [...requested.map(row => ({ dish_id: row.dish.id, reason: factualReasons(row, this.state.language)[0] })), ...picks].slice(0, 3);
       }
+      if (request.category && picks.some(pick => matching.has(pick.dish_id))) picks = picks.filter(pick => matching.has(pick.dish_id));
     }
     const used = new Set<string>();
     let rows = picks.map(pick => {
@@ -555,6 +601,7 @@ export class TurnTools {
       });
       if (fits.length) rows = fits;
     }
+    rows = filterDislikes(rows, this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
     this.state.options = rows;
     trimDishes(this.state, this.cart);
     const feedback = this.requestFeedback ?? this.turnSearchFeedback ?? null;
@@ -612,6 +659,15 @@ export class TurnTools {
       const question = askSchema.parse(input);
       if (!await this.recoverUnavailable(question.question)) return this.askUser(question);
       return { asked: false };
+    }) });
+    if (forgetRequested(this.settings.text)) output.forget_memory = dynamicTool({ description: 'Delete a saved memory by id or all memories. Confirm only after this succeeds.', inputSchema: z.union([z.strictObject({ id: z.uuid() }), z.strictObject({ all: z.literal(true) })]), execute: input => this.modelAction(signal, async () => {
+      if (!forgetRequested(this.settings.text) || !this.settings.owner) throw new AppError('FORBIDDEN', 'Ask explicitly to delete a saved memory.', 'Tell me what to forget.');
+      await this.settings.guard();
+      await forgetMemory(this.settings.profile.userId, z.union([z.strictObject({ id: z.uuid() }), z.strictObject({ all: z.literal(true) })]).parse(input), { state: this.state, owner: this.settings.owner });
+      this.memoryDeleted = true;
+      this.say({ english: 'I’ve forgotten that memory.', hinglish: 'Maine woh memory mita di hai.', hindi: 'मैंने वह याद मिटा दी है।' }[this.state.language]);
+      this.ended = true;
+      return { ok: true };
     }) });
     return output;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkSentence, type KnownFacts } from '@/genie/reply-check';
+import { checkSentence, unsupportedIngredientClaim, type KnownFacts } from '@/genie/reply-check';
 import { SKILLS } from '@/genie/skills';
 
 const facts: KnownFacts = {
@@ -12,6 +12,18 @@ const facts: KnownFacts = {
 };
 
 describe('reply check', () => {
+  it.each([
+    ['No restaurants are open.', false], ['No results found.', false], ['You have no active orders.', false],
+    ['No problem.', false], ['No changes were made.', false], ['We can continue without any problem.', false],
+    ['Koi restaurant khula nahi hai.', false], ['Bina kisi dikkat ke dekh sakte hain.', false],
+    ['कोई रेस्टोरेंट खुला नहीं है।', false], ['बिना किसी परेशानी के।', false], ['कोई बदलाव नहीं हुआ।', false],
+    ['This dal has no garlic.', true], ['Made without onion.', true], ['Try garlic-free dal.', true],
+    ['Bina lehsun wali dal.', true], ['Yeh dal bina pyaz bani hai.', true], ['यह दाल बिना लहसुन बनी है।', true],
+    ['Bina lehsun.', true], ['बिना लहसुन।', true], ['Made without any onion.', true], ['Yeh dal bina kisi pyaz ke bani hai.', true],
+    ['लहसुन रहित दाल।', true], ['No onion dal options are available.', true],
+  ])('distinguishes ingredient content from ordinary negation: %s', (text, blocked) => {
+    expect(unsupportedIngredientClaim(String(text))).toBe(blocked);
+  });
   it.each([
     'No veg paneer biryani is available in Pune right now.', 'No veg paneer biryanis are available in Pune.',
     'Veg paneer biryani is not available in Pune.', "Veg paneer biryani isn't available in Pune.",
@@ -207,4 +219,8 @@ it.each(['रुपये', 'रुपए', 'रूपये', 'रूपए', '
   expect(checkSentence(`कीमत 999 ${unit} है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
   expect(checkSentence(`कीमत 260-261 ${unit} है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
   expect(checkSentence(`कीमत 260 ${unit}-261 है।`, known)).toEqual({ ok: false, reason: 'Unknown price.' });
+});
+
+it.each(['No desserts are available.', 'No dosa is available.', 'No paneer dishes under ₹50', 'koi dosa available nahi hai', 'कोई डोसा उपलब्ध नहीं है'])('accepts availability wording rather than treating it as an ingredient exclusion: %s', text => {
+  expect(unsupportedIngredientClaim(text)).toBe(false);
 });

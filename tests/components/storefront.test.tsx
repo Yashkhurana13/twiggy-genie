@@ -242,9 +242,9 @@ describe('Genie in the page frame', () => {
     await startTurn(); await emit({ type: 'text', text: 'First sentence.' });
     fireEvent.click(screen.getByRole('button', { name: 'Close Genie' }));
     fireEvent.click(screen.getByRole('button', { name: 'Go to restaurant' }));
-    await emit({ type: 'text', text: 'Reply completed while closed.' }, { type: 'done' });
+    await emit({ type: 'text', text: ' Reply completed while closed.' }, { type: 'done' });
     fireEvent.click(screen.getByRole('button', { name: 'Ask Genie' }));
-    expect(screen.getByText('First sentence.')).toBeTruthy(); expect(screen.getByText('Reply completed while closed.')).toBeTruthy();
+    expect(screen.getByText('First sentence. Reply completed while closed.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Message Genie'), { target: { value: 'My unsent draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Close Genie' }));
     fireEvent.click(screen.getByRole('button', { name: 'Go to restaurant' }));

@@ -23,11 +23,12 @@ import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
 import { safeSearchFeedback } from './search-reply';
+import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession, forgetMemory, forgetRequested, forgetAllRequested, forgetTargets, forgetsProfile, rememberNameLocked } from './memory';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
 // Injectable by server-side callers only. HTTP bodies cannot choose a model or an origin.
-export type TurnEnvironment = { origin: string; ip?: string; signal?: AbortSignal; model?: LanguageModel };
+export type TurnEnvironment = { origin: string; ip?: string; signal?: AbortSignal; model?: LanguageModel; onMemoryPending?: () => void };
 let router: ReturnType<typeof createRouter> | undefined;
 function defaultModel() { return router ??= createRouter(defaultCandidates(process.env)); }
 
@@ -93,7 +94,13 @@ async function reserveAi(userId: string, ip: string) {
 
 async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, send: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const events: GenieEvent[] = [];
-  const emit = (event: GenieEvent) => { events.push(event); send(event); };
+  const emit = (event: GenieEvent) => {
+    if (event.type === 'text') {
+      const previous = events.filter(e => e.type === 'text').at(-1);
+      event = { ...event, text: (previous && previous.text.trim() ? ' ' : '') + event.text.trim() };
+    }
+    events.push(event); send(event);
+  };
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
   const confirmationInput = { ...input };
@@ -102,6 +109,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
   let tools: TurnTools | undefined;
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined;
   try {
+    state.memory = await readMemory(profile.userId);
+    if (idleSession(state)) await closeSessionLocked(profile.userId, owner, state, { idle: true });
+    if (memoryWorkPending(state.memory)) env.onMemoryPending?.();
     const secret = state.pending?.preview.confirmation_id;
     if (secret) input.text = input.text.replaceAll(secret, '[confirmation]');
     for (const bill of [state.pending?.bill, input.bill]) {
@@ -110,6 +120,26 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     const vegan = readTurnRules(state, input.text);
     state.language = detectLanguage(input.text, state.language);
     addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
+    await rememberNameLocked(profile.userId, input.text, { state, owner });
+    const safetyForget = forgetsProfile(input.text);
+    if (forgetRequested(input.text) && !safetyForget) {
+      const continuation = /(?:\s+(?:and|aur|और)\s+|[,;]\s*)(?=(?:show|find|search|order|add|give|recommend|suggest|dikhao|दिखा|खोजो|मंगवा)\b|दिखा|खोजो|मंगवा)/iu.exec(input.text);
+      const request = continuation ? input.text.slice(0, continuation.index) : input.text;
+      const all = forgetAllRequested(request);
+      const items = forgetTargets(state.memory.items, request);
+      if (all) await forgetMemory(profile.userId, { all: true }, { state, owner });
+      else for (const item of items) await forgetMemory(profile.userId, { id: item.id }, { state, owner });
+      const what = items.map(item => item.kind === 'like' ? `that you like ${item.text}` : item.kind === 'dislike' ? `that you dislike ${item.text}` : item.kind === 'name' ? 'your name' : item.text).join(' and ');
+      const deleted = all || items.length > 0;
+      const reply = {
+        english: deleted ? all ? "Done. I've forgotten everything saved about you." : `Done. I've forgotten ${what}.` : 'Nothing like that is saved.',
+        hinglish: deleted ? 'Ho gaya. Maine woh saved memory mita di hai.' : 'Aisi koi memory saved nahi hai.',
+        hindi: deleted ? 'हो गया। मैंने वह सहेजी हुई याद मिटा दी है।' : 'ऐसी कोई याद सहेजी हुई नहीं है।',
+      }[state.language];
+      emit({ type: 'text', text: reply }); addMessage(state, { role: 'assistant', text: reply });
+      if (!continuation) return;
+      input.text = input.text.slice(continuation.index + continuation[0].length).trim();
+    }
     mcp = await openMcp(profile.userId, env.origin);
     const cart = CartOut.parse(await mcp.call('view_cart', {}));
     const latest = await mcp.call('track_order', {}).catch(error => {
@@ -118,7 +148,8 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     });
     if (latest) state.latestOrder = OrderOut.parse(latest);
     const guard = () => assertOwner(profile.userId, owner);
-    tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text });
+    tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text, owner });
+    if (tools.explainProfileChange()) return;
     const checkedEmit = (event: GenieEvent) => {
       emit(event);
       if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
@@ -180,6 +211,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
       state.speech = speechText(events, state.language);
+      if (shouldCloseSession(state)) {
+        if (await closeSessionLocked(profile.userId, owner, state, { rolling: true })) env.onMemoryPending?.();
+      }
       await saveConversation(profile.userId, owner, state);
     } finally {
       try { await mcp?.close(); }
@@ -195,6 +229,8 @@ async function contextMessages(profile: Profile, tools: TurnTools): Promise<Mode
     cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
     last_search: safeSearchFeedback(tools.state.searchFeedback, profile.city),
     latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
+    ...compactMemory(tools.state.memory ?? emptyMemory(), modelMessages(tools.state), tools.settings.text),
+    last_cart_change: tools.state.lastCartChange,
     usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
   };
   return [
@@ -208,7 +244,7 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   const timeout = AbortSignal.timeout(remaining);
   const signal = AbortSignal.any([disconnect, timeout]);
   const skill = chooseSkill({ optionsShown: tools.state.options.length > 0, cartItems: tools.cart.items.length, activeOrder: !!tools.state.latestOrder && !['DELIVERED', 'CANCELLED'].includes(tools.state.latestOrder.status) });
-  const names = allowedTools(skill, { askedLastTurn: tools.state.clarifyStreak > 0 });
+  const names = tools.recallQuestion ? [] : allowedTools(skill, { askedLastTurn: tools.state.clarifyStreak > 0 });
   const offered = tools.modelTools(names, signal);
   const messages = await contextMessages(profile, tools);
   const system = () => buildPrompt(skill, { profile, cart: null, replyLanguage: tools.state.language, rules: tools.state.rules, nothingFound: tools.nothingFound });
@@ -260,7 +296,7 @@ async function modelTurn(profile: Profile, tools: TurnTools, model: LanguageMode
   const safeBlocks = proseBlocks.filter(block => !tools.rejectBlock(block));
   const text = safeBlocks.join(' ');
   if (!tools.ended) await tools.recoverUnavailable(text);
-  if (!tools.ended && !tools.itemsChanged && !tools.asked) {
+  if (!tools.recallQuestion && !tools.ended && !tools.itemsChanged && !tools.asked) {
     const spoken = plainReply(text);
     const nameIndex = (name: string) => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`, 'iu').exec(spoken)?.index ?? -1;
     const candidates = tools.turnDishes.map(row => {

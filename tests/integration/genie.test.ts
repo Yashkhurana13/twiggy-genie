@@ -49,6 +49,32 @@ async function httpTurn(input: Turn) {
   expect(events.at(-1)).toEqual({ type: 'done' });
   return events;
 }
+
+describe('reported chat regressions', () => {
+  it.each(['ai', 'basic'] as const)('searches food categories through the real catalogue in %s mode', async mode => {
+    if (mode === 'basic') vi.stubEnv('GENIE_DAILY_PER_USER', '1');
+    for (const [category, match] of [['noodles', /noodle/i], ['desserts', /rasmalai|gulab jamun|custard|brownie|chikki/i], ['chaat', /pani puri|bhel puri|sprouts chaat/i], ['snacks', /vada|pav|dabeli|puri|chaat/i]] as const) {
+      const { events } = await turn(`show me ${category}`, mode === 'basic' ? [{ fail: new AllModelsBusy() }] : [
+        { calls: [{ name: 'search_restaurants', input: { query: category } }] }, { text: 'Choose one of these options.' },
+      ]);
+      const picks = events.find(e => e.type === 'options')?.options;
+      expect(picks?.length, category).toBeGreaterThan(0); expect(picks?.every(row => match.test(row.dish.name)), category).toBe(true);
+      expect(events.filter(e => e.type === 'text').map(e => e.text).join('')).not.toMatch(/couldn.t find|nahi mila|नहीं मिला/);
+    }
+  });
+  it.each(['I am not allergic to anything, remember that', "I'm not vegetarian any more", 'mujhe allergy nahi hai', 'मैं अब शाकाहारी नहीं हूँ'])('keeps saved safety rules and answers without a model: %s', async text => {
+    token = await evalToken(url, { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru' }); profile = (await authenticate(token))!.profile;
+    const { events, fake } = await turn(text);
+    expect(events.filter(e => e.type === 'text').map(e => e.text).join('')).toContain('Account');
+    expect(events.some(e => e.type === 'options' || e.type === 'question')).toBe(false); expect(fake.inputs).toHaveLength(0);
+    expect(profile.diet).toBe('veg'); expect(profile.allergens).toEqual(['peanut']);
+  });
+  it('joins checked sentences on screen and in persisted speech', async () => {
+    const { events } = await turn('what do you remember?', [{ text: "You're Rahul! I know you like food." }]);
+    expect(events.filter(e => e.type === 'text').map(e => e.text).join('')).toBe("You're Rahul! I know you like food.");
+    expect((await readConversation(profile.userId)).speech).toBe("You're Rahul! I know you like food.");
+  });
+});
 async function waiting(quantity = 1) {
   const client = await mcpClient(url, token);
   try {

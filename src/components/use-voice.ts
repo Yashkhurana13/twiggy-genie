@@ -11,7 +11,7 @@ const subscribe = () => () => {};
 const unavailable = () => false;
 const micAvailable = () => liveAudioAvailable() || recordingAvailable() || recognitionAvailable();
 const outputAvailable = () => Boolean(audioContextConstructor()) || (typeof window !== 'undefined' && 'speechSynthesis' in window);
-const consentKey = 'twiggy:voice-consent-v2';
+const consentKey = 'twiggy:voice-consent-v3';
 function remember(value: string) { try { localStorage.setItem(consentKey, value); } catch {} }
 type Options = { enabled: boolean; identity?: string; bill?: string; send(input: Turn, signal: AbortSignal): Promise<VoiceTurnResult>; onDraft(text: string): void; onSignIn(): void };
 export default function useVoice(options: Options) {

@@ -49,7 +49,7 @@ async function call(text: string, id: string) {
   await content({ turnComplete: true });
 }
 async function ask(text: string, args = text, id = text) {
-  mic.onAudio('AAA=', .3);
+  mic.onAudio('AAA=', .3); mic.onAudio('AAA=', .3);
   await content({ inputTranscription: { text } });
   await call(args, id);
   if (['yes', 'haan', 'हाँ'].includes(text) || args === 'yes') await flush(600);
@@ -85,6 +85,7 @@ beforeEach(() => {
       signal = init.signal;
       return new Response(new ReadableStream({ start(controller) { emit = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)); } }));
     }
+    if (url === '/api/chat/end') return new Response(null, { status: 202 });
     if (url === '/api/chat' && init?.method === 'DELETE') return new Response(null, { status: 204 });
     if (url === '/api/chat') return Response.json({ messages: [], options: [], question: null, preview: null, order: null, cart });
     throw new Error('Unexpected request');
@@ -132,6 +133,8 @@ it('does not send a yes that began before the new bill arrived', async () => {
 it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interrupts playback', async () => {
   await mount(); await start(false); expect(screen.getByText('Connecting…')).toBeTruthy();
   Socket.latest.receive({ setupComplete: {} }); await flush();
+  expect(screen.getByText('Genie is speaking. Talk to interrupt.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Talk to Genie' }));
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Mute microphone' }));
   fireEvent.click(screen.getByRole('button', { name: 'Mute microphone' })); expect(screen.getByText('Microphone is off')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Unmute microphone' })); expect(audio.mute).toHaveBeenLastCalledWith(false);
@@ -141,7 +144,7 @@ it('updates Heard as words arrive, connects visibly, mutes, unmutes, and interru
   expect(screen.getByText('Thinking…')).toBeTruthy(); await reply('Here is dosa.'); await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } });
   await content({ outputTranscription: { text: 'Here is dosa.' } });
   audio.clear.mockClear(); await content({ interrupted: true }); expect(audio.clear).toHaveBeenCalledOnce(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
-  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).not.toHaveBeenCalled();
+  await content({ modelTurn: { parts: [{ inlineData: { data: 'AAA=' } }] } }); expect(audio.play).toHaveBeenCalledOnce();
 });
 it.each(['503', 'socket before setup', 'socket after setup'])('uses the existing step-by-step loop after %s', async failure => {
   if (failure === '503') liveStatus = 503;
@@ -192,6 +195,7 @@ it('sends waiting sentences once in spoken order through Chat and speaks the rep
 });
 it.each(['', 'please '])('shows late transcription after a completed add without sending another Chat turn: %j', async prefix => {
   await mount(); await start();
+  mic.onAudio('AAA=', .3); mic.onAudio('AAA=', .3); // Speech can precede its delayed transcription.
   if (prefix) await content({ inputTranscription: { text: prefix } });
   await call('add one more', 'add'); await reply('Added dosa.', { type: 'cart', cart });
   await content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await call('add one more', 'repeat');
@@ -199,10 +203,11 @@ it.each(['', 'please '])('shows late transcription after a completed add without
   expect(sent()).toEqual([{ text: 'add one more', via: 'voice' }]);
   expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Added dosa.' } }] } });
 });
-it('shows the new privacy note again for old consent and remembers only v2 acceptance', async () => {
-  localStorage.setItem('twiggy:voice-consent', 'accepted'); await mount(); fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
+it('shows the new privacy note again for old consent and remembers only v3 acceptance', async () => {
+  localStorage.setItem('twiggy:voice-consent-v2', 'accepted'); await mount(); fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
   expect(within(screen.getByRole('region', { name: 'Talk to Genie' })).getByText("Talk to Genie in real time. Your voice goes to Google, with Groq as a backup, and may be used to improve their services. Twiggy doesn't save recordings.")).toBeTruthy();
-  expect(audio.start).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole('button', { name: 'Start' })); await flush(); expect(localStorage.getItem('twiggy:voice-consent-v2')).toBe('accepted');
+  expect(screen.getByText('Genie saves a short text summary of chats, which you can delete in Account; no recordings are saved.')).toBeTruthy();
+  expect(audio.start).not.toHaveBeenCalled(); fireEvent.click(screen.getByRole('button', { name: 'Start' })); await flush(); expect(localStorage.getItem('twiggy:voice-consent-v3')).toBe('accepted');
 });
 it.each(['hidden', 'identity event', 'New chat', 'unmount'])('stops live on %s', async route => {
   await mount(); await start(); audio.stop.mockClear();
@@ -254,4 +259,32 @@ it('recovers a short reading once before showing the on-screen fallback', async 
   expect(screen.queryByText('Please read the reply on screen.')).toBeNull();
   await read('Your dosa is ready and');
   expect(screen.getByText('Please read the reply on screen.')).toBeTruthy(); expect(screen.getByText('Listening… just talk')).toBeTruthy();
+});
+
+it.each(['End', 'socket then End', 'idle', 'turn timeout', 'cap', 'hidden', 'close'])('hands off memory once after voice %s, after any running turn finishes', async reason => {
+  const ended = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/chat/end');
+  await mount(); await start();
+  expect(ended()).toHaveLength(0);
+  if (reason === 'cap') {
+    await content({ interrupted: true });
+    for (let i = 0; i < 12; i++) { await flush(44_000); await content({ inputTranscription: { text: ' ' } }); }
+    await flush(11_000);
+  }
+  await ask('find dosa');
+  if (reason === 'End') fireEvent.click(screen.getByRole('button', { name: 'End' }));
+  else if (reason === 'close') fireEvent.click(screen.getByRole('button', { name: 'Close elsewhere' }));
+  else if (reason === 'hidden') { vi.mocked(Object.getOwnPropertyDescriptor(document, 'visibilityState')!.get!).mockReturnValue('hidden'); fireEvent(document, new Event('visibilitychange')); }
+  else if (reason === 'socket then End') { Socket.latest.onerror?.(); await flush(); }
+  else if (reason === 'turn timeout' || reason === 'cap') await flush(reason === 'cap' ? 1000 : 60_000);
+  if (reason !== 'idle') { expect(ended()).toHaveLength(0); expect(signal?.aborted).toBe(false); }
+  await reply('Here is a dosa.');
+  if (reason === 'idle') { await read('Here is a dosa.'); await flush(45_000); }
+  if (reason === 'socket then End') { await flush(); fireEvent.click(screen.getByRole('button', { name: 'End' })); }
+  await flush(); expect(ended()).toHaveLength(1);
+  fireEvent(window, new Event('pagehide')); await flush(); expect(ended()).toHaveLength(1);
+});
+it('does not end a voice session without a completed turn', async () => {
+  await mount(); await start(); fireEvent.click(screen.getByRole('button', { name: 'End' })); await flush();
+  fireEvent.click(screen.getByRole('button', { name: 'Close elsewhere' })); fireEvent(window, new Event('pagehide')); await flush();
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/chat/end')).toHaveLength(0);
 });

@@ -8,6 +8,7 @@ import { cartEta, distanceKm } from './eta';
 import { checkDish, mergeRules } from './guardrails';
 import { CartOut, DishOut, RestaurantOut } from './schemas';
 import { ALLERGENS, DIETS, NO_RULES, type OrderRules, type Profile } from './types';
+import { foodCategory, matchesCategory } from './food-categories';
 
 export const SearchInput = z.strictObject({
   query: z.string().trim().max(200).optional(),
@@ -145,6 +146,7 @@ function withoutRestaurant(query: string, name: string): string {
 }
 
 function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jain: boolean; named: Restaurant[]; excluded: string[] } {
+  const category = foodCategory(f.query ?? '');
   // Unsupported ingredient exclusions must never become positive search terms.
   let excluding = false;
   const excluded: string[] = [];
@@ -179,11 +181,11 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
   });
   return {
     filters: {
-      ...f, query: remaining.join(' ') || undefined,
+      ...f, query: category ?? (remaining.join(' ') || undefined),
       min_spice: f.min_spice ?? (hints.some((word) => spicyWords.has(word)) ? 3 : undefined),
       max_spice: f.max_spice ?? (hints.includes('mild') ? 1 : undefined),
       veg_only: f.veg_only || veg,
-      cuisine: f.cuisine || (hints.some((word) => dessertWords.has(word)) ? 'Desserts' : undefined),
+      cuisine: f.cuisine || (!category && hints.some((word) => dessertWords.has(word)) ? 'Desserts' : undefined),
     },
     jain: hints.includes('jain'),
     named: namedRestaurants,
@@ -193,6 +195,8 @@ function readQuery(f: SearchInput, rows: Catalogue): { filters: SearchInput; jai
 
 function textRank(dish: DishOut, r: Restaurant, query?: string, partial = false): number {
   if (!query) return 1;
+  const category = foodCategory(query);
+  if (category) return matchesCategory(dish.name, category) ? 3 : 0;
   if (partial) {
     const food = restaurantMatches(r.name, query) ? withoutRestaurant(query, r.name) : query;
     const terms = words(food);
