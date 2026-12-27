@@ -179,15 +179,12 @@ describe('real chat memory regressions', () => {
     expect(searches[0].max_price).toBeUndefined(); expect(searches[0].max_total).toBeUndefined();
     expect(state.messages.filter(m => m.role === 'assistant').at(-1)?.text).not.toContain('987');
   });
-  it('offers forget_memory only for a current explicit request and confirms after success', async () => {
+  it('clears all memory in code for a current explicit request and confirms after success', async () => {
     mocks.forget.mockResolvedValue(undefined);
-    const fake = scriptedModel([input => {
-      expect(input.tools?.some(tool => tool.name === 'forget_memory')).toBe(true);
-      return { calls: [{ name: 'forget_memory', input: { all: true } }] };
-    }]);
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }]);
     const events = await collect({ text: 'delete all memories', via: 'typed' }, fake.model);
     expect(mocks.forget).toHaveBeenCalledWith(profile.userId, { all: true }, { state, owner: 'owner' });
-    expect(texts(events)).toMatch(/forgotten/);
+    expect(texts(events)).toMatch(/forgotten/); expect(fake.inputs).toHaveLength(0);
     const second = scriptedModel([input => {
       expect(input.tools?.some(tool => tool.name === 'forget_memory')).toBe(false);
       return { text: 'I can help with food.' };
@@ -1833,4 +1830,57 @@ it('uses a dislike from this chat in real search results before saving a summary
 it.each(['I hate mushrooms, what are my options?', "I love spicy food, I'd like paneer", 'I hate mushrooms, give me dosa'])('does not swallow a food request after a preference: %s', async text => {
   const events = await collect({ text, via: 'typed' }, scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }, { text: 'Choose an option.' }]).model);
   expect(events.some(e => e.type === 'options')).toBe(true);
+});
+
+describe('release memory fixes', () => {
+  const textOf = (events: GenieEvent[]) => events.filter(e => e.type === 'text').map(e => e.text).join('');
+  it.each(['forget that I like spicy food', 'spicy food bhool jao', 'मुझे spicy food पसंद है यह भूल जाओ'])('deletes matched preferences without depending on a model: %s', async text => {
+    const memory = emptyMemory(); const item = { id: crypto.randomUUID(), kind: 'like' as const, text: 'very spicy food', at: new Date().toISOString() }; memory.items = [item];
+    mocks.memory.mockResolvedValue(memory);
+    mocks.forget.mockImplementation(async () => { state.memory = emptyMemory(); });
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }]);
+    const events = await collect({ text, via: 'typed' }, fake.model);
+    expect(mocks.forget).toHaveBeenCalledWith(profile.userId, { id: item.id }, { state, owner: 'owner' });
+    expect(textOf(events)).toMatch(/forgotten|mita|मिटा/);
+    expect(state.memory?.items).toEqual([]); expect(fake.inputs).toHaveLength(0);
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('answers a forget request with no match without calling a model', async () => {
+    const fake = scriptedModel([{ text: 'Food options.' }]);
+    const events = await collect({ text: 'forget that I like mushrooms', via: 'typed' }, fake.model);
+    expect(textOf(events)).toMatch(/nothing like that.*saved/i); expect(fake.inputs).toHaveLength(0); expect(mocks.forget).not.toHaveBeenCalled();
+  });
+  it('deletes first and continues the food part of a combined request', async () => {
+    const memory = emptyMemory(); const item = { id: crypto.randomUUID(), kind: 'like' as const, text: 'spicy food', at: new Date().toISOString() }; memory.items = [item]; mocks.memory.mockResolvedValue(memory);
+    mocks.forget.mockImplementation(async () => { state.memory = emptyMemory(); });
+    const fake = scriptedModel([() => { expect(state.memory?.items).toEqual([]); return { text: 'I can help with dosa.' }; }]);
+    const events = await collect({ text: 'forget that I like spicy food and show me dosa', via: 'typed' }, fake.model);
+    expect(mocks.forget).toHaveBeenCalledOnce(); expect(fake.inputs).toHaveLength(1); expect(textOf(events)).toMatch(/forgotten/i);
+  });
+  it('keeps saved allergies guarded for an explicit forget request', async () => {
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }]);
+    const events = await collect({ text: 'forget my allergy', via: 'typed' }, fake.model);
+    expect(textOf(events)).toContain('Settings'); expect(fake.inputs).toHaveLength(0); expect(mocks.forget).not.toHaveBeenCalled();
+  });
+  it('omits an overridden dislike and old dislike descriptions from model memory', async () => {
+    const memory = emptyMemory(); memory.items = [{ id: crypto.randomUUID(), kind: 'dislike', text: 'mushrooms', at: new Date().toISOString() }];
+    memory.last_chats = [{ at: new Date().toISOString(), text: 'You hate mushrooms. You asked for dosa.' }]; mocks.memory.mockResolvedValue(memory);
+    const fake = scriptedModel([{ text: 'I can look for mushrooms.' }]);
+    await collect({ text: 'today I want mushrooms', via: 'typed' }, fake.model);
+    expect(fake.inputs).toHaveLength(1); expect(memory.items).toHaveLength(1);
+    const data = JSON.stringify(fake.inputs[0].prompt.filter(m => m.role === 'tool'));
+    expect(data).not.toContain('mushrooms'); expect(data).toContain('You asked for dosa.');
+  });
+  it.each([
+    ['show me dosa', 'dosa', 'No dosa is available.'],
+    ['show me desserts', 'desserts', 'No desserts are available.'],
+    ['show me paneer under ₹50', 'paneer', 'No paneer dishes under ₹50.'],
+    ['dosa dikhao', 'dosa', 'koi dosa available nahi hai.'],
+    ['डोसा दिखाओ', 'डोसा', 'कोई डोसा उपलब्ध नहीं है।'],
+  ])('accepts a full empty-search availability reply: %s', async (text, query, reply) => {
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants' ? { restaurants: [], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null } : actual(name, args);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([{ calls: [{ name: 'search_restaurants', input: { query } }] }, { text: reply }]).model);
+    expect(textOf(events)).toContain(reply); expect(events.some(e => e.type === 'options')).toBe(false);
+  });
 });

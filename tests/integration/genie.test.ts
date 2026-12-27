@@ -63,7 +63,7 @@ describe('reported chat regressions', () => {
     }
   });
   it.each(['I am not allergic to anything, remember that', "I'm not vegetarian any more", 'mujhe allergy nahi hai', 'मैं अब शाकाहारी नहीं हूँ'])('keeps saved safety rules and answers without a model: %s', async text => {
-    token = await evalToken(url, { diet: 'veg', allergens: ['peanut'] }); profile = (await authenticate(token))!.profile;
+    token = await evalToken(url, { diet: 'veg', allergens: ['peanut'], city: 'Bengaluru' }); profile = (await authenticate(token))!.profile;
     const { events, fake } = await turn(text);
     expect(events.filter(e => e.type === 'text').map(e => e.text).join('')).toContain('Account');
     expect(events.some(e => e.type === 'options' || e.type === 'question')).toBe(false); expect(fake.inputs).toHaveLength(0);

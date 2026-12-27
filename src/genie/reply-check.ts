@@ -138,6 +138,8 @@ export function unsupportedIngredientClaim(text: string): boolean {
     if (/^\s*no [\p{L}\p{M}]+ for you\s*$/iu.test(clause)) return false;
     return patterns.some(pattern => [...clause.matchAll(pattern)].some(match => {
       const ingredient = match[1].toLowerCase();
+      // Availability after the named food does not describe its ingredients.
+      if (/^no\s/iu.test(match[0]) && /^(?:\s+(?:dishes|options))?\s+(?:(?:is|are)\s+)?(?:available|found|sold|open|left|match\w*|under|within)\b/iu.test(clause.slice((match.index ?? 0) + match[0].length))) return false;
       if (/^(?:no|without|bina|बिना)\s/iu.test(match[0])
         && !/^(?:garlic|onion|mushrooms?|lehsun|lahsun|pyaz|pyaaz|adrak|aloo|लहसुन|प्याज|प्याज़|मशरूम|अदरक|आलू)$/iu.test(ingredient)
         && !/\b(?:has|contains?|made|prepared|cooked|served)\b|बनी|बना|है/iu.test(clause)
