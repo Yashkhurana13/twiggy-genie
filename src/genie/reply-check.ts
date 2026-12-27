@@ -1,5 +1,5 @@
 import type { CartOut, DishOut, OrderOut, RestaurantOut } from '@/core/schemas';
-import { catalogueNames, containsName, normalName as normal, words } from './food-names';
+import { catalogueNames, containsName, knownSearchName, normalName as normal, words } from './food-names';
 import { SKILLS } from './skills';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim } from './reply-claims';
 import { baseInstructions } from './prompt';
@@ -127,17 +127,21 @@ export function leaksInstructions(sentence: string): boolean {
 export function unsupportedIngredientClaim(text: string): boolean {
   const patterns = [
     /([\p{L}\p{M}]+)[- ]free\b/giu,
-    /\b(?:no|without|bina)\s+([\p{L}\p{M}]+)/giu,
+    /\b(?:no|without|bina)\s+(?:(?:any|kisi|koi)\s+)?([\p{L}\p{M}]+)/giu,
     /\b(?:does not|doesn't|do not|don't)\s+contain\s+([\p{L}\p{M}]+)/giu,
     /([\p{L}\p{M}]+)\s*(?:रहित|के बिना)/gu,
-    /बिना\s+([\p{L}\p{M}]+)/gu,
+    /बिना\s+(?:(?:किसी|कोई)\s+)?([\p{L}\p{M}]+)/gu,
   ];
-  const nonIngredients = new Set('made were be it this that is are not order orders cart bill new more other problem worries need food dishes meal options confirmation budget limit veg nonveg jain vegetarian safe matching dessert ऑर्डर कार्ट बिल'.split(' '));
+  const nonIngredients = new Set('made were be it this that is are not order orders cart bill new more other problem worries need food dishes meal options confirmation budget limit veg nonveg jain vegetarian safe matching dessert restaurants restaurant results result active changes change any kisi koi dikkat pareshani परेशानी किसी कोई दिक्कत ऑर्डर कार्ट बिल'.split(' '));
   return text.split(/[;.!।]+|,|\s+(?:but|however|and|lekin|magar|aur|लेकिन|मगर|और)\s+/iu).some(clause => {
     if (/\b(?:can't|cannot|don't have|no ingredient|ask the restaurant|can't check)\b|जानकारी नहीं|जाँच नहीं|check nahi/iu.test(clause)) return false;
     if (/^\s*no [\p{L}\p{M}]+ for you\s*$/iu.test(clause)) return false;
     return patterns.some(pattern => [...clause.matchAll(pattern)].some(match => {
       const ingredient = match[1].toLowerCase();
+      if (/^(?:no|without|bina|बिना)\s/iu.test(match[0])
+        && !/^(?:garlic|onion|mushrooms?|lehsun|lahsun|pyaz|pyaaz|adrak|aloo|लहसुन|प्याज|प्याज़|मशरूम|अदरक|आलू)$/iu.test(ingredient)
+        && !/\b(?:has|contains?|made|prepared|cooked|served)\b|बनी|बना|है/iu.test(clause)
+        && !words(clause).some(word => knownSearchName(word))) return false;
       return !nonIngredients.has(ingredient) && !Object.hasOwn(allergenAliases, ingredient);
     }));
   });
@@ -145,6 +149,7 @@ export function unsupportedIngredientClaim(text: string): boolean {
 
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
   sentence = sentence.normalize('NFKC').replaceAll('’', "'");
+  if (/\b(?:demo customer|eval user)\b/iu.test(sentence)) return { ok: false, reason: 'Unknown name.' };
   if (leaksInstructions(sentence)) return { ok: false, reason: 'Internal instructions or tool syntax.' };
   if (unsupportedIngredientClaim(sentence)) return { ok: false, reason: 'Unsupported ingredient claim.' };
   if (!facts.memoryDeleted && claimsMemoryDeletion(sentence)) return { ok: false, reason: 'Memory has not been deleted.' };

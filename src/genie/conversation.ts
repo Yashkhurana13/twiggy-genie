@@ -14,10 +14,10 @@ import type { Memory } from './memory';
 
 export type SavedDish = { dish: DishOut; restaurant: RestaurantOut; eta_minutes: number };
 export type Option = SavedDish & { reason: string; quantity?: number };
-export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string; seq?: number; at?: string };
+export type RecentMessage = { role: 'user' | 'assistant' | 'tool'; text: string; name?: string; seq?: number; at?: string; placed_dishes?: string[] };
 export type Pending = { preview: PreviewOut; stage: 'first' | 'second'; bill: string };
 export type Conversation = {
-  nextSequence: number; takenSequence: number;
+  nextSequence: number; takenSequence: number; chatId: string; chatStartSequence: number;
   lastCartChange: { action: 'added' | 'removed' | 'changed'; name: string; quantity: number } | null;
   memory?: Memory;
   speech: string;
@@ -31,7 +31,7 @@ export type VisibleConversation = {
 };
 
 export function freshConversation(): Conversation {
-  return { nextSequence: 0, takenSequence: 0, lastCartChange: null, speech: '', pendingQuestion: null, lastPlacedOrderId: null, nothingFound: false, searchFeedback: null, messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
+  return { nextSequence: 0, takenSequence: 0, chatId: randomUUID(), chatStartSequence: 0, lastCartChange: null, speech: '', pendingQuestion: null, lastPlacedOrderId: null, nothingFound: false, searchFeedback: null, messages: [], rules: { diets: [], allergens: [], maxTotal: null }, language: 'english', options: [], dishes: [], latestOrder: null, clarifyStreak: 0, pending: null };
 }
 
 export function readTurnRules(state: Conversation, text: string): boolean {
@@ -78,7 +78,7 @@ export function mergeToolRules(state: Conversation, input: OrderRulesInput): Ord
 export function addMessage(state: Conversation, message: RecentMessage): void {
   if (message.role === 'assistant') state.lastPlacedOrderId = null;
   state.nextSequence = Math.max(state.nextSequence ?? 0, ...state.messages.map(m => m.seq ?? 0)) + 1;
-  state.messages = retainedMessages([...state.messages, { ...message, seq: state.nextSequence, at: message.at ?? new Date().toISOString(), text: message.text.slice(0, message.role === 'tool' ? 240 : 2000) }]);
+  state.messages = retainedMessages([...state.messages, { ...message, seq: state.nextSequence, at: message.at ?? new Date().toISOString(), text: message.text.slice(0, message.role === 'tool' ? 240 : 2000) }], state.takenSequence);
 }
 
 export function trimDishes(state: Conversation, cart: CartOut): void {
@@ -93,13 +93,18 @@ export function recentTextMessages(state: Conversation): RecentMessage[] {
   return state.messages.filter(message => message.role !== 'tool').slice(-12);
 }
 
-function retainedMessages(messages: RecentMessage[]): RecentMessage[] {
+function retainedMessages(messages: RecentMessage[], taken = Infinity): RecentMessage[] {
   let chat = 0; let tools = 0;
-  return messages.slice().reverse().filter(message => message.role === 'tool' ? ++tools <= 12 : ++chat <= 40).reverse();
+  return messages.slice().reverse().filter(message => message.role === 'tool' ? ++tools <= 12 || (!!message.placed_dishes?.length && (message.seq ?? 0) > taken) : ++chat <= 40 || (message.seq ?? 0) > taken).reverse();
 }
 
 export function modelMessages(state: Conversation): ModelMessage[] {
-  const history = state.messages.filter(message => message.role !== 'tool');
+  const text = state.messages.filter(message => message.role !== 'tool');
+  const through = state.memory?.conversation_summary?.through ?? 0;
+  const unsummarised = text.findIndex(message => (message.seq ?? 0) > through);
+  let start = Math.min(unsummarised < 0 ? text.length : unsummarised, Math.max(0, text.length - 12));
+  while (start > 0 && text[start].role !== 'user') start--;
+  const history = text.slice(start);
   const latestUser = history.map(message => message.role).lastIndexOf('user');
   const messages: ModelMessage[] = history.slice(0, latestUser + 1).slice(-40)
     .map(message => ({ role: message.role as 'user' | 'assistant', content: message.text }));
@@ -113,11 +118,11 @@ export function visibleConversation(state: Conversation, cart: CartOut): Visible
 }
 
 function fromRow(row: typeof conversations.$inferSelect): Conversation {
-  const facts = row.known_facts as { speech?: string; dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null; nextSequence?: number; takenSequence?: number; lastCartChange?: Conversation['lastCartChange'] };
+  const facts = row.known_facts as { speech?: string; dishes?: SavedDish[]; latestOrder?: OrderOut | null; nothingFound?: boolean; searchFeedback?: Conversation['searchFeedback']; pendingQuestion?: PendingQuestion | null; lastPlacedOrderId?: string | null; nextSequence?: number; takenSequence?: number; chatId?: string; chatStartSequence?: number; lastCartChange?: Conversation['lastCartChange'] };
   const pending = row.pending_confirmation as Pending | null;
   const messages = (row.messages as RecentMessage[]).map((message, index) => ({ ...message, seq: message.seq ?? index + 1, at: message.at ?? row.updated_at.toISOString() }));
   return {
-    nextSequence: Math.max(facts.nextSequence ?? 0, ...messages.map(m => m.seq)), takenSequence: facts.takenSequence ?? 0, lastCartChange: facts.lastCartChange ?? null,
+    nextSequence: Math.max(facts.nextSequence ?? 0, ...messages.map(m => m.seq)), takenSequence: facts.takenSequence ?? 0, chatId: facts.chatId ?? randomUUID(), chatStartSequence: facts.chatStartSequence ?? 0, lastCartChange: facts.lastCartChange ?? null,
     speech: typeof facts.speech === 'string' ? facts.speech : '',
     pendingQuestion: facts.pendingQuestion ?? null, lastPlacedOrderId: facts.lastPlacedOrderId ?? null,
     nothingFound: facts.nothingFound ?? false, searchFeedback: facts.searchFeedback ?? null,
@@ -151,8 +156,8 @@ export async function assertOwner(userId: string, owner: string): Promise<void> 
 }
 export async function saveConversation(userId: string, owner: string, state: Conversation, executor: typeof db | Tx = db): Promise<void> {
   const [row] = await executor.update(conversations).set({
-    messages: retainedMessages(state.messages), order_rules: state.rules, reply_language: state.language, options: state.options,
-    known_facts: { nextSequence: state.nextSequence, takenSequence: state.takenSequence, lastCartChange: state.lastCartChange, speech: state.speech, dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
+    messages: retainedMessages(state.messages, state.takenSequence), order_rules: state.rules, reply_language: state.language, options: state.options,
+    known_facts: { chatId: state.chatId, chatStartSequence: state.chatStartSequence, nextSequence: state.nextSequence, takenSequence: state.takenSequence, lastCartChange: state.lastCartChange, speech: state.speech, dishes: state.dishes, latestOrder: state.latestOrder, nothingFound: state.nothingFound, searchFeedback: state.searchFeedback, pendingQuestion: state.pendingQuestion, lastPlacedOrderId: state.lastPlacedOrderId }, pending_confirmation: state.pending,
     clarify_streak: state.clarifyStreak, updated_at: sql`clock_timestamp()`,
   }).where(owned(userId, owner)).returning({ userId: conversations.user_id });
   if (!row) throw new LockLost();

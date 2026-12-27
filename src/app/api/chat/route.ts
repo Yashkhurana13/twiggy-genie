@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { after } from 'next/server';
+import { scheduleMemory } from '@/genie/schedule-memory';
 import { viewCart } from '@/core/cart';
 import { runTurn, turnError } from '@/genie/engine';
 import { ConversationBusy, readConversation, resetConversation, visibleConversation } from '@/genie/conversation';
@@ -25,7 +25,7 @@ export const POST = route(async req => {
   if (req.signal.aborted) abort.abort();
   let memoryPending = false;
   const ip = clientIp(req);
-  after(async () => { if (memoryPending) await summarisePending(profile.userId, { ip }); });
+  scheduleMemory(async () => { if (memoryPending) await summarisePending(profile.userId, { ip }); });
   const encoder = new TextEncoder();
   const iterator = runTurn(profile, input, { origin: new URL(req.url).origin, ip, signal: abort.signal, onMemoryPending: () => { memoryPending = true; } });
   const stream = new ReadableStream<Uint8Array>({
@@ -57,6 +57,6 @@ export const DELETE = route(async req => {
     return Response.json({ error: { code: 'INVALID_INPUT', message: turnError(error), next_step: 'Try again in a moment.' } }, { status: 409 });
   }
   const ip = clientIp(req);
-  after(() => summarisePending(profile.userId, { ip }));
+  scheduleMemory(() => summarisePending(profile.userId, { ip }));
   return Response.json({ ok: true });
 });

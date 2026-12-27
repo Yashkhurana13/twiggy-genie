@@ -1,5 +1,5 @@
 {
-  "id": "07a420d0-b416-41ac-9e3e-fa386b11884f",
+  "id": "0d915118-9b28-41e2-aa84-939b12ad6177",
   "prevId": "0cf161d5-311e-4260-9466-9e4f93aae844",
   "version": "7",
   "dialect": "postgresql",
@@ -504,6 +504,31 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'[]'::jsonb"
+        },
+        "tombstones": {
+          "name": "tombstones",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "conversation_summary": {
+          "name": "conversation_summary",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "older_chats": {
+          "name": "older_chats",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chat_id": {
+          "name": "chat_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "version": {
           "name": "version",

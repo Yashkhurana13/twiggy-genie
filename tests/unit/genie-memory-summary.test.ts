@@ -20,7 +20,7 @@ beforeEach(() => {
   vi.mocked(db.update).mockImplementation(() => ({ set: (values: Partial<Memory>) => ({ where: async (condition: SQL) => {
     const query = new PgDialect().sqlToQuery(condition);
     expect(query.params[0]).toBe(userId);
-    if (query.params[1] === row.version) { writes++; row = { ...row, ...values }; }
+    if (query.params[1] === row.version) { writes++; const memoryValues = { ...values } as Partial<Memory> & { updated_at?: unknown }; delete memoryValues.updated_at; row = { ...row, ...memoryValues }; }
   } }) }) as unknown as ReturnType<typeof db.update>);
   vi.mocked(reserveLimits).mockResolvedValue({ keys: [], windowStart: new Date(), over: false });
 });
@@ -30,11 +30,13 @@ function model(work: () => Promise<string> = async () => JSON.stringify(proposal
 }
 it('keeps pending on provider or invalid-JSON failure and can retry', async () => {
   await summarisePending(userId, { model: model(async () => { throw new Error('PRIVATE-MEMORY-TEXT'); }) });
-  expect(row.pending).toHaveLength(1); expect(writes).toBe(0);
+  expect(row.pending).toHaveLength(1); expect(writes).toBe(1); expect(row.pending[0].attempts).toBe(1);
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(userId, { model: model(async () => 'not JSON') });
   expect(row.pending).toHaveLength(1);
+  row.pending = row.pending.map(chat => ({ ...chat, retry_after: undefined }));
   await summarisePending(userId, { model: model() });
-  expect(row.items[0].text).toBe('Rahul'); expect(row.pending).toEqual([]); expect(row.version).toBe(4);
+  expect(row.items[0].text).toBe('Rahul'); expect(row.pending).toEqual([]); expect(row.version).toBe(6);
 });
 it('only one parallel summary can write a given version', async () => {
   let entered = 0; let release!: () => void;
@@ -56,7 +58,8 @@ it('counts user and hashed IP attempts through the existing limiter and never ca
   vi.mocked(reserveLimits).mockResolvedValue({ keys: [], windowStart: new Date(), over: true });
   const work = vi.fn(async () => JSON.stringify(proposal));
   await summarisePending(userId, { model: model(work), ip: '192.0.2.1' });
-  expect(reserveLimits).toHaveBeenCalledWith([`genie-memory:user:${userId}`, expect.stringMatching(/^genie-memory:ip:[a-f0-9]{64}$/)], 30, 86_400_000);
+  expect(reserveLimits).toHaveBeenCalledWith([`genie-memory:user:${userId}`], 30, 86_400_000);
+  expect(reserveLimits).toHaveBeenCalledWith([expect.stringMatching(/^genie-memory:ip:[a-f0-9]{64}$/)], 200, 86_400_000);
   expect(work).not.toHaveBeenCalled(); expect(row.pending).toHaveLength(1);
 });
 it('stops after twenty seconds even if a provider ignores its abort signal', async () => {
@@ -67,7 +70,7 @@ it('stops after twenty seconds even if a provider ignores its abort signal', asy
   await vi.waitFor(() => expect(entered).toBe(true));
   expect(timeout).toHaveBeenCalledWith(20_000); controller.abort();
   expect(await Promise.race([job.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 100))])).toBe(true);
-  expect(row.pending).toHaveLength(1); expect(writes).toBe(0);
+  expect(row.pending).toHaveLength(1); expect(row.pending[0].attempts).toBe(1);
 });
 it('does not log transcripts or provider error text', async () => {
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});

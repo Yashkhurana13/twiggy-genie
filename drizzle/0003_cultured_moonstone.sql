@@ -3,6 +3,10 @@ CREATE TABLE "genie_memories" (
 	"items" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"last_chats" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"pending" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"tombstones" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"conversation_summary" jsonb,
+	"older_chats" jsonb,
+	"chat_id" uuid,
 	"version" integer DEFAULT 0 NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

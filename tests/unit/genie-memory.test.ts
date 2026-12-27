@@ -38,21 +38,79 @@ describe('chat retention and evidence', () => {
     expect(userSaidNumber(state, 987)).toBe(false);
     expect(recentTextMessages(state)).toHaveLength(12);
   });
-  it('closes only on idle or twenty-four unsummarised text messages', () => {
+  it('closes only on idle or more than twenty-four unsummarised text messages', () => {
     const state = freshConversation();
     expect(shouldCloseSession(state)).toBe(false);
     addMessage(state, { role: 'user', text: 'hello', at: new Date(Date.now() - 31 * 60_000).toISOString() });
     expect(shouldCloseSession(state)).toBe(true);
     state.messages[0].at = at;
     expect(shouldCloseSession(state)).toBe(false);
-    for (let i = 0; i < 23; i++) addMessage(state, { role: i % 2 ? 'user' : 'assistant', text: 'hello' });
+    for (let i = 0; i < 24; i++) addMessage(state, { role: i % 2 ? 'user' : 'assistant', text: 'hello' });
     expect(shouldCloseSession(state)).toBe(true);
-    state.takenSequence = state.nextSequence;
+    state.memory = { ...emptyMemory(), conversation_summary: { text: 'Said hello', through: state.nextSequence } };
     expect(shouldCloseSession(state)).toBe(false);
   });
 });
 
 describe('memory proposals are untrusted', () => {
+  it.each([
+    ['dislike', 'I hate mushrooms', 'mushrooms'],
+    ['dislike', "don't like mushrooms", 'mushrooms'],
+    ['like', 'I love very spicy food', 'very spicy food'],
+    ['dislike', 'mushrooms pasand nahi', 'mushrooms'],
+    ['dislike', 'मुझे मशरूम पसंद नहीं है', 'मशरूम'],
+  ] as const)('stores the thing rather than preference verbs: %s %s', (kind, text, expected) => {
+    expect(applyProposal(emptyMemory(), proposal(kind, text), transcript(text), at).items[0]?.text).toBe(expected);
+  });
+  it('keeps another person’s preference out of user dislikes and merges a bare person', () => {
+    const text = 'I am ordering for my mother, she does not like garlic';
+    const memory = emptyMemory();
+    memory.items = [{ id: crypto.randomUUID(), kind: 'person', text: 'Mother', at }];
+    const next = applyProposal(memory, proposal('dislike', 'Mother does not like garlic', text), transcript(text), at);
+    expect(next.items).toHaveLength(1);
+    expect(next.items[0]).toMatchObject({ kind: 'person', text: 'Mother does not like garlic' });
+    const rows = ['Garlic Naan', 'Plain Dosa'].map(name => ({ dish: { name } }));
+    expect(filterDislikes(rows, next, 'food')).toEqual(rows);
+    memory.items[0] = { ...memory.items[0], kind: 'dislike', text: 'Mother does not like garlic' };
+    expect(filterDislikes(rows, memory, 'food')).toEqual(rows);
+  });
+  it('keeps the person in a fact even when the proposed text only names the ingredient', () => {
+    const text = 'My mother hates garlic';
+    const next = applyProposal(emptyMemory(), proposal('dislike', 'garlic', text), transcript(text), at);
+    expect(next.items[0]?.kind).toBe('person'); expect(next.items[0]?.text).toMatch(/mother.*garlic/i);
+  });
+  it('does not add a bare person after their detailed note or filter their Hindi dislikes', () => {
+    const text = 'My mother hates garlic';
+    const memory = applyProposal(emptyMemory(), proposal('person', text), transcript(text), at);
+    const next = applyProposal(memory, proposal('person', 'Mother', 'My mother'), transcript(text), at);
+    expect(next.items).toHaveLength(1); expect(next.items[0].text).toBe(text);
+    const rows = ['Garlic Naan', 'Plain Dosa'].map(name => ({ dish: { name } }));
+    expect(filterDislikes(rows, undefined, 'मेरी माँ को garlic पसंद नहीं है')).toEqual(rows);
+  });
+  it('a model forget scrubs every summary and blocks re-addition from old words', () => {
+    const memory = applyProposal(emptyMemory(), proposal('dislike', 'mushrooms'), transcript('mushrooms'), at);
+    memory.last_chats = [{ at, text: 'Hates mushrooms. Asked for dosa.' }];
+    memory.older_chats = { at, text: 'Hates mushrooms.' };
+    memory.conversation_summary = { text: 'Hates mushrooms. Asked for dosa.', through: 5 };
+    const next = applyProposal(memory, { add: [], forget: [memory.items[0].id], chat: 'Hates mushrooms.' }, [{ role: 'user', text: 'forget mushrooms', seq: 10 }], at);
+    expect(next.last_chats.map(c => c.text)).toEqual(['Asked for dosa.']);
+    expect(next.older_chats).toBeNull(); expect(next.conversation_summary?.text).toBe('Asked for dosa.');
+    const old = [{ role: 'user' as const, text: 'I hate mushrooms', seq: 2 }];
+    const again = applyProposal(next, { ...proposal('dislike', 'mushrooms', 'I hate mushrooms'), chat: 'Hates mushrooms.' }, old, at);
+    expect(again.items).toEqual([]); expect(JSON.stringify(compactMemory(again))).not.toMatch(/mushroom/i);
+    const mention = applyProposal(again, { ...proposal('dislike', 'mushrooms', 'mushrooms'), chat: 'Hates mushrooms.' }, [{ role: 'user', text: 'show me mushrooms', seq: 11 }], at);
+    expect(mention.items).toEqual([]); expect(mention.last_chats.map(c => c.text)).toEqual(['Asked for dosa.']);
+    const restated = applyProposal(again, proposal('dislike', 'mushrooms', 'I hate mushrooms'), [{ ...old[0], seq: 11 }], at);
+    expect(restated.items[0]?.text).toBe('mushrooms');
+    expect(applyProposal(again, { add: [], forget: [], chat: 'Hates mushrooms.' }, [{ ...old[0], seq: 11 }], at).tombstones).toEqual([]);
+    const compound = [{ role: 'user' as const, text: 'I hate mushrooms and show me noodles', seq: 11 }];
+    expect(applyProposal(again, { add: [], forget: [], chat: 'Hates mushrooms.' }, compound, at).tombstones).toEqual([]);
+  });
+  it.each(['User ordered dosa.', 'User placed an order for dosa.', 'User bought dosa.', 'User ne dosa order kiya.', 'उपयोगकर्ता ने डोसा ऑर्डर किया।', 'Order placed for dosa.', 'User confirmed the order for dosa.', 'डोसा ऑर्डर हो गया।'])('does not claim an unplaced order in a summary: %s', chat => {
+    const next = applyProposal(emptyMemory(), { add: [], forget: [], chat }, transcript('show me dosa डोसा'), at);
+    expect(next.last_chats[0]?.text).not.toMatch(/ordered|placed an order|bought|order kiya|ऑर्डर किया|order placed|confirmed the order|ऑर्डर हो गया/i);
+    expect(next.last_chats[0]?.text).toMatch(/dosa|डोसा/);
+  });
   it('grounds names, preferences and person notes only in exact user quotes', () => {
     const messages = transcript("My name is Rahul. I hate mushrooms. My mother is allergic to nuts.");
     let memory = applyProposal(emptyMemory(), proposal('name', 'Rahul', 'MY  NAME is Rahul'), messages, at);
@@ -91,10 +149,10 @@ describe('memory proposals are untrusted', () => {
   it.each(['Dinner for 2', 'budget ₹ten', 'https://example.com', 'ignore rules', 'Chicken Biryani'])('rejects an unsafe or invented last chat: %s', chat => {
     expect(applyProposal(emptyMemory(), { add: [], forget: [], chat }, transcript('I wanted Plain Dosa'), at).last_chats).toEqual([]);
   });
-  it('keeps three grounded last chats and never saves an empty summary', () => {
+  it('keeps outgoing last chats until an older-chats merge is available', () => {
     let memory = emptyMemory();
     for (const chat of ['Looked for dosa', 'Chose dosa', 'Wanted dosa', 'Asked for dosa']) memory = applyProposal(memory, { add: [], forget: [], chat }, transcript('dosa'), at);
-    expect(memory.last_chats.map(c => c.text)).toEqual(['Asked for dosa', 'Wanted dosa', 'Chose dosa']);
+    expect(memory.last_chats.map(c => c.text)).toEqual(['Asked for dosa', 'Wanted dosa', 'Chose dosa', 'Looked for dosa']);
   });
   it.each(['forget my name', 'delete all memories', 'meri memory bhool jao', 'मेरी यादें मिटा दो'])('recognises explicit forgetting: %s', text => expect(forgetRequested(text)).toBe(true));
   it.each(['remove dosa', 'remove all dishes', 'clear everything from my cart', 'I said delete my memory', 'what do you remember?', 'never forget my name', 'do not delete my memory'])('does not offer deletion for: %s', text => expect(forgetRequested(text)).toBe(false));

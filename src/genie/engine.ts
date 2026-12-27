@@ -23,7 +23,7 @@ import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
 import { safeSearchFeedback } from './search-reply';
-import { closeSessionLocked, compactMemory, readMemory, shouldCloseSession } from './memory';
+import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession } from './memory';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
@@ -94,7 +94,13 @@ async function reserveAi(userId: string, ip: string) {
 
 async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironment & { signal: AbortSignal }, send: (event: GenieEvent) => void, reportError: (error: unknown) => void) {
   const events: GenieEvent[] = [];
-  const emit = (event: GenieEvent) => { events.push(event); send(event); };
+  const emit = (event: GenieEvent) => {
+    if (event.type === 'text') {
+      const previous = events.filter(e => e.type === 'text').at(-1);
+      event = { ...event, text: (previous && previous.text.trim() ? ' ' : '') + event.text.trim() };
+    }
+    events.push(event); send(event);
+  };
   const started = Date.now();
   const input = { ...original, text: sanitiseMessage(original.text ?? '') };
   const confirmationInput = { ...input };
@@ -103,9 +109,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
   let tools: TurnTools | undefined;
   let mcp: Awaited<ReturnType<typeof openMcp>> | undefined;
   try {
-    if (shouldCloseSession(state)) await closeSessionLocked(profile.userId, owner, state);
     state.memory = await readMemory(profile.userId);
-    if (state.memory.pending.length) env.onMemoryPending?.();
+    if (idleSession(state)) await closeSessionLocked(profile.userId, owner, state, { idle: true });
+    if (memoryWorkPending(state.memory)) env.onMemoryPending?.();
     const secret = state.pending?.preview.confirmation_id;
     if (secret) input.text = input.text.replaceAll(secret, '[confirmation]');
     for (const bill of [state.pending?.bill, input.bill]) {
@@ -123,6 +129,7 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     if (latest) state.latestOrder = OrderOut.parse(latest);
     const guard = () => assertOwner(profile.userId, owner);
     tools = new TurnTools({ profile, state, cart, mcp, emit, guard, text: input.text, owner });
+    if (tools.explainProfileChange()) return;
     const checkedEmit = (event: GenieEvent) => {
       emit(event);
       if (event.type === 'text') { tools!.output = true; tools!.spoken = true; addMessage(state, { role: 'assistant', text: event.text }); }
@@ -184,6 +191,9 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
         state.clarifyStreak = tools.asked ? 1 : 0;
       }
       state.speech = speechText(events, state.language);
+      if (shouldCloseSession(state)) {
+        if (await closeSessionLocked(profile.userId, owner, state, { rolling: true })) env.onMemoryPending?.();
+      }
       await saveConversation(profile.userId, owner, state);
     } finally {
       try { await mcp?.close(); }
@@ -199,7 +209,7 @@ async function contextMessages(profile: Profile, tools: TurnTools): Promise<Mode
     cart: compactCart(tools.cart), options: tools.state.options.map(({ dish, restaurant, eta_minutes }) => ({ id: dish.id, name: dish.name, price: dish.price, spice: dish.spice_level, rating: dish.rating, eta: eta_minutes, restaurant: { id: restaurant.id, name: restaurant.name } })),
     last_search: safeSearchFeedback(tools.state.searchFeedback, profile.city),
     latest_order: tools.state.latestOrder ? compactOrder(tools.state.latestOrder) : null,
-    ...compactMemory(tools.state.memory ?? { items: [], last_chats: [], pending: [], version: 0 }),
+    ...compactMemory(tools.state.memory ?? emptyMemory()),
     last_cart_change: tools.state.lastCartChange,
     usual_orders: usual.map(({ dish, restaurant, times }) => ({ id: dish.id, name: dish.name, price: dish.price, restaurant: restaurant.name, times })),
   };

@@ -26,6 +26,36 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+it.each([
+  ['desserts', 'Bengaluru', /rasmalai|gulab jamun|custard|brownie|chikki/i],
+  ['sweets', 'Bengaluru', /rasmalai|gulab jamun|custard|brownie|chikki/i],
+  ['meetha', 'Bengaluru', /rasmalai|gulab jamun|custard|brownie|chikki/i],
+  ['chaat', 'Bengaluru', /pani puri|bhel puri|sprouts chaat/i],
+  ['snacks', 'Bengaluru', /vada|pav|samosa|dabeli|puri|chaat/i],
+  ['salad', 'Mumbai', /salad/i], ['rolls', 'Delhi', /kathi roll/i],
+  ['biryani', 'Hyderabad', /biryani/i], ['thali', 'Mumbai', /thali/i],
+  ['noodles', 'Bengaluru', /noodles/i], ['rice', 'Bengaluru', /rice/i],
+  ['starters', 'Bengaluru', /manchurian|chilli paneer|medu vada|fish fry/i],
+  ['breakfast', 'Bengaluru', /dosa|idli|upma|medu vada|aloo paratha/i],
+] as const)('finds actual %s dishes in %s', async (query, city, match) => {
+  rows = dishData.map(d => {
+    const r = restaurantData.find(r => r.id === d.restaurant_id)!;
+    return { dish: DishOut.parse(d), restaurant: { ...r, ...RestaurantOut.parse({ ...r, summary: '', deliverable: true }), is_open: true } };
+  });
+  const result = await searchRestaurants({ ...p, city }, { query });
+  const found = result.restaurants.flatMap(r => r.dishes);
+  expect(found.length).toBeGreaterThan(0); expect(found.every(d => match.test(d.name))).toBe(true);
+  expect(result.reason).toBeNull();
+});
+it.each(['salad', 'drinks', 'rolls'])('does not invent vegetarian %s in Bengaluru', async query => {
+  rows = dishData.map(d => {
+    const r = restaurantData.find(r => r.id === d.restaurant_id)!;
+    return { dish: DishOut.parse(d), restaurant: { ...r, ...RestaurantOut.parse({ ...r, summary: '', deliverable: true }), is_open: true } };
+  });
+  const result = await searchRestaurants({ ...profile, allergens: [] }, { query });
+  expect(result.restaurants).toEqual([]); expect(result.reason).toBeTruthy();
+});
+
 it.each('office party home house team family friends kids guests tonight today now ghar daftar dosto'.split(' '))(
   'ignores occasion or people word %s without claiming an exact food is missing', async word => {
     const result = await searchRestaurants(p, { query: `order 10 paneer biryanis for the ${word}` });

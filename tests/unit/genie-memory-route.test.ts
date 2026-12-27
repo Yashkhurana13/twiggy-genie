@@ -3,6 +3,9 @@ import { after } from 'next/server';
 import * as auth from '@/core/auth';
 import * as rate from '@/core/rate-limit';
 import * as memory from '@/genie/memory';
+import * as conversation from '@/genie/conversation';
+import * as engine from '@/genie/engine';
+import { POST as chat, DELETE as reset } from '@/app/api/chat/route';
 import { ConversationBusy } from '@/genie/conversation';
 import { POST as end } from '@/app/api/chat/end/route';
 import { GET, DELETE } from '@/app/api/chat/memory/route';
@@ -27,7 +30,7 @@ beforeEach(() => {
   vi.spyOn(memory, 'closeSession').mockResolvedValue(undefined);
   vi.spyOn(memory, 'forgetMemory').mockResolvedValue(undefined);
   vi.spyOn(memory, 'summarisePending').mockResolvedValue(undefined);
-  vi.mocked(after).mockClear();
+  vi.mocked(after).mockReset();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -99,4 +102,57 @@ it('logout closes before revoking and memory failures never block revocation', a
   const response = await logout(new Request('http://twiggy.test/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer test' } }), context);
   expect(response.status).toBe(200); expect(order).toEqual(['close', 'revoke']);
   expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+});
+
+it('returns older chats last without exposing internal chat ids', async () => {
+  const row = memory.emptyMemory(); const at = new Date().toISOString();
+  row.last_chats = [{ id: 'internal-id', at, text: 'Wanted dosa' }];
+  row.older_chats = { at, text: 'Often orders paneer' };
+  vi.mocked(memory.readMemory).mockResolvedValue(row);
+  const response = await GET(new Request('http://twiggy.test/api/chat/memory', { headers: { authorization: 'Bearer test' } }), context);
+  expect(await response.json()).toEqual({ items: [], last_chats: [{ at, text: 'Wanted dosa' }, row.older_chats] });
+});
+
+
+describe.each([
+  { path: '/api/chat', method: 'DELETE', handler: reset, status: 200 },
+  { path: '/api/chat', method: 'POST', handler: chat, status: 200 },
+  { path: '/api/chat/end', method: 'POST', handler: end, status: 202 },
+  { path: '/api/auth/logout', method: 'POST', handler: logout, status: 200 },
+])('$method $path memory scheduling', endpoint => {
+  beforeEach(() => {
+    vi.spyOn(conversation, 'resetConversation').mockResolvedValue(undefined);
+    vi.spyOn(engine, 'runTurn').mockImplementation(async function* (_profile, _input, options) {
+      options?.onMemoryPending?.();
+      yield { type: 'done' };
+    });
+    vi.spyOn(db, 'update').mockReturnValue({ set: () => ({ where: async () => {} }) } as unknown as ReturnType<typeof db.update>);
+  });
+
+  it.each([false, true])('succeeds when after throws: %s', async throws => {
+    if (throws) vi.mocked(after).mockImplementation(() => { throw new Error('Outside request scope'); });
+    const response = await endpoint.handler(new Request(`http://twiggy.test${endpoint.path}`, {
+      method: endpoint.method,
+      headers: { authorization: 'Bearer test', 'x-forwarded-for': '192.0.2.1' },
+      ...(endpoint.handler === chat ? { body: JSON.stringify({ text: 'hello', via: 'typed' }) } : {}),
+    }), context);
+    expect(response.status).toBe(endpoint.status);
+    if (endpoint.handler === chat) {
+      expect(await response.text()).toContain('data: {"type":"done"}');
+    } else {
+      expect(await response.json()).toEqual({ ok: true });
+    }
+    if (endpoint.handler === logout) {
+      expect(db.update).toHaveBeenCalled();
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    }
+    expect(after).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+    expect(memory.summarisePending).not.toHaveBeenCalled();
+    if (!throws) {
+      const callback = vi.mocked(after).mock.calls[0][0];
+      if (typeof callback !== 'function') throw new Error('Expected after callback');
+      await callback();
+      expect(memory.summarisePending).toHaveBeenCalledWith(profile.userId, { ip: '192.0.2.1' });
+    }
+  });
 });
