@@ -77,7 +77,21 @@ A real MCP server. Claude Desktop or any other MCP client can shop with the same
 </tr>
 </table>
 
-<!-- screenshots -->
+## Screenshots
+
+<p align="center"><img src="docs/images/genie.jpg" alt="The Twiggy home page with Genie open beside it. Genie answers a Hinglish request with three spicy dishes under ₹300." width="100%"></p>
+<p align="center"><em>Ask in English, Hindi or Hinglish, and get three real dishes.</em></p>
+
+<table>
+<tr>
+<td width="72%"><img src="docs/images/memory-screen.jpg" alt="The account page listing what Genie remembers, with a Remove button for each item and a Forget everything button."></td>
+<td width="28%"><img src="docs/images/bill-phone.jpg" alt="Genie on a phone, showing the bill and the Place order button."></td>
+</tr>
+<tr>
+<td align="center"><em>See and delete what Genie remembers</em></td>
+<td align="center"><em>You always confirm the bill</em></td>
+</tr>
+</table>
 
 ## Try it in one minute
 
