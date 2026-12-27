@@ -108,6 +108,34 @@ Code decides as much as it can before a model is called (`src/genie/engine.ts`):
 
 Voice is a layer around the chat. Spoken words become an ordinary chat message, so every check above applies to them too.
 
+### Live conversation
+
+The browser connects straight to Google's Live API, because a Vercel function can't hold a long connection open. Google's live model is only the ears and mouth. It must ask Genie for every answer, because in our tests a live model answering alone made up dishes.
+
+```mermaid
+flowchart LR
+  User([User talks]) <-->|live audio| Live[Google live model<br/>ears and mouth only]
+  Token["/api/voice/live<br/>temporary key"] -.-> Live
+  Live -->|"ask_genie(words)"| Browser[Voice code in the browser]
+  Browser --> Chat["/api/chat<br/>Genie engine, all checks"]
+  Chat --> Cards[Cards and text on screen]
+  Chat -->|checked reply| Browser
+  Browser -->|reply to read aloud| Live
+```
+
+- **The real key stays on the server.** The browser gets a temporary key that opens one connection. The model, instructions and tool are locked inside it, so the browser can't change them.
+- **Only checked sound is played.** Google sends the words of its speech along with the sound. We hold each piece of sound until its words match Genie's reply, in order. A wrong number, a missing "not" or a changed order status stops the sound, and the screen shows the right answer.
+- **A yes must be complete.** We wait for the end of the sentence, so "yes, but don't order" is not a yes. The words heard and the words sent must both say yes, and the bill must be the one that was showing when the user started to speak.
+- **One request counts once.** The live model often sends the same request twice. The second one gets the first answer and never reaches Genie.
+- **Interrupting is safe.** Talking over Genie stops the sound at once. A message already sent still finishes, so an order is never left half done.
+- **Limits:** 20 live conversations a day for each user, 4 a minute, and at most 9 minutes each.
+
+The live connection belongs to the user's own browser, so a technical user could change what they themselves hear. They still can't change prices or skip a check, because carts and orders only go through `/api/chat`.
+
+### Turn by turn, the backup
+
+If live voice can't start or drops, the app switches to this by itself.
+
 ```mermaid
 flowchart LR
   Mic([User speaks]) --> Stt["/api/voice/transcribe<br/>speech to text"]
@@ -123,7 +151,7 @@ flowchart LR
 | Speech to text | Whisper large v3 on Groq | Whisper large v3 turbo, then Gemini, then the browser's own speech recognition |
 | Text to speech | Gemini 3.8 Flash-Lite TTS | Gemini 3.8 Flash TTS, Gemini 3.1 Flash TTS, then the browser's own voice |
 
-Some choices that keep it safe and natural:
+Some choices that keep both kinds safe and natural:
 
 - **The speech endpoint accepts no text.** It reads only the user's own latest reply from Genie, which has already passed the reply checks. Nobody can use it to make Genie say something else, or as a free voice service.
 - **Silence is not a message.** Whisper can invent words such as "Thank you" when nobody speaks. We drop those, but keep a short "haan", which gets almost the same "no speech" score.
@@ -213,4 +241,5 @@ An outside assistant may order without asking again if its user already said som
 - The free Gemini tier allows about 15 requests a minute per model. Heavy use falls back to other models, then to Basic mode.
 - An allergy mentioned in chat in very unusual words can be missed. Allergies saved in Settings are always enforced, so that is the place for them.
 - Vegan isn't in the data. Genie treats it as vegetarian without dairy or egg, and says that honey and similar ingredients can't be checked.
-- Google's free voices allow three replies a minute per model. After that the browser's own voice takes over. Typing always works.
+- Live voice depends on Google's free tier. When it is busy, turn-by-turn voice takes over, and after its small limits the browser's own voice. Typing always works.
+- When Genie replies in Hindi script and the live model reports its speech in Roman letters, the words can't be compared one by one. Numbers and words like "not" are still checked.
