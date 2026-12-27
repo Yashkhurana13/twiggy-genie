@@ -24,11 +24,11 @@ const starters = [
   { text: 'Light and healthy lunch', food: 'Quinoa Salad' },
   { text: 'Sweet after dinner', food: 'Gulab Jamun' },
 ];
-function appendMessage(messages: Message[], message: Message): Message[] {
+function appendMessage(messages: Message[], message: Message, restoring = false): Message[] {
   if (message.event?.type === 'text') {
     const last = messages.at(-1);
     if (last?.turn === message.turn && last.event?.type === 'text') {
-      return [...messages.slice(0, -1), { ...last, event: { type: 'text', text: last.event.text + message.event.text } }];
+      return [...messages.slice(0, -1), { ...last, event: { type: 'text', text: last.event.text + (restoring && !/\s$/u.test(last.event.text) && !/^\s/u.test(message.event.text) ? ' ' : '') + message.event.text } }];
     }
     const text = message.event.text.trimStart();
     if (!text) return messages;
@@ -125,7 +125,7 @@ export default function Chat({ mock = false }: { mock?: boolean }) {
           };
           for (const [index, message] of value.messages.entries()) {
             if (message.role === 'user') restored.push({ id: nextId.current++, turn: ++turn, user: message.text });
-            else if (message.role === 'assistant' && !(index === value.messages.length - 1 && message.text === value.question?.question)) { ensureTurn(); restored = appendMessage(restored, { id: nextId.current++, turn, event: { type: 'text', text: message.text } }); }
+            else if (message.role === 'assistant' && !(index === value.messages.length - 1 && message.text === value.question?.question)) { ensureTurn(); restored = appendMessage(restored, { id: nextId.current++, turn, event: { type: 'text', text: message.text } }, true); }
           }
           if (value.options.length) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'options', options: value.options } }); }
           if (value.question) { ensureTurn(); restored.push({ id: nextId.current++, turn, event: { type: 'question', ...value.question } }); }

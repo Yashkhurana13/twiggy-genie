@@ -1884,3 +1884,112 @@ describe('release memory fixes', () => {
     expect(textOf(events)).toContain(reply); expect(events.some(e => e.type === 'options')).toBe(false);
   });
 });
+
+
+describe('precise memory deletion before release', () => {
+  const texts = (events: GenieEvent[]) => events.filter(e => e.type === 'text').map(e => e.text).join('');
+  function saved(items: [import('@/genie/memory').MemoryKind, string][]) {
+    const memory = emptyMemory();
+    memory.items = items.map(([kind, text]) => ({ id: crypto.randomUUID(), kind, text, at: new Date().toISOString() }));
+    mocks.memory.mockResolvedValue(memory);
+    mocks.forget.mockImplementation(async (_user, request: { all?: true; id?: string }) => {
+      state.memory = { ...memory, items: request.all ? [] : state.memory!.items.filter(item => item.id !== request.id) };
+    });
+    return memory.items;
+  }
+  it.each([
+    'forget my name from memory', 'forget my name', 'mera naam memory se bhool jao', 'मेरा नाम यादों से भूल जाओ',
+  ])('only deletes the name: %s', async text => {
+    const items = saved([['name', 'Rahul'], ['like', 'paneer'], ['person', 'mother likes Rahul']]);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items.map(item => item.text)).toEqual(['paneer', 'mother likes Rahul']);
+    expect(mocks.forget).toHaveBeenCalledExactlyOnceWith(profile.userId, { id: items[0].id }, { state, owner: 'owner' });
+    expect(texts(events)).toMatch(/forgotten|mita|मिटा/);
+  });
+  it.each([
+    'forget everything', 'forget everything about me', 'clear my memory', 'delete all my memories', 'erase my memory',
+    'clear all my memory', 'forget all you know about me', 'sab bhool jao', 'meri saari memory delete karo', 'सब भूल जाओ', 'मेरी सारी यादें मिटा दो',
+  ])('clears all only for a whole-memory request: %s', async text => {
+    saved([['name', 'Rahul'], ['like', 'paneer']]);
+    await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items).toEqual([]);
+    expect(mocks.forget).toHaveBeenCalledExactlyOnceWith(profile.userId, { all: true }, { state, owner: 'owner' });
+  });
+  it.each([
+    ['forget that I like paneer butter masala', 'paneer butter masala', 'butter chicken'],
+    ['forget butter chicken', 'butter chicken', 'paneer butter masala'],
+    ['paneer butter masala pasand hai yeh bhool jao', 'paneer butter masala', 'butter chicken'],
+    ['मुझे पनीर बटर मसाला पसंद है यह भूल जाओ', 'पनीर बटर मसाला', 'बटर चिकन'],
+    ['forget that I like spicy food', 'very spicy food', 'spicy paneer'],
+    ['bahut teekha khana pasand hai yeh bhool jao', 'teekha khana', 'teekha paneer'],
+    ['मुझे तीखा खाना पसंद है यह भूल जाओ', 'बहुत तीखा खाना', 'तीखा पनीर'],
+  ])('prefers an exact meaningful phrase: %s', async (text, target, other) => {
+    const items = saved([['like', target], ['like', other]]);
+    await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items.map(item => item.text)).toEqual([other]);
+    expect(mocks.forget).toHaveBeenCalledExactlyOnceWith(profile.userId, { id: items[0].id }, { state, owner: 'owner' });
+  });
+  it('does not delete a partially overlapping preference', async () => {
+    saved([['like', 'paneer butter masala']]);
+    const events = await collect({ text: 'forget butter chicken', via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items.map(item => item.text)).toEqual(['paneer butter masala']);
+    expect(mocks.forget).not.toHaveBeenCalled(); expect(texts(events)).toBe('Nothing like that is saved.');
+  });
+  it.each([
+    ['forget that my mother is vegetarian', 'mother is vegetarian'],
+    ['meri maa vegetarian hai yeh bhool jao', 'maa vegetarian hai'],
+    ['मेरी माँ शाकाहारी है यह भूल जाओ', 'माँ शाकाहारी है'],
+  ])('deletes another person’s diet memory: %s', async (text, target) => {
+    saved([['person', target], ['like', 'vegetarian dosa']]);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items.map(item => item.text)).toEqual(['vegetarian dosa']);
+    expect(texts(events)).not.toContain('Settings');
+  });
+  it.each(['forget my peanut allergy', 'forget that I am vegetarian', 'meri allergy bhool jao', 'मेरी एलर्जी भूल जाओ', 'forget my budget'])('guards the user’s profile: %s', async text => {
+    const items = saved([['name', 'Rahul'], ['like', 'paneer']]);
+    const fake = scriptedModel([]);
+    const events = await collect({ text, via: 'typed' }, fake.model);
+    expect(state.memory?.items).toEqual(items); expect(mocks.forget).not.toHaveBeenCalled();
+    expect(texts(events)).toContain('Settings'); expect(fake.inputs).toHaveLength(0);
+  });
+  it.each([
+    ['forget that I like vegetarian dosa', 'vegetarian dosa'],
+    ['mujhe veg dosa pasand hai yeh bhool jao', 'veg dosa'],
+    ['मुझे शाकाहारी डोसा पसंद है यह भूल जाओ', 'शाकाहारी डोसा'],
+  ])('deletes a food preference without treating it as the user’s diet: %s', async (text, target) => {
+    saved([['like', target], ['name', 'Rahul']]);
+    const events = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(state.memory?.items.map(item => item.text)).toEqual(['Rahul']);
+    expect(texts(events)).not.toContain('Settings');
+  });
+  it('deletes the name and continues to a veg food request', async () => {
+    saved([['name', 'Rahul'], ['like', 'paneer']]);
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: { query: 'dosa', diet: 'veg' } }] }, { text: 'Choose an option.' }]);
+    const events = await collect({ text: 'forget my name and show me veg dosa', via: 'typed' }, fake.model);
+    expect(state.memory?.items.map(item => item.text)).toEqual(['paneer']);
+    expect(calls).toContain('search_restaurants'); expect(texts(events)).not.toContain('Settings');
+  });
+  it.each([
+    ['who am I ordering for?', 'english', 'I can’t look back through our chat right now. Please ask me again in a minute.'],
+    ['what did I ask at the start?', 'english', 'I can’t look back through our chat right now. Please ask me again in a minute.'],
+    ['pehle kya poocha tha?', 'hinglish', 'Abhi main purani chat nahi dekh pa rahi hoon. Ek minute baad phir poochhiye.'],
+    ['मैंने पहले क्या पूछा था?', 'hindi', 'अभी मैं पुरानी बातचीत नहीं देख पा रही हूँ। एक मिनट बाद फिर पूछिए।'],
+  ] as const)('explains unavailable recall in Basic mode: %s', async (text, language, expected) => {
+    state.language = language;
+    addMessage(state, { role: 'user', text: 'I am ordering for my mother.' });
+    saved([['person', 'mother likes paneer']]);
+    mocks.reserve.mockResolvedValue({ keys: ['key'], windowStart: new Date(), over: true });
+    const events = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(texts(events)).toBe(expected); expect(events).toContainEqual({ type: 'mode', mode: 'basic', model: null });
+    expect(calls).not.toContain('search_restaurants');
+  });
+  it('explains unavailable recall when all models fail', async () => {
+    const events = await collect({ text: 'who am I ordering for?', via: 'typed' }, scriptedModel([{ fail: new AllModelsBusy() }]).model);
+    expect(texts(events)).toBe('I can’t look back through our chat right now. Please ask me again in a minute.');
+  });
+  it('keeps the existing missing-information reply when an AI answered', async () => {
+    const expected = 'I don’t have that information in our chat or saved memories.';
+    const events = await collect({ text: 'who am I ordering for?', via: 'typed' }, scriptedModel([{ text: expected }]).model);
+    expect(texts(events)).toBe(expected); expect(events.some(e => e.type === 'mode' && e.mode === 'ai')).toBe(true);
+  });
+});

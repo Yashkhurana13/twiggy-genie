@@ -609,12 +609,12 @@ it.each([
 it('restores sentence events as one trimmed bubble per turn, with the saved bill after its text', async () => {
   chatResponse({ messages: [
     { role: 'user', text: 'Earlier question' },
-    { role: 'assistant', text: ' Urban Junction 109 se Pav Bhaji (Special) add kar di hai.' },
-    { role: 'assistant', text: ' Total 138 rupaye hai aur 35 minutes mein aa jayegi.' },
-    { role: 'assistant', text: ' Confirm karein?' },
+    { role: 'assistant', text: 'Urban Junction 109 se Pav Bhaji (Special) add kar di hai.' },
+    { role: 'assistant', text: 'Total 138 rupaye hai aur 35 minutes mein aa jayegi.' },
+    { role: 'assistant', text: 'Confirm karein?' },
     { role: 'user', text: 'Another question' },
-    { role: 'assistant', text: ' Another answer.' },
-    { role: 'assistant', text: ' Still here.' },
+    { role: 'assistant', text: 'Another answer.' },
+    { role: 'assistant', text: 'Still here.' },
   ], preview: { preview: billEvent.preview, stage: 'first', bill: 'saved-bill' } });
   await mount(); await screen.findByRole('region', { name: 'Check your order' });
   const groups = screen.getAllByRole('group', { name: 'Genie reply' });
@@ -623,4 +623,13 @@ it('restores sentence events as one trimmed bubble per turn, with the saved bill
   expect(within(groups[0]).getAllByText('Genie:')).toHaveLength(1);
   expect(within(groups[1]).getAllByText('Genie:')).toHaveLength(1);
   expect(groups[1].querySelector('.genie-text')!.compareDocumentPosition(screen.getByRole('region', { name: 'Check your order' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it.each([
+  ['First.', 'Second.'], ['First. ', 'Second.'], ['First.', ' Second.'],
+])('restores a single sentence boundary space for %j and %j', async (first, second) => {
+  chatResponse({ messages: [{ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: first }, { role: 'assistant', text: second }] });
+  await mount();
+  const group = await screen.findByRole('group', { name: 'Genie reply' });
+  expect(group.querySelector('.genie-text')?.textContent).toBe('Genie: First. Second.');
 });

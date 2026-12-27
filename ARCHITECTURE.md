@@ -128,6 +128,8 @@ What keeps memory safe:
 - **Memory is never permission.** It can't change a price, relax an allergy, set a budget or confirm an order. Those checks read the profile and the current chat.
 - **Memory is data, not instructions.** It is sent to the model as a tool result, never inside its instructions.
 - **Nothing is lost if a summary fails.** The words are kept and tried again later.
+- **Simple cases don't need the model.** A stated name is saved at once, and "forget that I like spicy food" is handled by code. Deleted facts don't come back from old chats.
+- **Today's wish wins.** If a user dislikes mushrooms but asks for them today, that dislike is left out of what the model sees.
 - **The user is in charge.** Account → What Genie remembers shows every item, with a button to remove one or all of them. "Forget that I like paneer" works in chat too.
 
 Memory is one row for each account in `genie_memories`, and is deleted with the account. Each demo sign-in is a new private account, so its memory lasts until sign-out.

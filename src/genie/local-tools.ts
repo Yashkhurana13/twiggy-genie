@@ -23,7 +23,7 @@ import { containsName, foodRequestText, knownSearchName, normalName, readFoodQue
 import { factualReasons, repeatsCard } from './option-reasons';
 import { normaliseDigits, sanitiseMessage } from './sanitise';
 import { hindiBudgetPattern } from './limits';
-import { filterDislikes, forgetMemory, forgetRequested } from './memory';
+import { filterDislikes, forgetMemory, forgetRequested, forgetsProfile } from './memory';
 import { asksForFood } from './small-talk';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
@@ -120,7 +120,7 @@ export class TurnTools {
     const text = this.settings.text;
     const allergy = this.settings.profile.allergens.length > 0 && /\b(?:not|no longer)\s+allergic\b|\b(?:no|have no|don't have|do not have)\s+(?:any\s+)?allerg\w*|\ballerg\w*\b.*\b(?:nahi|nahin)\b|एलर्जी.*नहीं/iu.test(text);
     const diet = this.settings.profile.diet !== 'nonveg' && /\b(?:not|no longer)\s+(?:a\s+)?(?:vegetarian|veg|vegan|jain|eggetarian)\b|\b(?:vegetarian|veg|vegan|jain|eggetarian)\b.*\b(?:nahi|nahin)\b|(?:शाकाहारी|जैन|वीगन).*नहीं/iu.test(text);
-    const forgetSafety = forgetRequested(text) && /\ballerg\w*\b|\b(?:diet|vegan|vegetarian|veg|nonveg|jain|eggetarian)\b|एलर्जी|आहार|शाकाहारी|खानपान/iu.test(text);
+    const forgetSafety = forgetsProfile(text);
     if (forgetSafety) { this.blockedReply = 'profile'; this.say(this.recoveryLine()); this.ended = true; return true; }
     if (!allergy && !diet) return false;
     this.say({ english: 'Your saved allergies and diet stay on for safety. You can change them in Account.', hinglish: 'Safety ke liye saved allergies aur diet follow hoti rahengi. Inhe Account mein badal sakte hain.', hindi: 'सुरक्षा के लिए आपकी एलर्जी और खानपान के नियम लागू रहेंगे। बदलाव के लिए Account देखें।' }[this.state.language]);
@@ -223,6 +223,7 @@ export class TurnTools {
   }
   private recoveryLine(): string {
     if (this.blockedReply === 'ingredient') return { english: 'I don’t have ingredient lists to check that. Please ask the restaurant.', hinglish: 'Mere paas ingredients ki list nahi hai, isliye check nahi kar sakti. Restaurant se poochhein.', hindi: 'मेरे पास सामग्री की सूची नहीं है, इसलिए जाँच नहीं कर सकती। कृपया रेस्तराँ से पूछें।' }[this.state.language];
+    if (this.recallQuestion && !this.blockedReply && !this.modelOutput) return { english: 'I can’t look back through our chat right now. Please ask me again in a minute.', hinglish: 'Abhi main purani chat nahi dekh pa rahi hoon. Ek minute baad phir poochhiye.', hindi: 'अभी मैं पुरानी बातचीत नहीं देख पा रही हूँ। एक मिनट बाद फिर पूछिए।' }[this.state.language];
     if (this.recallQuestion && !this.blockedReply && /\b(?:name|naam)\b|नाम/iu.test(this.settings.text)
       && /^(?:demo customer|eval user)$/iu.test(this.settings.profile.name.trim()) && !this.state.memory?.items.some(item => item.kind === 'name')) {
       return { english: 'I don’t know your name yet.', hinglish: 'Mujhe abhi aapka naam nahi pata.', hindi: 'अभी मुझे आपका नाम नहीं पता।' }[this.state.language];

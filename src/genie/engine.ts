@@ -23,7 +23,7 @@ import { smallTalk } from './small-talk';
 import { clarify } from './clarify';
 import { isConfirmation, isEmptyCartText, plainReply, readReplyText, replySentences } from './reply-text';
 import { safeSearchFeedback } from './search-reply';
-import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession, forgetMemory, forgetRequested, mayForget, rememberNameLocked } from './memory';
+import { closeSessionLocked, compactMemory, emptyMemory, idleSession, memoryWorkPending, readMemory, shouldCloseSession, forgetMemory, forgetRequested, forgetAllRequested, forgetTargets, forgetsProfile, rememberNameLocked } from './memory';
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
@@ -121,12 +121,12 @@ async function executeTurn(profile: Profile, original: Turn, env: TurnEnvironmen
     state.language = detectLanguage(input.text, state.language);
     addMessage(state, { role: 'user', text: input.text || (input.choose_dish_id ? 'Choose the selected option.' : input.action === 'confirm' ? 'Confirm' : 'Reject') });
     await rememberNameLocked(profile.userId, input.text, { state, owner });
-    const safetyForget = forgetRequested(input.text) && /\ballerg\w*\b|\b(?:diet|vegan|vegetarian|veg|nonveg|jain|eggetarian)\b|एलर्जी|आहार|शाकाहारी|खानपान/iu.test(input.text);
+    const safetyForget = forgetsProfile(input.text);
     if (forgetRequested(input.text) && !safetyForget) {
       const continuation = /(?:\s+(?:and|aur|और)\s+|[,;]\s*)(?=(?:show|find|search|order|add|give|recommend|suggest|dikhao|दिखा|खोजो|मंगवा)\b|दिखा|खोजो|मंगवा)/iu.exec(input.text);
       const request = continuation ? input.text.slice(0, continuation.index) : input.text;
-      const all = /\b(?:all|everything|memories|memory)\b|सब|यादें|मेमोरी/iu.test(request);
-      const items = state.memory.items.filter(item => mayForget(item, [request]));
+      const all = forgetAllRequested(request);
+      const items = forgetTargets(state.memory.items, request);
       if (all) await forgetMemory(profile.userId, { all: true }, { state, owner });
       else for (const item of items) await forgetMemory(profile.userId, { id: item.id }, { state, owner });
       const what = items.map(item => item.kind === 'like' ? `that you like ${item.text}` : item.kind === 'dislike' ? `that you dislike ${item.text}` : item.kind === 'name' ? 'your name' : item.text).join(' and ');

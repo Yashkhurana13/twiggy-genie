@@ -131,6 +131,43 @@ export function forgetRequested(text: string): boolean {
   return /^(?:(?:please|genie)[,\s]+)*(?:(?:(?:can|could|will|would)\s+you|i (?:want|need) you to)\s+)?(?:forget\b\s+\S|(?:delete|erase|clear|remove)\b.{0,50}\b(?:memor(?:y|ies)|remember|name|preferences?|saved|about me)\b)|\b(?:bhool|bhul)\s+(?:jao|ja|do)|\b(?:memory|yaad|yaadein)\b.{0,30}\b(?:hata|mita|delete|bhool)\b|भूल\s+(?:जाओ|जाना)|(?:यादें|याद|मेमोरी|मेरा नाम|मेरी पसंद).{0,30}(?:भूल|मिटा|हटा)/iu.test(text);
 }
 
+/** Whole-memory deletion must be explicit and must not name a specific fact. */
+export function forgetAllRequested(text: string): boolean {
+  const request = normal(text).replace(/^(?:(?:please|genie)[,\s]+)*(?:(?:(?:can|could|will|would) you|i (?:want|need) you to)\s+)?/iu, '');
+  return /^(?:forget (?:everything(?: about me)?|all you know about me)|(?:clear|delete|erase) (?:all )?(?:my )?memor(?:y|ies)|sab bh(?:oo|u)l jao|meri saari memor(?:y|ies) delete karo|सब भूल जाओ|मेरी सारी यादें मिटा दो)[.!।]*$/iu.test(request);
+}
+
+/** Only the forgotten subject can trigger the saved-profile guard. */
+export function forgetsProfile(text: string): boolean {
+  if (!forgetRequested(text)) return false;
+  const subject = text.split(/\s+(?:and|aur|और)\s+(?=(?:show|find|search|order|add|give|recommend|suggest|dikhao)\b|दिखा|खोजो|मंगवा)|[,;]\s*(?=(?:show|find|search|order|add|give|recommend|suggest|dikhao)\b|दिखा|खोजो|मंगवा)/iu)[0];
+  return subject.split(/\s+(?:and|aur|और)\s+|[,;]/iu).some(part => {
+    if (personWord(part)) return false;
+    if (/\ballerg\w*\b|\b(?:diet|budget)\b|एलर्जी|आहार|खानपान|बजट/iu.test(part)) return true;
+    const diet = /^(?:vegan|vegetarian|veg|nonveg|jain|eggetarian|शाकाहारी|वीगन|जैन)$/iu;
+    const meaningful = forgetWords(part);
+    return meaningful.some(word => diet.test(word)) && (meaningful.every(word => diet.test(word))
+      || /\bi(?:\s+am|['’]m)\b|\b(?:main|mai)\b|मैं/iu.test(part));
+  });
+}
+
+const forgetFillers = new Set('forget delete erase clear remove memory memories saved from about know you can could will would want need to everything bhool bhul jao ja do karo kar hata mita yaad yaadein naam khana dish dishes bahut yeh याद यादों यादें मेमोरी भूल जाओ जाना मिटा मिटाओ दो हटा हटाओ यह खाना बहुत'.split(' '));
+const forgetWords = (text: string) => words(text).filter(word => (!stopWords.has(word) || word === 'माँ') && !forgetFillers.has(word));
+export function forgetTargets(items: MemoryItem[], request: string): MemoryItem[] {
+  const wanted = forgetWords(request);
+  const person = personWord(request);
+  const name = !person && /\b(?:name|naam)\b|नाम/iu.test(request);
+  if (name) return items.filter(item => item.kind === 'name');
+  if (!wanted.length) return [];
+  const candidates = items.filter(item => !person || item.kind === 'person');
+  const exact = candidates.filter(item => forgetWords(item.text).join(' ') === wanted.join(' '));
+  if (exact.length) return exact;
+  return candidates.filter(item => {
+    const saved = forgetWords(item.text);
+    return saved.length > 0 && (saved.every(word => wanted.includes(word)) || wanted.every(word => saved.includes(word)));
+  });
+}
+
 export function mayForget(item: MemoryItem, messages: string[]): boolean {
   return messages.some(text => {
     const namesItem = contentWords(item.text).some(word => containsName(text, word));
