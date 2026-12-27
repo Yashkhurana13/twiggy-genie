@@ -112,9 +112,9 @@ describe('real chat memory regressions', () => {
     expect(texts(events)).toBe(`You just removed ${dish.name}.`);
     expect(events.some(e => e.type === 'options')).toBe(false);
   });
-  it('corrects a false garlic-free promise naturally', async () => {
+  it('acknowledges a person preference without making an ingredient promise', async () => {
     const events = await collect({ text: "my mother doesn't like garlic", via: 'typed' }, scriptedModel([{ text: 'I can suggest garlic-free dal options.' }]).model);
-    expect(texts(events)).toMatch(/ingredient|restaurant/i);
+    expect(texts(events)).toMatch(/keep.*mind/i);
     expect(texts(events)).not.toMatch(/cart|garlic-free/i);
   });
   it('sends memory as data and exposes background work without calling a model in the turn', async () => {
@@ -130,14 +130,14 @@ describe('real chat memory regressions', () => {
     for await (const event of runTurn(profile, { text: 'what is my name?', via: 'typed' }, { origin: 'http://twiggy.test', model: fake.model, onMemoryPending: needed })) void event;
     expect(needed).toHaveBeenCalledOnce();
   });
-  it.each(['idle', 'count'] as const)('closes the previous messages before adding this user: %s', async trigger => {
+  it.each(['idle', 'count'] as const)('captures idle before and rolling after the current user: %s', async trigger => {
     for (let i = 0; i < (trigger === 'idle' ? 2 : 24); i++) addMessage(state, { role: i % 2 ? 'assistant' : 'user', text: 'Earlier chat', at: new Date(Date.now() - (trigger === 'idle' ? 31 * 60_000 : 0)).toISOString() });
+    let containedCurrent = false;
     mocks.closeSession.mockImplementation(async (_id, _owner, current: Conversation) => {
-      expect(current.messages.some(m => m.text === 'what is my name?')).toBe(false);
-      return true;
+      containedCurrent = current.messages.some(m => m.text === 'what is my name?'); return true;
     });
     await collect({ text: 'what is my name?', via: 'typed' }, scriptedModel([{ text: 'I do not know your name.' }]).model);
-    expect(mocks.closeSession).toHaveBeenCalledOnce();
+    expect(mocks.closeSession).toHaveBeenCalledOnce(); expect(containedCurrent).toBe(trigger === 'count');
   });
   it('does not accept memory or old chat as evidence for a price or model filter', async () => {
     const memory = emptyMemory();
@@ -1711,4 +1711,55 @@ describe('Genie turn coordinator with the actual AI SDK', () => {
     await vi.waitFor(() => expect(fake.inputs).toHaveLength(2)); abort.abort(); await running;
     expect(fake.aborted).toBe(true); expect(state.pending).not.toBeNull(); expect(calls.filter(name => name === 'add_to_cart')).toHaveLength(1); expect(closed).toBe(true);
   });
+});
+
+describe('preference statements and unknown names', () => {
+  it.each(['I hate mushrooms', 'remember I love spicy food', "my mother doesn't like garlic"])('acknowledges %s without false claims or cards', async text => {
+    const fake = scriptedModel([{ text: 'Your order has been placed.' }]);
+    const events = await collect({ text, via: 'typed' }, fake.model);
+    const answer = events.filter(e => e.type === 'text').map(e => e.text).join(' ');
+    expect(answer).toMatch(/got it|keep.*mind/iu);
+    expect(answer).not.toMatch(/order|ingredient|cannot check|cart/iu);
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it.each(['Demo customer', 'Eval user'])('does not repeat the placeholder name %s', async name => {
+    const events: GenieEvent[] = [];
+    for await (const event of runTurn({ ...profile, name }, { text: 'what is my name?', via: 'typed' }, { origin: 'http://127.0.0.1:3000', model: scriptedModel([{ text: `Your name is ${name}.` }]).model })) events.push(event);
+    const answer = events.filter(e => e.type === 'text').map(e => e.text).join(' ');
+    expect(answer).not.toContain(name); expect(answer).toMatch(/don.t.*know|don.t have/iu);
+  });
+});
+
+it('sends the rolling summary as data after sixty messages and keeps the current request last', async () => {
+  for (let i = 0; i < 60; i++) addMessage(state, { role: i % 2 ? 'assistant' : 'user', text: i ? 'Some more food chat.' : 'My name is Rahul and I hate mushrooms.' });
+  const memory = emptyMemory();
+  memory.conversation_summary = { text: 'My name is Rahul and I hate mushrooms.', through: 46 };
+  memory.older_chats = { at: new Date().toISOString(), text: 'Often orders paneer' };
+  mocks.memory.mockResolvedValue(memory);
+  const fake = scriptedModel([input => {
+    const system = JSON.stringify(input.prompt.filter(m => m.role === 'system'));
+    const data = JSON.stringify(input.prompt.filter(m => m.role === 'tool'));
+    expect(system).not.toContain('Rahul'); expect(system).not.toContain('Often orders paneer');
+    expect(data).toContain(memory.conversation_summary!.text); expect(data).toContain('Often orders paneer');
+    expect(JSON.stringify(input.prompt.filter(m => m.role === 'user').at(-1))).toContain('what is my name?');
+    return { text: 'Your name is Rahul and you hate mushrooms.' };
+  }]);
+  const events = await collect({ text: 'what is my name?', via: 'typed' }, fake.model);
+  expect(events.filter(e => e.type === 'text').map(e => e.text).join(' ')).toBe('Your name is Rahul and you hate mushrooms.');
+});
+
+it('uses a dislike from this chat in real search results before saving a summary', async () => {
+  addMessage(state, { role: 'user', text: 'I hate mushrooms' });
+  const connection = await mocks.open(); const actual = connection.call;
+  connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants'
+    ? { restaurants: [{ restaurant, dishes: [{ ...dish, name: 'Mushroom Rice', eta_minutes: 25 }, { ...dish, id: 'D0002', name: 'Plain Dosa', eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null }
+    : actual(name, args);
+  const events = await collect({ text: 'show me food', via: 'typed' }, scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }, { text: 'Choose an option.' }]).model);
+  const picks = events.filter(e => e.type === 'options').flatMap(e => e.options);
+  expect(picks.length).toBeGreaterThan(0); expect(picks.map(p => p.dish.name)).toEqual(['Plain Dosa']);
+});
+
+it.each(['I hate mushrooms, what are my options?', "I love spicy food, I'd like paneer", 'I hate mushrooms, give me dosa'])('does not swallow a food request after a preference: %s', async text => {
+  const events = await collect({ text, via: 'typed' }, scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }, { text: 'Choose an option.' }]).model);
+  expect(events.some(e => e.type === 'options')).toBe(true);
 });

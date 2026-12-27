@@ -100,3 +100,12 @@ it('logout closes before revoking and memory failures never block revocation', a
   expect(response.status).toBe(200); expect(order).toEqual(['close', 'revoke']);
   expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
 });
+
+it('returns older chats last without exposing internal chat ids', async () => {
+  const row = memory.emptyMemory(); const at = new Date().toISOString();
+  row.last_chats = [{ id: 'internal-id', at, text: 'Wanted dosa' }];
+  row.older_chats = { at, text: 'Often orders paneer' };
+  vi.mocked(memory.readMemory).mockResolvedValue(row);
+  const response = await GET(new Request('http://twiggy.test/api/chat/memory', { headers: { authorization: 'Bearer test' } }), context);
+  expect(await response.json()).toEqual({ items: [], last_chats: [{ at, text: 'Wanted dosa' }, row.older_chats] });
+});

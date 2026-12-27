@@ -24,6 +24,7 @@ import { factualReasons, repeatsCard } from './option-reasons';
 import { normaliseDigits, sanitiseMessage } from './sanitise';
 import { hindiBudgetPattern } from './limits';
 import { filterDislikes, forgetMemory, forgetRequested } from './memory';
+import { asksForFood } from './small-talk';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -104,7 +105,13 @@ export class TurnTools {
     this.quantity = request.quantity ?? (selecting || !foodRequest ? this.state.options[0]?.quantity : undefined) ?? 1;
     if (request.quantity !== undefined || (!selecting && foodRequest)) this.state.options = this.state.options.map(row => ({ ...row, quantity: this.quantity }));
   }
-  get recallQuestion() { return /\b(?:what (?:did|have|was) (?:i|my|you)|my name|remember|recall|at the start|earlier|just remove|memor(?:y|ies))\b|\b(?:mera naam|kya yaad|pehle kya|kya hataya)\b|मेरा नाम|क्या याद|पहले क्या|क्या हटाया|मैंने.*(?:कहा|पूछा|माँगा|मांगा|हटाया)/iu.test(this.settings.text); }
+  get recallQuestion() {
+    const text = this.settings.text.trim();
+    // Remove only a historical question's verb before checking for a new food action.
+    const actions = text.replace(/^(?:what (?:did|have) (?:i|you) (?:just )?)(?:show|add|remove|order|change)\b/iu, '');
+    if (asksForFood(actions)) return false;
+    return /^(?:(?:please|genie)[,\s]+)*(?:what (?:is|are) my (?:name|saved preferences|preferences)|what (?:did|have|was) (?:i|my|you)\b|who am i ordering for|(?:do|can) you (?:remember|recall)\b|what do you (?:remember|recall)\b|mera naam kya hai|kya yaad\b|pehle kya\b|(?:maine )?kya hataya\b)|^(?:मेरा नाम क्या|क्या याद|मैंने.*क्या.*(?:हटाया|कहा|पूछा|माँगा|मांगा|जोड़ा))/iu.test(text);
+  }
   private recallsRemoval(text: string): boolean { return this.recallQuestion && this.state.lastCartChange?.action === 'removed' && recallsRemoval(text, this.state.lastCartChange.name, this.state.lastCartChange.quantity); }
   get state() { return this.settings.state; }
   get lines() { return copy[this.state.language]; }
@@ -154,7 +161,7 @@ export class TurnTools {
       cart: this.cart, latestOrder: this.state.latestOrder,
       etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
       userWords: this.userMessages.map(message => message.text),
-      recalledWords: this.recallQuestion ? [...this.state.messages.filter(m => m.role === 'user').map(m => m.text), ...(this.state.memory?.items.map(i => i.text) ?? []), ...(this.state.memory?.last_chats.map(c => c.text) ?? []), ...(this.state.memory?.pending.flatMap(c => c.messages.filter(m => m.role === 'user').map(m => m.text)) ?? [])] : [],
+      recalledWords: this.recallQuestion ? [...this.state.messages.filter(m => m.role === 'user').map(m => m.text), ...(this.state.memory?.items.map(i => i.text) ?? []), ...(this.state.memory?.last_chats.map(c => c.text) ?? []), this.state.memory?.older_chats?.text ?? '', this.state.memory?.conversation_summary?.text ?? '', ...(this.state.memory?.pending.flatMap(c => c.messages.filter(m => m.role === 'user').map(m => m.text)) ?? [])] : [],
       lastRemoval: this.recallQuestion && this.state.lastCartChange?.action === 'removed' ? this.state.lastCartChange : undefined,
       memoryDeleted: this.memoryDeleted,
     };
@@ -205,6 +212,10 @@ export class TurnTools {
   }
   private recoveryLine(): string {
     if (this.blockedReply === 'ingredient') return { english: 'I don’t have ingredient lists to check that. Please ask the restaurant.', hinglish: 'Mere paas ingredients ki list nahi hai, isliye check nahi kar sakti. Restaurant se poochhein.', hindi: 'मेरे पास सामग्री की सूची नहीं है, इसलिए जाँच नहीं कर सकती। कृपया रेस्तराँ से पूछें।' }[this.state.language];
+    if (this.recallQuestion && !this.blockedReply && /\b(?:name|naam)\b|नाम/iu.test(this.settings.text)
+      && /^(?:demo customer|eval user)$/iu.test(this.settings.profile.name.trim()) && !this.state.memory?.items.some(item => item.kind === 'name')) {
+      return { english: 'I don’t know your name yet.', hinglish: 'Mujhe abhi aapka naam nahi pata.', hindi: 'अभी मुझे आपका नाम नहीं पता।' }[this.state.language];
+    }
     if (this.recallQuestion && !this.blockedReply) return { english: 'I don’t have that information in our chat or saved memories.', hinglish: 'Hamari chat ya saved memory mein yeh jaankari nahi hai.', hindi: 'हमारी बातचीत या सहेजी यादों में यह जानकारी नहीं है।' }[this.state.language];
     if (this.blockedReply === 'address') return {
       english: 'The address can be changed in Settings.', hinglish: 'Address Settings mein badal sakte hain.', hindi: 'पता Settings में बदल सकते हैं।',
@@ -415,14 +426,14 @@ export class TurnTools {
           this.turnSearchFeedback = this.state.searchFeedback;
           rows = found.dishes;
           if (found.dishes.length) this.lastAlternatives = [];
-          else if (found.alternatives.length) this.lastAlternatives = filterDislikes(found.alternatives, this.state.memory, this.settings.text);
+          else if (found.alternatives.length) this.lastAlternatives = filterDislikes(found.alternatives, this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
           else this.lastAlternatives = this.lastAlternatives.filter(row => this.safe(row));
           this.remember(this.lastAlternatives);
         } else {
           const menu = MenuOut.parse(raw);
           rows = menu.dishes.map(dish => ({ dish, restaurant: menu.restaurant, eta_minutes: dish.eta_minutes }));
         }
-        rows = filterDislikes(rows.filter(row => this.safe(row)), this.state.memory, this.settings.text);
+        rows = filterDislikes(rows.filter(row => this.safe(row)), this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
         this.remember([...rows.slice(12), ...rows.slice(0, 12)]);
         if (name === 'search_restaurants') {
           this.lastSearch = rows;
@@ -573,7 +584,7 @@ export class TurnTools {
       });
       if (fits.length) rows = fits;
     }
-    rows = filterDislikes(rows, this.state.memory, this.settings.text);
+    rows = filterDislikes(rows, this.state.memory, this.settings.text, this.state.messages.filter(m => m.role === 'user').map(m => m.text));
     this.state.options = rows;
     trimDishes(this.state, this.cart);
     const feedback = this.requestFeedback ?? this.turnSearchFeedback ?? null;

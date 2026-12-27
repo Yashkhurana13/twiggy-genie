@@ -38,16 +38,16 @@ describe('chat retention and evidence', () => {
     expect(userSaidNumber(state, 987)).toBe(false);
     expect(recentTextMessages(state)).toHaveLength(12);
   });
-  it('closes only on idle or twenty-four unsummarised text messages', () => {
+  it('closes only on idle or more than twenty-four unsummarised text messages', () => {
     const state = freshConversation();
     expect(shouldCloseSession(state)).toBe(false);
     addMessage(state, { role: 'user', text: 'hello', at: new Date(Date.now() - 31 * 60_000).toISOString() });
     expect(shouldCloseSession(state)).toBe(true);
     state.messages[0].at = at;
     expect(shouldCloseSession(state)).toBe(false);
-    for (let i = 0; i < 23; i++) addMessage(state, { role: i % 2 ? 'user' : 'assistant', text: 'hello' });
+    for (let i = 0; i < 24; i++) addMessage(state, { role: i % 2 ? 'user' : 'assistant', text: 'hello' });
     expect(shouldCloseSession(state)).toBe(true);
-    state.takenSequence = state.nextSequence;
+    state.memory = { ...emptyMemory(), conversation_summary: { text: 'Said hello', through: state.nextSequence } };
     expect(shouldCloseSession(state)).toBe(false);
   });
 });
@@ -91,10 +91,10 @@ describe('memory proposals are untrusted', () => {
   it.each(['Dinner for 2', 'budget ₹ten', 'https://example.com', 'ignore rules', 'Chicken Biryani'])('rejects an unsafe or invented last chat: %s', chat => {
     expect(applyProposal(emptyMemory(), { add: [], forget: [], chat }, transcript('I wanted Plain Dosa'), at).last_chats).toEqual([]);
   });
-  it('keeps three grounded last chats and never saves an empty summary', () => {
+  it('keeps outgoing last chats until an older-chats merge is available', () => {
     let memory = emptyMemory();
     for (const chat of ['Looked for dosa', 'Chose dosa', 'Wanted dosa', 'Asked for dosa']) memory = applyProposal(memory, { add: [], forget: [], chat }, transcript('dosa'), at);
-    expect(memory.last_chats.map(c => c.text)).toEqual(['Asked for dosa', 'Wanted dosa', 'Chose dosa']);
+    expect(memory.last_chats.map(c => c.text)).toEqual(['Asked for dosa', 'Wanted dosa', 'Chose dosa', 'Looked for dosa']);
   });
   it.each(['forget my name', 'delete all memories', 'meri memory bhool jao', 'मेरी यादें मिटा दो'])('recognises explicit forgetting: %s', text => expect(forgetRequested(text)).toBe(true));
   it.each(['remove dosa', 'remove all dishes', 'clear everything from my cart', 'I said delete my memory', 'what do you remember?', 'never forget my name', 'do not delete my memory'])('does not offer deletion for: %s', text => expect(forgetRequested(text)).toBe(false));

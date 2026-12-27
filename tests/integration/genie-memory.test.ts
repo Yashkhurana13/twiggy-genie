@@ -170,3 +170,55 @@ it('an expired owner cannot enqueue a transcript or overwrite a newer conversati
   expect((await readMemory(id)).pending).toEqual([]);
   expect(freshConversation().messages).toEqual([]);
 });
+
+it('persists rolling summaries separately from known_facts across later turns', async () => {
+  const id = await user();
+  const { closeSessionLocked } = await import('@/genie/memory');
+  const lock = await takeConversation(id);
+  for (let i = 0; i < 26; i++) addMessage(lock.state, { role: i % 2 ? 'assistant' : 'user', text: i ? 'Wanted dosa' : 'My name is Rahul' });
+  await closeSessionLocked(id, lock.owner, lock.state, { rolling: true });
+  await releaseConversation(id, lock.owner);
+  await summarisePending(id, { model: model(async () => ({ chat: 'Rahul wanted dosa', conversation_summary: 'My name is Rahul. Wanted dosa.' })) });
+  expect((await readMemory(id)).conversation_summary).toEqual({ text: 'My name is Rahul. Wanted dosa.', through: 14 });
+  await chat(id, 'Show me paneer');
+  expect((await readMemory(id)).conversation_summary?.through).toBe(14);
+  const [row] = await db.select().from(conversations).where(eq(conversations.user_id, id));
+  expect(row.known_facts).not.toHaveProperty('conversation_summary');
+});
+
+it('a reset with no new user messages invalidates an in-flight rolling job', async () => {
+  const id = await user();
+  const { closeSessionLocked } = await import('@/genie/memory');
+  const lock = await takeConversation(id);
+  for (let i = 0; i < 26; i++) addMessage(lock.state, { role: i % 2 ? 'assistant' : 'user', text: 'Wanted dosa' });
+  await closeSessionLocked(id, lock.owner, lock.state);
+  await releaseConversation(id, lock.owner);
+  let entered = false; let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const job = summarisePending(id, { model: model(async () => { entered = true; await gate; return { chat: 'Wanted dosa', conversation_summary: 'Wanted dosa' }; }) });
+  await vi.waitFor(() => expect(entered).toBe(true));
+  await resetConversation(id); release(); await job;
+  expect((await readMemory(id)).conversation_summary).toBeNull();
+  const next = await readConversation(id);
+  expect(next.chatId).not.toBe(lock.state.chatId); expect(next.nextSequence).toBe(26);
+  await summarisePending(id, { model: model(async () => ({ chat: 'Wanted dosa', conversation_summary: 'Wanted dosa' })) });
+  expect((await readMemory(id)).conversation_summary).toBeNull();
+});
+
+it('updates one entry per chat, folds the fourth and clears both summaries on forget all', async () => {
+  const id = await user();
+  await chat(id, 'I like dosa'); await closeSession(id);
+  await summarisePending(id, { model: model(async () => ({ chat: 'Wanted dosa' })) });
+  await chat(id, 'I like paneer'); await closeSession(id);
+  await summarisePending(id, { model: model(async () => ({ chat: 'Wanted dosa and paneer' })) });
+  expect((await readMemory(id)).last_chats).toHaveLength(1);
+  for (let i = 0; i < 3; i++) {
+    await resetConversation(id); await chat(id, 'I like dosa'); await closeSession(id);
+    await summarisePending(id, { model: model(async () => ({ chat: 'Wanted dosa', older_chats: 'Often chooses dosa and paneer' })) });
+  }
+  const memory = await readMemory(id);
+  expect(memory.last_chats).toHaveLength(3); expect(memory.older_chats?.text).toBe('Often chooses dosa and paneer');
+  await forgetMemory(id, { all: true });
+  const forgotten = await readMemory(id);
+  expect(forgotten.last_chats).toEqual([]); expect(forgotten.older_chats).toBeNull(); expect(forgotten.conversation_summary).toBeNull();
+});

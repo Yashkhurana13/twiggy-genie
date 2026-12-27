@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 export const GET = route(async req => {
   const profile = await requireUser(req, { allowedKinds: ['session', 'eval'] });
   const memory = await readMemory(profile.userId);
-  return Response.json({ items: memory.items.map(({ id, kind, text }) => ({ id, kind, text })), last_chats: memory.last_chats });
+  return Response.json({ items: memory.items.map(({ id, kind, text }) => ({ id, kind, text })), last_chats: [...memory.last_chats, ...(memory.older_chats ? [memory.older_chats] : [])].map(({ at, text }) => ({ at, text })) });
 });
 export const DELETE = route(async req => {
   const profile = await requireUser(req, { allowedKinds: ['session', 'eval'] });

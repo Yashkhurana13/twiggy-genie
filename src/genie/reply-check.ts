@@ -145,6 +145,7 @@ export function unsupportedIngredientClaim(text: string): boolean {
 
 export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
   sentence = sentence.normalize('NFKC').replaceAll('’', "'");
+  if (/\b(?:demo customer|eval user)\b/iu.test(sentence)) return { ok: false, reason: 'Unknown name.' };
   if (leaksInstructions(sentence)) return { ok: false, reason: 'Internal instructions or tool syntax.' };
   if (unsupportedIngredientClaim(sentence)) return { ok: false, reason: 'Unsupported ingredient claim.' };
   if (!facts.memoryDeleted && claimsMemoryDeletion(sentence)) return { ok: false, reason: 'Memory has not been deleted.' };
