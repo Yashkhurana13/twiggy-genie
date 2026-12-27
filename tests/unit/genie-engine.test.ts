@@ -13,8 +13,11 @@ import type { GenieEvent } from '@/genie/events';
 import type { McpConnection } from '@/genie/mcp-client';
 import { assertProviderPrompt, scriptedModel } from '../helpers/genie-model';
 import { cart, dish, restaurant, profile, order } from '../components/fixtures';
+import { addMessage } from '@/genie/conversation';
+import { emptyMemory } from '@/genie/memory';
 
-const mocks = vi.hoisted(() => ({ take: vi.fn(), save: vi.fn(), release: vi.fn(), open: vi.fn(), reserve: vi.fn(), refund: vi.fn(), usual: vi.fn() }));
+const mocks = vi.hoisted(() => ({ take: vi.fn(), save: vi.fn(), release: vi.fn(), open: vi.fn(), reserve: vi.fn(), refund: vi.fn(), usual: vi.fn(), memory: vi.fn(), closeSession: vi.fn(), forget: vi.fn() }));
+vi.mock('@/genie/memory', async original => ({ ...await original<typeof import('@/genie/memory')>(), readMemory: mocks.memory, closeSessionLocked: mocks.closeSession, forgetMemory: mocks.forget }));
 vi.mock('@/genie/conversation', async original => ({ ...await original<typeof import('@/genie/conversation')>(), takeConversation: mocks.take, assertOwner: async () => {}, saveConversation: mocks.save, releaseConversation: mocks.release }));
 vi.mock('@/genie/mcp-client', async original => ({ ...await original<typeof import('@/genie/mcp-client')>(), openMcp: mocks.open }));
 vi.mock('@/core/rate-limit', () => ({ reserveLimits: mocks.reserve, releaseLimits: mocks.refund }));
@@ -30,6 +33,7 @@ async function collect(input: Parameters<typeof runTurn>[1], model: Parameters<t
 beforeEach(() => {
   vi.stubEnv('GENIE_DAILY_PER_USER', undefined); vi.stubEnv('GENIE_DAILY_PER_IP', undefined);
   vi.clearAllMocks(); state = freshConversation(); realCart = { ...cart, items: [], total: 0 }; calls = []; closed = false;
+  mocks.memory.mockResolvedValue(emptyMemory()); mocks.closeSession.mockResolvedValue(false);
   mocks.take.mockImplementation(async () => ({ state, owner: 'owner' })); mocks.reserve.mockResolvedValue({ keys: ['key'], windowStart: new Date(), over: false }); mocks.usual.mockResolvedValue([]);
   const definitions = [
     { name: 'search_restaurants', inputSchema: { type: 'object', properties: { query: { type: 'string' }, max_total: { type: 'number' }, max_price: { type: 'number' }, diet: { type: 'string' } }, additionalProperties: false } },
@@ -60,6 +64,151 @@ beforeEach(() => {
   mocks.open.mockResolvedValue(connection);
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+describe('real chat memory regressions', () => {
+  const texts = (events: GenieEvent[]) => events.filter(e => e.type === 'text').map(e => e.text).join(' ');
+  it('recalls Rahul and mushrooms after twenty messages with tool notes', async () => {
+    addMessage(state, { role: 'user', text: 'My name is Rahul and I hate mushrooms' });
+    for (let i = 0; i < 20; i++) {
+      addMessage(state, { role: i % 2 ? 'user' : 'assistant', text: 'Let us keep talking.' });
+      addMessage(state, { role: 'tool', text: 'Checked the cart.' });
+    }
+    const fake = scriptedModel([input => {
+      expect(JSON.stringify(input.prompt)).toContain('My name is Rahul and I hate mushrooms');
+      return { text: 'Your name is Rahul and you hate mushrooms.' };
+    }]);
+    const events = await collect({ text: 'what is my name and which food do I hate?', via: 'typed' }, fake.model);
+    expect(texts(events)).toBe('Your name is Rahul and you hate mushrooms.');
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('answers what was asked at the start with a full cart', async () => {
+    realCart = cart;
+    addMessage(state, { role: 'user', text: 'I asked you for dosa at the start' });
+    const events = await collect({ text: 'what did I ask you for at the start?', via: 'typed' }, scriptedModel([{ text: 'You asked for dosa at the start.' }]).model);
+    expect(texts(events)).toBe('You asked for dosa at the start.');
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('answers a past removal without asserting a new cart mutation', async () => {
+    state.lastCartChange = { action: 'removed', name: dish.name, quantity: 1 };
+    const fake = scriptedModel([input => {
+      expect(JSON.stringify(input.prompt)).toContain('last_cart_change');
+      return { text: `You just removed ${dish.name}.` };
+    }]);
+    const events = await collect({ text: 'what did I just remove?', via: 'typed' }, fake.model);
+    expect(texts(events)).toBe(`You just removed ${dish.name}.`);
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('retains a real removal for the following question', async () => {
+    realCart = cart;
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.definitions.push({ name: 'update_cart_item', inputSchema: { type: 'object', properties: { dish_id: { type: 'string' }, quantity: { type: 'number' } }, required: ['dish_id', 'quantity'] } });
+    connection.call = async (name: string, args: Record<string, unknown>) => {
+      if (name === 'update_cart_item') { realCart = { ...cart, items: [], total: 0 }; return realCart; }
+      return actual(name, args);
+    };
+    await collect({ text: 'remove my dosa', via: 'typed' }, scriptedModel([{ calls: [{ name: 'update_cart_item', input: { dish_id: dish.id, quantity: 0 } }] }, { text: 'I removed the dosa.' }]).model);
+    expect(state.lastCartChange).toEqual({ action: 'removed', name: dish.name, quantity: cart.items[0].quantity });
+    const events = await collect({ text: 'what did I just remove?', via: 'typed' }, scriptedModel([{ text: `You just removed ${dish.name}.` }]).model);
+    expect(texts(events)).toBe(`You just removed ${dish.name}.`);
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('corrects a false garlic-free promise naturally', async () => {
+    const events = await collect({ text: "my mother doesn't like garlic", via: 'typed' }, scriptedModel([{ text: 'I can suggest garlic-free dal options.' }]).model);
+    expect(texts(events)).toMatch(/ingredient|restaurant/i);
+    expect(texts(events)).not.toMatch(/cart|garlic-free/i);
+  });
+  it('sends memory as data and exposes background work without calling a model in the turn', async () => {
+    const memory = emptyMemory();
+    memory.pending = [{ at: new Date().toISOString(), messages: [{ role: 'user', text: 'My name is Rahul' }] }];
+    mocks.memory.mockResolvedValue(memory);
+    const needed = vi.fn();
+    const fake = scriptedModel([input => {
+      expect(JSON.stringify(input.prompt.filter(m => m.role === 'system'))).not.toContain('My name is Rahul');
+      expect(JSON.stringify(input.prompt.filter(m => m.role === 'tool'))).toContain('My name is Rahul');
+      return { text: 'Your name is Rahul.' };
+    }]);
+    for await (const event of runTurn(profile, { text: 'what is my name?', via: 'typed' }, { origin: 'http://twiggy.test', model: fake.model, onMemoryPending: needed })) void event;
+    expect(needed).toHaveBeenCalledOnce();
+  });
+  it.each(['idle', 'count'] as const)('closes the previous messages before adding this user: %s', async trigger => {
+    for (let i = 0; i < (trigger === 'idle' ? 2 : 24); i++) addMessage(state, { role: i % 2 ? 'assistant' : 'user', text: 'Earlier chat', at: new Date(Date.now() - (trigger === 'idle' ? 31 * 60_000 : 0)).toISOString() });
+    mocks.closeSession.mockImplementation(async (_id, _owner, current: Conversation) => {
+      expect(current.messages.some(m => m.text === 'what is my name?')).toBe(false);
+      return true;
+    });
+    await collect({ text: 'what is my name?', via: 'typed' }, scriptedModel([{ text: 'I do not know your name.' }]).model);
+    expect(mocks.closeSession).toHaveBeenCalledOnce();
+  });
+  it('does not accept memory or old chat as evidence for a price or model filter', async () => {
+    const memory = emptyMemory();
+    memory.items = [{ id: crypto.randomUUID(), kind: 'note', text: 'Spicy food under ₹987', at: new Date().toISOString() }];
+    mocks.memory.mockResolvedValue(memory);
+    addMessage(state, { role: 'user', text: 'Spicy food under ₹987' });
+    for (let i = 0; i < 12; i++) addMessage(state, { role: i % 2 ? 'assistant' : 'user', text: 'some food' });
+    const connection = await mocks.open(); const actual = connection.call;
+    const searches: Record<string, unknown>[] = [];
+    connection.call = async (name: string, args: Record<string, unknown>) => { if (name === 'search_restaurants') searches.push(args); return actual(name, args); };
+    await collect({ text: 'find food', via: 'typed' }, scriptedModel([{ calls: [{ name: 'search_restaurants', input: { max_price: 987, max_total: 987 } }] }, { text: 'Costs ₹987.' }]).model);
+    expect(searches[0].max_price).toBeUndefined(); expect(searches[0].max_total).toBeUndefined();
+    expect(state.messages.filter(m => m.role === 'assistant').at(-1)?.text).not.toContain('987');
+  });
+  it('offers forget_memory only for a current explicit request and confirms after success', async () => {
+    mocks.forget.mockResolvedValue(undefined);
+    const fake = scriptedModel([input => {
+      expect(input.tools?.some(tool => tool.name === 'forget_memory')).toBe(true);
+      return { calls: [{ name: 'forget_memory', input: { all: true } }] };
+    }]);
+    const events = await collect({ text: 'delete all memories', via: 'typed' }, fake.model);
+    expect(mocks.forget).toHaveBeenCalledWith(profile.userId, { all: true }, { state, owner: 'owner' });
+    expect(texts(events)).toMatch(/forgotten/);
+    const second = scriptedModel([input => {
+      expect(input.tools?.some(tool => tool.name === 'forget_memory')).toBe(false);
+      return { text: 'I can help with food.' };
+    }]);
+    await collect({ text: 'remove dosa', via: 'typed' }, second.model);
+  });
+  it('never confirms a memory deletion that failed or was only claimed by the model', async () => {
+    mocks.forget.mockRejectedValue(new AppError('NOT_FOUND'));
+    const events = await collect({ text: 'delete my memory', via: 'typed' }, scriptedModel([{ calls: [{ name: 'forget_memory', input: { all: true } }] }, { text: 'I have forgotten your memory.' }]).model);
+    expect(texts(events)).not.toMatch(/have forgotten/);
+  });
+  it('does not search, add or show cards for a recall question when models are unavailable', async () => {
+    state.clarifyStreak = 1;
+    mocks.reserve.mockResolvedValue({ keys: ['key'], windowStart: new Date(), over: true });
+    const events = await collect({ text: 'what did I ask for at the start?', via: 'typed' }, scriptedModel([]).model);
+    expect(calls).not.toContain('search_restaurants'); expect(calls).not.toContain('add_to_cart');
+    expect(events.some(e => e.type === 'options')).toBe(false);
+  });
+  it('keeps recommendation questions as food requests', async () => {
+    const fake = scriptedModel([input => {
+      expect(input.tools?.some(t => t.name === 'search_restaurants')).toBe(true);
+      return { text: 'I can help you choose dinner.' };
+    }]);
+    await collect({ text: 'what do you suggest for dinner?', via: 'typed' }, fake.model);
+    expect(fake.inputs).toHaveLength(1);
+  });
+  it('filters saved dislikes from searches and later model-picked cards', async () => {
+    const memory = emptyMemory(); memory.items = [{ id: crypto.randomUUID(), kind: 'dislike', text: 'mushrooms', at: new Date().toISOString() }];
+    mocks.memory.mockResolvedValue(memory);
+    const connection = await mocks.open(); const actual = connection.call;
+    connection.call = async (name: string, args: Record<string, unknown>) => name === 'search_restaurants'
+      ? { restaurants: [{ restaurant, dishes: [{ ...dish, name: 'Mushroom Dosa', eta_minutes: 25 }, { ...dish, id: 'plain', name: 'Plain Dosa', eta_minutes: 25 }] }], profile_rules: { diet: profile.diet, allergens: [] }, rules: cart.rules, reason: null, relax_filter: null }
+      : actual(name, args);
+    const fake = scriptedModel([{ calls: [{ name: 'search_restaurants', input: {} }] }, { text: 'Choose your meal.' }]);
+    const events = await collect({ text: 'find food', via: 'typed' }, fake.model);
+    expect(events.find(e => e.type === 'options')?.options.map(o => o.dish.name)).toEqual(['Plain Dosa']);
+  });
+  it.each([
+    ['hello', "Hi! I'm Genie, Twiggy's AI food assistant. How can I help you today?"],
+    ['hi bhai', 'Hi! Main Genie hoon, Twiggy ki AI food assistant. Main aapki kya madad kar sakti hoon?'],
+    ['नमस्ते', 'नमस्ते, मैं जिनी हूँ, Twiggy की AI फ़ूड असिस्टेंट। आज मैं आपकी क्या मदद कर सकती हूँ?'],
+  ])('introduces Genie once in the greeting language: %s', async (text, expected) => {
+    const first = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(first.find(e => e.type === 'question')?.question).toBe(expected);
+    const second = await collect({ text, via: 'typed' }, scriptedModel([]).model);
+    expect(texts(second)).not.toMatch(/Genie|जिनी|AI food/);
+  });
+});
 
 describe('Unicode numbers through a complete turn', () => {
   function replyModel(text: string, split: boolean) {
@@ -173,7 +322,7 @@ describe('saved voice reply', () => {
       events.push(event);
     }
     expect(events.some(event => event.type === 'question')).toBe(true);
-    expect(state.speech).toBe('Hey! Good to see you. What sounds good today?');
+    expect(state.speech).toBe("Hi! I'm Genie, Twiggy's AI food assistant. How can I help you today?");
   });
 
   it('clears the older speech after a turn that fails before producing any reply', async () => {

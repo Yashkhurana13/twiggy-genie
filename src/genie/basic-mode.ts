@@ -55,6 +55,7 @@ export async function showSearchOptions(tools: TurnTools, rows: SavedDish[]): Pr
 }
 
 export async function basicMode(tools: TurnTools, text: string): Promise<void> {
+  if (tools.recallQuestion) { await tools.finishReply(); return; }
   if (smallTalk(tools, text)) return;
   let parsedText = text.replace(/\bvegan\b/gi, 'veg');
   if (/^(?:best(?: rated)?(?: one)?|top rated)[.!]?$/i.test(text)) parsedText = 'first one';

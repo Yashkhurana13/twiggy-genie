@@ -12,6 +12,15 @@ export function smallTalk(tools: TurnTools, text: string): boolean {
   const phrase = text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
   if (!greetings.has(phrase) && !thanks.has(phrase)) return false;
   const lines = copy[tools.state.language];
+  if (greetings.has(phrase) && !tools.state.messages.some(m => m.role === 'assistant')) {
+    const introduction = {
+      english: "Hi! I'm Genie, Twiggy's AI food assistant. How can I help you today?",
+      hinglish: 'Hi! Main Genie hoon, Twiggy ki AI food assistant. Main aapki kya madad kar sakti hoon?',
+      hindi: 'नमस्ते, मैं जिनी हूँ, Twiggy की AI फ़ूड असिस्टेंट। आज मैं आपकी क्या मदद कर सकती हूँ?',
+    }[tools.state.language];
+    tools.askUser({ question: introduction, choices: [] });
+    return true;
+  }
   const warm = thanks.has(phrase) ? lines.thanks : lines.hello;
   if (tools.state.clarifyStreak) tools.say(warm);
   else tools.askUser({ question: `${warm} ${lines.question}`, choices: [] });

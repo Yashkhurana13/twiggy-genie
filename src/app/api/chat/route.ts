@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { after } from 'next/server';
 import { viewCart } from '@/core/cart';
 import { runTurn, turnError } from '@/genie/engine';
-import { readConversation, resetConversation, visibleConversation } from '@/genie/conversation';
+import { ConversationBusy, readConversation, resetConversation, visibleConversation } from '@/genie/conversation';
 import { clientIp, requireUser, route } from '@/lib/http';
+import { greeting, readMemory, summarisePending } from '@/genie/memory';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,8 +23,11 @@ export const POST = route(async req => {
   const disconnected = () => abort.abort();
   req.signal.addEventListener('abort', disconnected, { once: true });
   if (req.signal.aborted) abort.abort();
+  let memoryPending = false;
+  const ip = clientIp(req);
+  after(async () => { if (memoryPending) await summarisePending(profile.userId, { ip }); });
   const encoder = new TextEncoder();
-  const iterator = runTurn(profile, input, { origin: new URL(req.url).origin, ip: clientIp(req), signal: abort.signal });
+  const iterator = runTurn(profile, input, { origin: new URL(req.url).origin, ip, signal: abort.signal, onMemoryPending: () => { memoryPending = true; } });
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
@@ -41,12 +46,17 @@ export const POST = route(async req => {
 });
 export const GET = route(async req => {
   const profile = await requireUser(req, { allowedKinds });
-  const [state, cart] = await Promise.all([readConversation(profile.userId), viewCart(profile)]);
-  return Response.json(visibleConversation(state, cart));
+  const [state, cart, memory] = await Promise.all([readConversation(profile.userId), viewCart(profile), readMemory(profile.userId)]);
+  return Response.json({ ...visibleConversation(state, cart), greeting: greeting(profile.name, memory) });
 });
 export const DELETE = route(async req => {
   const profile = await requireUser(req, { allowedKinds });
   try { await resetConversation(profile.userId); }
-  catch (error) { return Response.json({ error: { message: turnError(error), next_step: 'Try again in a moment.' } }, { status: 409 }); }
+  catch (error) {
+    if (!(error instanceof ConversationBusy)) throw error;
+    return Response.json({ error: { code: 'INVALID_INPUT', message: turnError(error), next_step: 'Try again in a moment.' } }, { status: 409 });
+  }
+  const ip = clientIp(req);
+  after(() => summarisePending(profile.userId, { ip }));
   return Response.json({ ok: true });
 });

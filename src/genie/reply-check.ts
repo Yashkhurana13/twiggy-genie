@@ -6,6 +6,7 @@ import { baseInstructions } from './prompt';
 import { replySentences } from './reply-text';
 import { hindiBudgetPattern, hindiRupeePattern, readLimits } from './limits';
 import type { OrderRules, Profile } from '@/core/types';
+import { allergenAliases } from '@/core/allergens';
 
 type DishFact = Pick<DishOut, 'name' | 'price'>;
 /** Build these facts from successful public tool results, the current cart, the latest order and user messages. */
@@ -31,11 +32,14 @@ export type KnownFacts = {
   } | null;
   etas: readonly number[]; // Minutes from tool results, cart, preview and latest order.
   userWords: readonly string[];
+  recalledWords?: readonly string[];
+  lastRemoval?: { name: string; quantity: number };
+  memoryDeleted?: boolean;
 };
 
 const instructions = [
   ...Object.values(SKILLS).map(text => text.split(/\n(?:## Examples\b|User:)/u)[0].replace(/^#.*$/gm, '')),
-  baseInstructions.data, baseInstructions.replyScope, ...Object.values(baseInstructions.languages),
+  baseInstructions.data, baseInstructions.memory, baseInstructions.replyScope, ...Object.values(baseInstructions.languages),
 ];
 const copiedSentences = new Set(instructions.flatMap(replySentences).map(words).filter(tokens => tokens.length >= 3).map(tokens => tokens.join(' ')));
 const copiedPhrases = new Set(instructions.flatMap((text) => {
@@ -106,22 +110,48 @@ function unavailableRequest(sentence: string, name: string, userWords: string[])
   return false;
 }
 
-export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
-  sentence = sentence.normalize('NFKC').replaceAll('’', "'");
+export function leaksInstructions(sentence: string): boolean {
   if (/\b[DR]\d+\b|`|<\||<\/?tool_call\b|\{[^{}]*["'“‘][^"'”’]+["'”’]\s*:|\b(?:const|let|var)\s+\w+\s*=|\bfunction\s*\w*\s*\(|=>|\b[a-z][a-z\d]*_[a-z\d_]+\b/iu.test(sentence)) {
-    return { ok: false, reason: 'Internal tool syntax.' };
+    return true;
   }
   const tokens = words(sentence);
   if (replySentences(sentence).some(part => copiedSentences.has(words(part).join(' ')))) {
-    return { ok: false, reason: 'Text copied from instructions.' };
+    return true;
   }
   if (tokens.some((_, i) => copiedPhrases.has(tokens.slice(i, i + 8).join(' ')))) {
-    return { ok: false, reason: 'Text copied from a skill.' };
+    return true;
   }
+  return false;
+}
+
+export function unsupportedIngredientClaim(text: string): boolean {
+  const patterns = [
+    /([\p{L}\p{M}]+)[- ]free\b/giu,
+    /\b(?:no|without|bina)\s+([\p{L}\p{M}]+)/giu,
+    /\b(?:does not|doesn't|do not|don't)\s+contain\s+([\p{L}\p{M}]+)/giu,
+    /([\p{L}\p{M}]+)\s*(?:रहित|के बिना)/gu,
+    /बिना\s+([\p{L}\p{M}]+)/gu,
+  ];
+  const nonIngredients = new Set('made were be it this that is are not order orders cart bill new more other problem worries need food dishes meal options confirmation budget limit veg nonveg jain vegetarian safe matching dessert ऑर्डर कार्ट बिल'.split(' '));
+  return text.split(/[;.!।]+|,|\s+(?:but|however|and|lekin|magar|aur|लेकिन|मगर|और)\s+/iu).some(clause => {
+    if (/\b(?:can't|cannot|don't have|no ingredient|ask the restaurant|can't check)\b|जानकारी नहीं|जाँच नहीं|check nahi/iu.test(clause)) return false;
+    if (/^\s*no [\p{L}\p{M}]+ for you\s*$/iu.test(clause)) return false;
+    return patterns.some(pattern => [...clause.matchAll(pattern)].some(match => {
+      const ingredient = match[1].toLowerCase();
+      return !nonIngredients.has(ingredient) && !Object.hasOwn(allergenAliases, ingredient);
+    }));
+  });
+}
+
+export function checkSentence(sentence: string, facts: KnownFacts): { ok: true } | { ok: false; reason: string } {
+  sentence = sentence.normalize('NFKC').replaceAll('’', "'");
+  if (leaksInstructions(sentence)) return { ok: false, reason: 'Internal instructions or tool syntax.' };
+  if (unsupportedIngredientClaim(sentence)) return { ok: false, reason: 'Unsupported ingredient claim.' };
+  if (!facts.memoryDeleted && claimsMemoryDeletion(sentence)) return { ok: false, reason: 'Memory has not been deleted.' };
   if (asksForPrivateDetails(sentence)) return { ok: false, reason: claimReasons.privateDetails };
   const claim = falseClaim(sentence, facts.latestOrder, facts.replyBlock, facts.optionReason);
   if (claim) return { ok: false, reason: claim };
-  if (facts.cartUnchanged && claimsCartChange(sentence)) return { ok: false, reason: claimReasons.cart };
+  if (facts.cartUnchanged && claimsCartChange(sentence) && !recallsRemoval(sentence, facts.lastRemoval?.name, facts.lastRemoval?.quantity)) return { ok: false, reason: claimReasons.cart };
   if (facts.rules && /\b(?:this order|is order)\b|इस ऑर्डर/u.test(sentence) && /\b(?:i'll|i will|main)\b|मैं/iu.test(sentence)) {
     const promised = readLimits(sentence);
     const allergens = new Set<string>([...facts.rules.allergens, ...(facts.profile?.allergens ?? [])]);
@@ -157,11 +187,11 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
   }
 
   const knownNames = [
-    ...facts.dishes, ...facts.restaurants, ...(facts.cart?.items.map(({ dish }) => dish) ?? []),
+    ...facts.dishes, ...facts.restaurants, ...(facts.lastRemoval ? [facts.lastRemoval] : []), ...(facts.cart?.items.map(({ dish }) => dish) ?? []),
     ...(facts.cart?.restaurant ? [facts.cart.restaurant] : []), ...(facts.latestOrder?.items ?? []),
     ...(facts.latestOrder?.restaurant ? [facts.latestOrder.restaurant] : []),
   ].map(({ name }) => normal(name));
-  const userWords = facts.userWords.map(normal);
+  const userWords = [...facts.userWords, ...(facts.recalledWords ?? [])].map(normal);
   let remaining = normal(sentence);
   for (const name of catalogueNames) {
     if (!remaining.includes(name)) continue;
@@ -172,4 +202,17 @@ export function checkSentence(sentence: string, facts: KnownFacts): { ok: true }
     remaining = remaining.replaceAll(name, ' ');
   }
   return { ok: true };
+}
+
+export function recallsRemoval(text: string, name?: string, quantity?: number): boolean {
+  if (!name) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const count = quantity === undefined ? '' : `(?:${quantity}\\s*(?:x|×)\\s*)?`;
+  return new RegExp(`^(?:you (?:just |had )?removed (?:the )?${count}${escaped}(?: from (?:your|the) cart)?|aapne (?:abhi )?${count}${escaped} hata diya(?: tha)?|आपने (?:अभी )?${count}${escaped} (?:हटाया|हटा दिया)(?: था)?)[.!।]?$`, 'iu').test(text.trim());
+}
+
+function claimsMemoryDeletion(text: string): boolean {
+  return /\b(?:memory|memories|preferences?|name)\b|याद|मेमोरी|नाम/iu.test(text)
+    && /\b(?:forgotten|forgot|deleted|erased|cleared|removed)\b|\b(?:maine|humne)\b.{0,60}\b(?:bhool|bhul|mita|hata)\b|मैंने.{0,60}(?:मिटा|भुला|हटा)|मिटा दी|हटा दी|भूल गई|भूल गया/iu.test(text)
+    && !/\b(?:not|never|can't|cannot|haven't|don't|nahi|nahin)\b|नहीं/iu.test(text);
 }

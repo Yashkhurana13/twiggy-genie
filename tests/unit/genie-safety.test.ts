@@ -66,7 +66,7 @@ describe('Genie safety boundaries', () => {
     state.pending = { preview, stage: 'first', bill: 'seen-bill' };
     for (let i = 0; i < 20; i++) addMessage(state, { role: 'user', text: `Message ${i}` });
     const visible = visibleConversation(state, cart);
-    expect(visible.messages).toHaveLength(12);
+    expect(visible.messages).toHaveLength(20);
     expect(JSON.stringify(visible.messages)).not.toContain(preview.confirmation_id);
     expect(visible.preview?.preview.confirmation_id).toBe(preview.confirmation_id);
   });

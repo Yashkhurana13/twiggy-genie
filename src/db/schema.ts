@@ -87,6 +87,15 @@ export const conversations = pgTable('conversations', {
   clarify_streak: integer('clarify_streak').notNull().default(0), updated_at: date('updated_at').notNull().defaultNow(),
 });
 
+export const genieMemories = pgTable('genie_memories', {
+  user_id: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  items: jsonb('items').$type<import('@/genie/memory').MemoryItem[]>().notNull().default([]),
+  last_chats: jsonb('last_chats').$type<import('@/genie/memory').LastChat[]>().notNull().default([]),
+  pending: jsonb('pending').$type<import('@/genie/memory').PendingChat[]>().notNull().default([]),
+  version: integer('version').notNull().default(0),
+  updated_at: date('updated_at').notNull().defaultNow(),
+});
+
 export const orderStreamLeases = pgTable('order_stream_leases', {
   id: uuid('id').defaultRandom().primaryKey(),
   user_id: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
