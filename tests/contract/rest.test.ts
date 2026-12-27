@@ -13,6 +13,10 @@ describe('REST over HTTP', () => {
       method: 'POST', headers: { origin: new URL(url).origin, 'content-type': 'application/json' }, body: JSON.stringify({ profile: 'jain' }),
     });
     expect(response.status).toBe(404);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await response.json()).toEqual({ error: {
+      code: 'NOT_FOUND', message: expect.any(String), next_step: expect.any(String),
+    } });
     expect(response.headers.get('set-cookie')).toBeNull();
   });
 
