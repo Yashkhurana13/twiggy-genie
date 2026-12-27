@@ -32,6 +32,9 @@ export function knownSearchName(text: string): boolean {
 const sentenceWords = new Set(`
   i me my we us our you your am is are was be been want wants wanted would could can
   i'm i'd i've have love mood in yummy delicious few options
+  what which how why where about with having craving option menu
+  kya kaunsa kaunsi kaise saath sath garam garma plate plates sakte sakta sakti
+  bachche bachchon bacche milega milenge milegi कौन कैसे साथ गरम गर्म बच्चे प्लेट
   will like need feel feeling hungry hunger eat eating to and it this that the a an
   get give show find search suggest recommend order ordering from some something anything
   food foods meal meals breakfast brunch lunch dinner supper snack snacks tiffin please
@@ -72,6 +75,7 @@ export function readFoodQuery(text: string, cuisine?: string, diet?: string): st
   query = query.replace(/(?:\bin\s+)?\d+\s*(?:minutes?|mins?|hours?|hrs?)\s*(?:ke andar|mein)?/g, ' ');
   query = query.replace(/\d[\d,]*(?:\.\d+)?\s*k?\s*(?:(?:rupees|rupaye)\s*)?(?:ke andar|se kam|tak|se (?:zyada|jyada) nahi)\b/g, ' ');
   query = query.replace(/^(?:\d+|one|two|three|four|five|ek|do|teen|एक|दो|तीन)\s+(?:(?:plates?|portions?|प्लेट)\s+)?/u, '');
+  query = query.replace(/\bnon(?:[ -]?veg| vegetarian)\b/giu, ' ');
   if (diet) query = query.replace(/\b(?:vegetarian|pure veg|veg|jain)\b|शाकाहारी/gu, ' ');
   if (cuisine && cuisine !== 'Biryani') {
     query = query.replaceAll(cuisine.toLowerCase(), ' ');

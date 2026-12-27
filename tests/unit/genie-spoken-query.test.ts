@@ -14,11 +14,17 @@ const unnamed = [
   'show me something good for lunch', 'find me something cheap', 'get me some food',
   'show me the best places', 'mujhe jaldi se kuch chahiye',
   'मुझे कुछ तीखा खाना है', 'मुझे भूख लगी है',
+  'what do you recommend', 'Bhai kuch garam garam khila do',
+  'koi option batao', 'bachche ke liye kuch batao',
+  'mujhe non veg khana hai', 'mujhe non-veg khana hai',
+  'mujhe nonveg khana hai', 'mujhe non vegetarian khana hai',
 ];
 
 // Additional everyday voice requests, separate from the supplied examples.
 const extra: [string, string | null][] = [
   ['Could you show me something tasty for dinner?', null],
+  ['mujhe chai ke saath kuch khana hai', 'chai'],
+  ['I want sushi please', 'sushi'],
   ['Please find me a quick snack', null],
   ['I am hungry and want something good', null],
   ["I'd like something light for supper", null],
@@ -90,6 +96,10 @@ it.each(extra)('extracts only a named food from everyday speech: %s', (text, nam
   expect(requestedFood(text)?.name.toLowerCase() ?? null).toBe(name);
   expect(basicParse(text).query?.toLowerCase() ?? null).toBe(name);
   expect(requestedSearchName(text)?.toLowerCase() ?? null).toBe(name);
+});
+
+it.each(['do you have momos', 'momos milenge kya'])('keeps the momos query in %s', text => {
+  expect(basicParse(text).query).toBe('momos');
 });
 
 it.each([

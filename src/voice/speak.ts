@@ -8,7 +8,13 @@ function audioParts(data: string): Uint8Array[] {
   return parts.flatMap((part: { inlineData?: { mimeType: string; data: string } }) => {
     if (!part.inlineData) return [];
     const { mimeType, data } = part.inlineData;
-    if (!/^audio\/l16;\s*rate=24000;\s*channels=1$/i.test(mimeType) || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)) throw new Error('Invalid voice audio.');
+    const [type, ...parameters] = mimeType.toLowerCase().split(';').map(part => part.trim());
+    const validParameters = parameters.every(parameter => {
+      const [name, ...values] = parameter.split('=').map(part => part.trim());
+      const value = values.join('=');
+      return name === 'rate' ? value === '24000' : name === 'channels' ? value === '1' : name === 'codec' ? value === 'pcm' : true;
+    });
+    if (!['audio/l16', 'audio/pcm'].includes(type) || !validParameters || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)) throw new Error('Invalid voice audio.');
     return [Buffer.from(data, 'base64')];
   });
 }

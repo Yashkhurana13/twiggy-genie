@@ -2,7 +2,7 @@ import { AppError } from '@/core/errors';
 import { readAnswer } from '@/genie/confirm';
 import { attempt, available, checkResponse, failed, RecordingTooLong, type VoiceEnvironment } from './providers';
 
-const hinglishPrompt = 'Bhai, kuch spicy dikhao under 300 rupaye. Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy.';
+const hinglishPrompt = 'Kuch teekha, meetha ya halka dikhao, 300 rupaye ke andar. Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy.';
 const normal = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const silencePhrases = new Set([
   'you', 'thank you', 'thank you very much', 'thanks', 'thanks for watching', 'thank you for watching',
@@ -39,15 +39,18 @@ export type Transcription = { text: string; confident: boolean };
 function whisperText(result: WhisperResult & { text: string }, turbo: boolean): Transcription {
   const segments: Segment[] = result.segments?.length ? result.segments : [{}];
   const segmentText = segments.every(segment => typeof segment.text === 'string');
+  let droppedWords = false;
   const kept = segments.map(segment => ({ ...segment, text: normalAnswer(clean(segment.text ?? result.text)) })).filter(segment => {
     if (!segment.text) return false;
     const highNoSpeech = typeof segment.no_speech_prob === 'number' && segment.no_speech_prob > 0.6;
     if (silencePhrases.has(normal(segment.text)) && (turbo || highNoSpeech)) return false;
-    return turbo ? !(typeof segment.avg_logprob === 'number' && segment.avg_logprob < -1)
+    const keep = turbo ? !(typeof segment.avg_logprob === 'number' && segment.avg_logprob < -1)
       : !highNoSpeech || readAnswer(segment.text) !== 'other';
+    if (!keep && !silencePhrases.has(normal(segment.text))) droppedWords = true;
+    return keep;
   });
   const text = clean(segmentText ? kept.map(segment => segment.text).join(' ') : kept.length ? normalAnswer(clean(result.text)) : '');
-  const confident = Boolean(text) && kept.every(segment =>
+  const confident = Boolean(text) && !droppedWords && kept.every(segment =>
     typeof segment.avg_logprob === 'number' && Number.isFinite(segment.avg_logprob) && segment.avg_logprob > -1
     && typeof segment.no_speech_prob === 'number' && Number.isFinite(segment.no_speech_prob)
     && segment.no_speech_prob >= 0 && segment.no_speech_prob < 0.95);
@@ -86,6 +89,13 @@ export async function transcribe(audio: Uint8Array, mimeType: string, language: 
       }));
       await checkResponse(response, request);
       const result = await request.run(() => response.json());
+      const details: unknown = result.usageMetadata?.promptTokensDetails;
+      if (Array.isArray(details)) {
+        for (const detail of details) {
+          const tokens: unknown = detail?.modality === 'AUDIO' ? detail.tokenCount : undefined;
+          if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens / 32 > 25) throw new RecordingTooLong(tokens / 32);
+        }
+      }
       const parts: { text?: string }[] | undefined = result.candidates?.[0]?.content?.parts;
       if (!Array.isArray(parts) || !parts.some(part => typeof part.text === 'string')) throw new Error('Invalid voice response.');
       return { text: normalAnswer(clean(parts.map(part => part.text ?? '').join(''))), confident: false };
