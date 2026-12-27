@@ -22,6 +22,12 @@ function errorResponse(req: Request, code: ErrorCode | 'INTERNAL_ERROR', message
   return Response.json({ error: { code, message, next_step: nextStep } }, { status, headers: { 'cache-control': 'no-store', 'x-request-id': id } });
 }
 
+export function appErrorResponse(req: Request, error: AppError): Response {
+  const response = errorResponse(req, error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
+  if (error.code === 'RATE_LIMITED') response.headers.set('retry-after', String(error.retryAfter ?? 600));
+  return response;
+}
+
 function matchesOrigin(req: Request): boolean {
   const origin = req.headers.get('origin');
   if (!origin) return false;
@@ -56,9 +62,7 @@ export function route(handler: RouteHandler): RouteHandler {
       return response;
     } catch (error) {
       if (error instanceof AppError) {
-        const response = errorResponse(req, error.code, error.message, error.nextStep, statuses[error.code] ?? 409);
-        if (error.code === 'RATE_LIMITED') response.headers.set('retry-after', String(error.retryAfter ?? 600));
-        return response;
+        return appErrorResponse(req, error);
       }
       if (error instanceof z.ZodError || error instanceof SyntaxError) {
         return errorResponse(req, 'INVALID_INPUT', 'Invalid request.', 'Check the JSON body and supported fields.', 400);
