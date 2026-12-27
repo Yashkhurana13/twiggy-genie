@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let transcribe: typeof import('@/voice/transcribe').transcribe;
 const audio = new Uint8Array(100);
 const env = { GROQ_API_KEY: 'groq-secret', GOOGLE_GENERATIVE_AI_API_KEY: 'google-secret' };
-const prompt = 'Bhai, kuch spicy dikhao under 300 rupaye. Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy.';
+const prompt = 'Kuch teekha, meetha ya halka dikhao, 300 rupaye ke andar. Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy.';
 const spoken = (text = 'Paneer please', segment = { no_speech_prob: 0.1, avg_logprob: -0.2 }) => Response.json({ text, segments: [segment] });
 
 beforeEach(async () => {
@@ -71,12 +71,18 @@ describe('voice transcription', () => {
     { text: prompt, segments: [{ no_speech_prob: 0.1 }] },
     { text: prompt.replaceAll('.', ''), segments: [{ no_speech_prob: 0.1 }] },
     { text: (prompt + ' ' + prompt).replaceAll('.', ''), segments: [{ no_speech_prob: 0.1 }] },
-    { text: 'Bhai, kuch spicy dikhao under 300 rupaye.', segments: [{ no_speech_prob: 0.1 }] },
+    { text: 'Kuch teekha, meetha ya halka dikhao, 300 rupaye ke andar.', segments: [{ no_speech_prob: 0.1 }] },
+    { text: 'Kuch teekha, meetha ya halka dikhao, 300 rupaye ke andar. Kuch teekha, meetha ya halka dikhao, 300 rupaye ke andar.', segments: [{ no_speech_prob: 0.1 }] },
     { text: 'Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy. Schezwan fried rice, paneer, biryani, dosa, Jain, peanut allergy.', segments: [{ no_speech_prob: 0.1 }] },
   ])('returns silence without falling through: $text', async body => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(body));
     expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: '', confident: false });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a customer sentence that shares words with the hint', async () => {
+    const fetch: typeof globalThis.fetch = async () => spoken('Kuch teekha dikhao');
+    expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: 'Kuch teekha dikhao', confident: true });
   });
 
   it('retains speech when any v3 segment is at or below the silence threshold', async () => {
@@ -153,6 +159,26 @@ describe('voice transcription', () => {
     expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: 'Yes. Please.', confident: false });
   });
 
+  it.each([false, true])('does not confidently confirm after dropping real words (turbo: %s)', async turbo => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (turbo) fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    fetch.mockImplementation(async () => Response.json({ text: 'Yes, but make it two', segments: [
+      { text: 'Yes,', no_speech_prob: 0.1, avg_logprob: -0.2 },
+      { text: ' but make it two', no_speech_prob: 0.9, avg_logprob: -1.2 },
+    ] }));
+    expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: 'Yes,', confident: false });
+  });
+
+  it.each([false, true])('keeps confidence when only empty text, punctuation, hints and silence phrases are dropped (turbo: %s)', async turbo => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    if (turbo) fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    fetch.mockImplementation(async () => Response.json({ text: 'Yes,', segments: [
+      { text: 'Yes,', no_speech_prob: 0.1, avg_logprob: -0.2 },
+      ...['', ' \u0000 ', '.', prompt, ' Thank you.'].map(text => ({ text, no_speech_prob: 0.9, avg_logprob: -1.2 })),
+    ] }));
+    expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: 'Yes,', confident: true });
+  });
+
   it.each([false, true])('rejects excessive Groq duration before returning text or trying another provider (turbo: %s)', async turbo => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     if (turbo) fetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
@@ -164,6 +190,31 @@ describe('voice transcription', () => {
   it('allows exactly 25 seconds of Groq audio', async () => {
     const fetch: typeof globalThis.fetch = async () => Response.json({ text: 'Dosa', duration: 25, segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }] });
     expect(await transcribe(audio, 'audio/webm', 'en-IN', { env, fetch })).toEqual({ text: 'Dosa', confident: true });
+  });
+
+  it.each(['audio/webm', 'audio/mp4', 'audio/ogg'])('rejects excessive Gemini audio using AUDIO prompt tokens: %s', async mimeType => {
+    const { RecordingTooLong } = await import('@/voice/providers');
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => init?.body instanceof FormData
+      ? new Response(null, { status: 503 })
+      : Response.json({ candidates: [{ content: { parts: [{ text: 'Yes.' }] } }], usageMetadata: {
+        promptTokensDetails: [{ modality: 'TEXT', tokenCount: 32 }, { modality: 'AUDIO', tokenCount: 801 }],
+      } }));
+    const pending = transcribe(audio, mimeType, 'en-IN', { env, fetch });
+    await expect(pending).rejects.toBeInstanceOf(RecordingTooLong);
+    await expect(pending).rejects.toMatchObject({ duration: 25.03125, code: 'INVALID_INPUT', message: 'The recording is too long.', nextStep: 'Keep each message under 20 seconds.' });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    undefined, null, {}, { promptTokensDetails: {} }, { promptTokensDetails: [] },
+    { promptTokensDetails: [null, {}, { modality: 'TEXT', tokenCount: 9000 }] },
+    { promptTokensDetails: [{ modality: 'AUDIO', tokenCount: '801' }] },
+    { promptTokensDetails: [{ modality: 'AUDIO', tokenCount: null }] },
+    { promptTokensDetails: [{ modality: 'AUDIO', tokenCount: -1 }] },
+    { promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 800 }] },
+  ])('preserves Gemini transcription for absent, invalid or at-limit duration metadata: %j', async usageMetadata => {
+    const fetch: typeof globalThis.fetch = async () => Response.json({ candidates: [{ content: { parts: [{ text: 'Dosa' }] } }], usageMetadata });
+    expect(await transcribe(audio, 'audio/webm', 'en-IN', { env: { GOOGLE_GENERATIVE_AI_API_KEY: 'key' }, fetch })).toEqual({ text: 'Dosa', confident: false });
   });
 
   it.each(['.', '123'])('also filters letterless Gemini text: %s', async text => {

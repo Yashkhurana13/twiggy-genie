@@ -17,6 +17,28 @@ beforeEach(async () => { vi.resetModules(); ({ openSpeech } = await import('@/vo
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('streamed Gemini speech', () => {
+  it.each([
+    'audio/L16', 'audio/pcm', 'AuDiO/PcM; CoDeC=PcM',
+    'audio/L16; channels=1; rate=24000', 'audio/pcm; rate=24000',
+    'audio/L16; channels=1', 'audio/pcm; codec=pcm; channels=1; rate=24000',
+    'audio/L16; extra=ignored; rate=24000; codec=pcm; channels=1',
+    ' AUDIO/PCM ; CHANNELS = 1 ; RATE = 24000 ; CODEC = PCM ',
+  ])('accepts supported PCM MIME variants with defaults and extra parameters: %s', async mimeType => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => response(event([1, 2], mimeType)));
+    expect(await pcm(await openSpeech('Hello.', { env, fetch }))).toEqual([1, 2]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'audio/mp3', 'audio/L16; rate=16000', 'audio/pcm; channels=2',
+    'audio/L16; codec=mp3', 'audio/pcm; rate=', 'audio/L16; channels=', 'audio/pcm; codec=',
+    'audio/L16; rate=24000; channels=2', 'audio/pcm; codec=pcm; rate=48000',
+  ])('rejects unsupported audio types or explicit PCM parameters: %s', async mimeType => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => response(event([1, 2], mimeType)));
+    expect(await openSpeech('Hello.', { env, fetch })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it.each([1, 2, 7, 10000])('parses SSE split every %s bytes, CRLF, multiple events, metadata and odd PCM fragments', async split => {
     const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
       expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:streamGenerateContent?alt=sse');
