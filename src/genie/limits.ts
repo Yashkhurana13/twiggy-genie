@@ -201,9 +201,14 @@ function readDiets(text: string): Diet[] {
   return [...found];
 }
 
-const amount = '([+-]?\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?(?:\\s*k\\b)?)';
+const hundreds: Record<string, number> = { एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5, पांच: 5, छह: 6, सात: 7, आठ: 8, नौ: 9 };
+const amount = `([+-]?\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?(?:\\s*k\\b)?|(?:${Object.keys(hundreds).join('|')})\\s+सौ)`;
 const currency = '(?:₹|rs\\.?|inr)\\s*';
+export const hindiRupeePattern = String.raw`(?:रुपये|रुपए|रूपये|रूपए|रुपया|रु\.?)(?![\p{L}\p{M}])`;
+// Shared with food-query cleaning so budget words cannot become a dish name.
+export const hindiBudgetPattern = new RegExp(`(?<![\\p{L}\\p{M}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:${hindiRupeePattern}\\s*)?(?:के\\s+(?:अंदर|अन्दर)|से\\s+कम|तक|से\\s+(?:ज\\u093c?|ज़)्यादा\\s+नहीं)(?![\\p{L}\\p{M}\\p{N}])`, 'giu');
 const budgetPatterns = [
+  hindiBudgetPattern,
   new RegExp(`\\b(?:under|below|within|less than|at most|up\\s?to|(?:no|not) more than)\\s*(?:${currency})?${amount}`, 'giu'),
   new RegExp(`\\b(?:maximum(?: budget)?|max(?: budget)?|budget|(?:i can )?spend)(?: is| of)?\\s*:?\\s*(?:${currency})?${amount}`, 'giu'),
   new RegExp(`(?<![\\p{L}\\p{N}.,+-])(?:${currency})?${amount}\\s*(?:(?:rupees|rupaye|rupe)\\s*)?(?:ke andar|se kam|tak|se (?:zyada|jyada) nahi)\\b`, 'giu'),
@@ -213,6 +218,8 @@ const budgetPatterns = [
 ];
 
 function parseAmount(raw: string): number | undefined {
+  const hundred = /^(\S+)\s+सौ$/u.exec(raw);
+  if (hundred) return hundreds[hundred[1]] * 100;
   const thousands = raw.endsWith('k');
   const [whole, fraction] = raw.replace(/\s*k$/, '').split('.');
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})$/.test(whole)) return undefined;
@@ -223,7 +230,7 @@ function parseAmount(raw: string): number | undefined {
 }
 
 export function readPrices(text: string): { max_total?: number; max_price?: number } {
-  const clean = sanitiseMessage(text).toLowerCase().replace(/[०-९]/gu, digit => String(digit.charCodeAt(0) - 0x0966));
+  const clean = sanitiseMessage(text).toLowerCase();
   const latest = { max_total: -1, max_price: -1 };
   const prices: { max_total?: number; max_price?: number } = {};
   for (const pattern of budgetPatterns) {

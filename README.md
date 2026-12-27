@@ -38,9 +38,9 @@ Two ways to order the same meal:
 
 ### Talk to Genie
 
-Open **Ask Genie**, tap the mic once and speak. Genie answers aloud, shows the dishes, then listens again by itself. Tap while Genie is speaking to interrupt. Your words and the answer also appear as text.
+Open **Ask Genie**, tap the mic once and just talk. The conversation is live: the mic stays open, and you can talk over Genie to interrupt. Your words and the answers also appear as text. If the live service isn't available, Genie switches to taking turns: you speak, it answers, it listens again.
 
-The first time, a short note says where your voice goes: Groq or Google turns it into text. Twiggy doesn't save recordings. Orders above ₹2,000 always need a tap, even in a voice chat.
+The first time, a short note says where your voice goes: Google, with Groq as a backup. Both may use it to improve their services. Twiggy doesn't save recordings. Orders above ₹2,000 always need a tap, even in a voice chat.
 
 ### Connect your own AI assistant
 
@@ -155,13 +155,13 @@ We also gave an outside AI only the MCP address and a token, and asked it to sho
 | Protection against prompt injection | Done |
 | Tests with real AI models | Done |
 | Bonus: Hinglish and Hindi | Done |
-| Bonus: voice to voice | Done. Speech to text, Genie, then text to speech, all on free services |
+| Bonus: voice to voice | Done. A live conversation you can interrupt, with a turn-by-turn backup, all on free services |
 | Bonus: group orders | Not built |
 
 ## Known limits
 
 - The free AI models allow only a few requests a minute. When they are busy, Genie tries the next model, then Basic mode.
-- Google's free voices allow three replies a minute for each of the three voice models. After that, the browser's own voice reads the reply, and it sounds plainer.
+- Live voice depends on Google's free tier. If it is busy, Genie switches to turn-by-turn voice. Google's free voices for that have small limits (for example, 10 replies a day on the first of three models). After that, the browser's own voice reads the reply, and it sounds plainer.
 - An allergy mentioned only in chat, in very unusual words, can be missed. Allergies saved in Account are always enforced.
 - Order tracking is a simulation based on time.
 - The menu data has no vegan label. Genie treats vegan as vegetarian without dairy or egg, and says that it can't check for honey.

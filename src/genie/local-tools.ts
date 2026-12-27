@@ -19,8 +19,10 @@ import { isConfirmation, isEmptyCartText, plainReply, replySentences } from './r
 import { dropInventedFilters, inventedLimit, matchesRequestedFood, requestedFood } from './search-evidence';
 import { asksForPrivateDetails, claimsCartChange, claimReasons, falseClaim, liveOrder } from './reply-claims';
 import { alternativeSearchReply, alreadySaidUnavailable, partialSearchReply, requestedSearchName, saysUnavailable, safeSearchFeedback, unmatchedCardsReply, withoutSearchEcho } from './search-reply';
-import { containsName, knownSearchName, normalName, words } from './food-names';
+import { containsName, knownSearchName, normalName, readFoodQuery, words } from './food-names';
 import { factualReasons, repeatsCard } from './option-reasons';
+import { normaliseDigits, sanitiseMessage } from './sanitise';
+import { hindiBudgetPattern } from './limits';
 
 const showSchema = z.strictObject({ message: z.string().min(1).max(500), options: z.array(z.strictObject({ dish_id: z.string(), reason: z.string().min(1).max(240) })).min(1).max(3) });
 const askSchema = z.strictObject({ question: z.string().min(1).max(500), choices: z.array(z.string().min(1).max(80)).max(4) });
@@ -31,6 +33,7 @@ const copy = {
 };
 const writes = new Set(['add_to_cart', 'update_cart_item']);
 const ruleTools = new Set(['search_restaurants', ...writes, 'preview_order']);
+const numericFields = ['quantity', 'max_total', 'max_price', 'min_spice', 'max_spice', 'min_rating', 'max_eta_minutes', 'limit'];
 
 type Settings = {
   profile: Profile; state: Conversation; cart: CartOut; mcp: McpConnection;
@@ -80,11 +83,12 @@ export class TurnTools {
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
+    settings.text = sanitiseMessage(settings.text);
     this.cart = settings.cart;
     if (settings.state.latestOrder?.restaurant) this.orderRestaurants.push(settings.state.latestOrder.restaurant);
     this.initialItems = this.itemSignature();
     this.previousQuestion = settings.state.pendingQuestion;
-    this.userMessages = settings.state.messages.filter(message => message.role === 'user');
+    this.userMessages = settings.state.messages.filter(message => message.role === 'user').map(message => ({ ...message, text: normaliseDigits(message.text) }));
     this.request = requestedFood(settings.text);
     trimDishes(settings.state, this.cart);
     this.nothingFound = settings.state.nothingFound;
@@ -126,6 +130,7 @@ export class TurnTools {
     }
   }
   rejectBlock(text: string, checkCart = true): boolean {
+    text = normaliseDigits(text);
     const reason = falseClaim(text, this.state.latestOrder);
     if ([claimReasons.order, claimReasons.status, claimReasons.cancelled].some(value => value === reason)
       || asksForPrivateDetails(text) || (checkCart && !reason && !this.itemsChanged && claimsCartChange(text))) {
@@ -144,7 +149,7 @@ export class TurnTools {
       restaurants: [...[...this.state.dishes, ...this.additionalFacts].map(({ restaurant }) => restaurant), ...this.orderRestaurants],
       cart: this.cart, latestOrder: this.state.latestOrder,
       etas: [...this.state.dishes.map(d => d.eta_minutes), this.cart.eta_minutes, ...(this.state.latestOrder ? [this.state.latestOrder.eta_minutes] : [])],
-      userWords: this.state.messages.filter(m => m.role === 'user').map(m => m.text),
+      userWords: this.userMessages.map(message => message.text),
     };
   }
   factualLine(): string {
@@ -153,7 +158,8 @@ export class TurnTools {
     return this.state.language === 'hindi' ? `कार्ट का कुल ₹${total} है।` : this.state.language === 'hinglish' ? `Cart ka total ₹${total} hai.` : `Your cart total is ₹${total}.`;
   }
   checked(text: string, fallback: string, block?: string, optionReason = false): string {
-    text = plainReply(text);
+    text = plainReply(normaliseDigits(text));
+    if (block !== undefined) block = normaliseDigits(block);
     if (inventedLimit(text, this.userMessages, this.settings.profile.defaultBudget)) return fallback;
     const missed = !!(this.requestFeedback?.reason || this.turnSearchFeedback?.reason);
     if ((this.cartChanged || this.previewFresh) && !missed && saysUnavailable(text)) return fallback;
@@ -176,6 +182,19 @@ export class TurnTools {
     }
     return fallback;
   }
+  private orderCorrection(): string {
+    if (this.itemsChanged && this.cart.items.length) {
+      const items = this.cart.items.map(item => `${item.quantity} × ${item.dish.name}`).join(', ');
+      return {
+        english: `Your cart has ${items}. It isn’t ordered yet.`,
+        hinglish: `Cart mein ${items} hai. Order abhi nahi hua hai.`,
+        hindi: `कार्ट में ${items} है। ऑर्डर अभी नहीं हुआ है।`,
+      }[this.state.language];
+    }
+    return this.state.latestOrder
+      ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
+      : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
+  }
   private recoveryLine(): string {
     if (this.blockedReply === 'address') return {
       english: 'The address can be changed in Settings.', hinglish: 'Address Settings mein badal sakte hain.', hindi: 'पता Settings में बदल सकते हैं।',
@@ -192,9 +211,9 @@ export class TurnTools {
       hindi: 'एलर्जी, खानपान और पता सिर्फ़ Settings में बदल सकते हैं। मैं उनका ध्यान रखूँगा।',
     }[this.state.language];
     if (this.blockedReply === 'order') {
+      if (this.itemsChanged && this.cart.items.length) return this.orderCorrection();
       if (liveOrder(this.state.latestOrder)) return { english: 'Your current order status is shown below.', hinglish: 'Aapke order ka asli status neeche hai.', hindi: 'आपके ऑर्डर की असली स्थिति नीचे है।' }[this.state.language];
-      if (this.state.latestOrder) return { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language];
-      return { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language];
+      return this.orderCorrection();
     }
     return this.factualLine();
   }
@@ -211,9 +230,7 @@ export class TurnTools {
     if (this.blockedOrderClaim && !this.orderClaimCorrected) {
       this.orderClaimCorrected = true; this.confirmationSpoken = true;
       if (!this.spoken && this.blockedReply === 'profile') this.say(this.recoveryLine());
-      this.say(this.state.latestOrder
-        ? { english: 'No new order has been made.', hinglish: 'Koi naya order nahi kiya hai.', hindi: 'कोई नया ऑर्डर नहीं किया है।' }[this.state.language]
-        : { english: 'Nothing has been ordered yet.', hinglish: this.cart.items.length ? 'Abhi order nahi kiya hai.' : 'Abhi order nahi kiya hai. Kya chahiye batayein.', hindi: 'अभी ऑर्डर नहीं किया है।' }[this.state.language]);
+      this.say(this.orderCorrection());
       if (liveOrder(this.state.latestOrder)) this.settings.emit({ type: 'order', order: this.state.latestOrder! });
       if (this.cart.items.length) await this.preview();
     }
@@ -310,6 +327,21 @@ export class TurnTools {
       return { shown: this.state.options.length };
     }
     const args = { ...original };
+    for (const field of numericFields) {
+      if (typeof args[field] !== 'string') continue;
+      const value = normaliseDigits(args[field]).trim();
+      if (!/^[+-]?\d+(?:\.\d+)?$/u.test(value) || !Number.isFinite(Number(value))) throw new AppError('INVALID_INPUT', 'Use a number for numeric tool fields.');
+      args[field] = Number(value);
+    }
+    if (name === 'search_restaurants' && typeof args.query === 'string') {
+      const normalised = normaliseDigits(args.query);
+      args.query = normalised;
+      if (normalised.search(hindiBudgetPattern) >= 0) {
+        const query = readFoodQuery(normalised);
+        if (query) args.query = query;
+        else delete args.query;
+      }
+    }
     let reducedQuantity = false;
     if (ruleTools.has(name)) {
       const rules = mergeToolRules(this.state, {

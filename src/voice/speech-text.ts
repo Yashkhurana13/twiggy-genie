@@ -37,6 +37,7 @@ export function speechText(events: readonly GenieEvent[], language: ReplyLanguag
   const clean = (value: string) => {
     let text = value.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/https?:\/\/\S+|www\.\S+/gi, '')
       .replace(/₹\s*(\d+(?:,\d+)*(?:\.\d+)?)/gu, (_, amount: string) => `${amount.replaceAll(',', '')} ${lines.currency}`)
+      .replace(/(\p{N})\s*×\s*(?=\p{L})/gu, '$1 ')
       .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3]/gu, '')
       .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b|\b[DR]\d{1,10}\b/gi, '')
       .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '').replace(/[`*_#>~]|\p{Cc}/gu, ' ');
