@@ -59,7 +59,14 @@ async function start(s: Setup) {
   s.socket.receive({ setupComplete: {} }); await flush();
 }
 async function ask(s: Setup, text = 'dosa please', id = 'c1') {
+  s.mic();
   s.content({ inputTranscription: { text } }); s.call(text, id); await flush(s.bill() && ['yes', 'haan', 'हाँ'].includes(text) ? 600 : 0);
+}
+async function nearCap(s: Setup) {
+  for (let i = 0; i < 12; i++) {
+    await flush(44_000); s.content({ inputTranscription: { text: ' ' } }); await flush();
+  }
+  await flush(11_000);
 }
 const sound = { modelTurn: { parts: [{ inlineData: { data: 'AQI=' } }] } };
 async function readingReply(reply: string, result: VoiceTurnResult = { done: true }) {
@@ -142,11 +149,17 @@ it('waits for a late independent transcription before approving a call', async (
   const s = setup(); s.bill.mockReturnValue('bill'); await start(s); s.mic(); s.call('yes', 'c1', 'ask_genie', false); await flush(); expect(s.send).not.toHaveBeenCalled();
   s.content({ inputTranscription: { text: 'haan' } }); s.content({ turnComplete: true }); await flush(600); expect(s.send).toHaveBeenCalledOnce(); s.live.end();
 });
-it('serialises turns and keeps only the latest waiting utterance', async () => {
+it('serialises turns and joins waiting utterances in spoken order, answering only the last call with the joined reply', async () => {
   const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first', 'c1');
-  await ask(s, 'second', 'c2'); await ask(s, 'newest', 'c3');
+  await ask(s, 'add a dosa.', 'c2'); s.call('add a dosa', 'repeat'); await flush(); await ask(s, 'make it spicy', 'c3');
   expect(s.send).toHaveBeenCalledTimes(1); expect(s.send.mock.calls[0][1].aborted).toBe(false);
-  first.resolve({ done: true }); await flush(); expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'newest']); s.live.end();
+  first.resolve({ done: true }); await flush(); expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'add a dosa. make it spicy']);
+  expect(s.socket.sent.filter(value => 'toolResponse' in (value as object))).toEqual([
+    { toolResponse: { functionResponses: [{ id: 'c2', name: 'ask_genie', response: { reply: '' } }] } },
+    { toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: '' } }] } },
+    { toolResponse: { functionResponses: [{ id: 'c1', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } },
+    { toolResponse: { functionResponses: [{ id: 'c3', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } },
+  ]); s.live.end();
 });
 it('lets cancelled calls finish without a tool response or speech and does not abort the Genie turn', async () => {
   const s = setup(); const turn = deferred<VoiceTurnResult>(); s.send.mockReturnValue(turn.promise); await start(s); await ask(s);
@@ -194,9 +207,26 @@ it('times out listening after 45 seconds, resetting the clock when speech arrive
   const s = setup(); await start(s); await flush(44_000); s.content({ inputTranscription: { text: 'hello' } }); await flush(); await flush(44_999); expect(s.state().state).toBe('listening');
   await flush(1); expect(s.state().state).toBe('idle'); expect(s.state().message).toBe('I didn’t hear anything. Tap the mic to try again, or type.');
 });
-it('defers the nine-minute cap until a running Genie turn finishes, without aborting it', async () => {
-  const s = setup(); const turn = deferred<VoiceTurnResult>(); s.send.mockReturnValue(turn.promise); await start(s); await ask(s); await flush(540_000);
-  expect(s.state().state).toBe('thinking'); expect(s.send.mock.calls[0][1].aborted).toBe(false); turn.resolve({ done: true }); await flush(); expect(s.state().state).toBe('idle');
+it.each(['send', 'reply fetch'])('releases live resources at nine minutes with an unresolved %s', async stage => {
+  const s = setup(); const turn = deferred<VoiceTurnResult>(); const response = deferred<Response>();
+  if (stage === 'send') s.send.mockReturnValue(turn.promise);
+  else s.fetcher.mockImplementation(async path => path.toString().includes('/reply') ? response.promise : Response.json({ token: 't', model: 'm', url: 'wss://live.example' }));
+  await start(s); await nearCap(s); await ask(s); await flush(999);
+  expect(s.state().state).toBe('thinking'); s.audio.clear.mockClear(); s.audio.stopWait.mockClear();
+  await flush(1);
+  expect(s.state().state).toBe('idle'); expect(s.status().live).toBe(false); expect(s.audio.stop).toHaveBeenCalledOnce(); expect(s.socket.close).toHaveBeenCalledOnce();
+  expect(s.audio.clear).toHaveBeenCalledOnce(); expect(s.audio.stopWait).toHaveBeenCalled(); expect(s.send.mock.calls[0][1].aborted).toBe(false);
+  if (stage === 'reply fetch') expect(s.fetcher.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+  turn.resolve({ done: true }); response.resolve(Response.json({ text: 'Late reply.' })); await flush();
+  expect(s.state().state).toBe('idle'); expect(s.audio.play).not.toHaveBeenCalled(); expect(s.onFallback).not.toHaveBeenCalled();
+});
+it('ends live voice after sixty seconds without aborting the running turn or sending the waiting one', async () => {
+  const s = setup(); const turn = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(turn.promise); await start(s); await ask(s);
+  await ask(s, 'make it spicy', 'waiting'); await flush(59_999); expect(s.state().state).toBe('thinking');
+  await flush(1);
+  expect(s.state()).toMatchObject({ state: 'idle', level: 0, message: 'You can still type your message.' });
+  expect(s.audio.stop).toHaveBeenCalledOnce(); expect(s.socket.close).toHaveBeenCalledOnce(); expect(s.send.mock.calls[0][1].aborted).toBe(false);
+  turn.resolve({ done: true }); await flush(); expect(s.send).toHaveBeenCalledOnce(); expect(s.fetcher).toHaveBeenCalledTimes(1); expect(s.onFallback).not.toHaveBeenCalled();
 });
 it.each([429, 503, 500])('silently falls back on setup HTTP %s', async status => {
   const s = setup(); s.fetcher.mockResolvedValue(new Response(null, { status })); s.live.start(); await flush();
@@ -532,6 +562,73 @@ it.each([false, true])('attaches late input to the called utterance (call had no
   s.call('one dosa please', 'repeat'); await flush();
   expect(s.send).toHaveBeenCalledOnce(); expect(s.state().heard).toBe('add dosa'); s.live.end();
 });
+it.each(['', 'please '])('keeps post-completion transcription and repeat calls in the dispatched utterance without new mic speech: %j', async prefix => {
+  const s = setup(); await start(s);
+  if (prefix) s.content({ inputTranscription: { text: prefix } });
+  s.call('add one more'); await flush();
+  s.mic(.04); s.content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await flush();
+  expect(s.state().heard).toBe(prefix + 'add one more');
+  s.call('add one more', 'repeat'); await flush();
+  expect(s.send).toHaveBeenCalledExactlyOnceWith({ text: 'add one more', via: 'voice' }, expect.any(AbortSignal));
+  expect(s.socket.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Dosa costs ₹150.' } }] } });
+  s.mic(.041); s.content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['add one more', 'add one more']); s.live.end();
+});
+it.each([
+  ['add a dosa', 'no', 'no', false],
+  ['add a dosa', 'yes', 'add a dosa', true],
+  ['yes', 'make it spicy', 'make it spicy', false],
+  ['no', 'make it spicy', 'make it spicy', false],
+  ['yes', 'no', 'no', false],
+  ['no', 'yes', 'no', true],
+])('keeps approval answers separate while waiting: %s then %s', async (waiting, next, expected, unsure) => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first');
+  await ask(s, waiting, 'waiting'); await ask(s, next, 'last');
+  expect(s.state().message).toBe(unsure ? "I'm not sure I heard you. Tap the button to order, or say it again." : '');
+  first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', expected]); s.live.end();
+});
+it('drops whole sentences from the start to keep a joined message within 500 characters', async () => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first');
+  await ask(s, 'a'.repeat(250) + '?', 'older'); await ask(s, 'b'.repeat(245) + '!', 'middle'); await ask(s, 'make it spicy', 'last');
+  first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'b'.repeat(245) + '. make it spicy']); s.live.end();
+});
+it('never interprets joined words as approval even if their concatenation reads as yes', async () => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first');
+  await ask(s, 'go', 'waiting'); await ask(s, 'ahead', 'last'); s.bill.mockReturnValue('new-bill');
+  first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'go. ahead']); s.live.end();
+});
+it.each(['yes', 'no'])('keeps the independent spoken %s separate even when its tool argument is an ordinary sentence', async answer => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first'); await ask(s, 'add a dosa', 'waiting');
+  s.mic(); s.content({ inputTranscription: { text: answer } }); s.call('make it spicy', 'last'); await flush();
+  if (answer === 'yes') expect(s.state().message).toMatch(/not sure I heard/);
+  first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', answer === 'yes' ? 'add a dosa' : 'no']); s.live.end();
+});
+it('drops a new approval while speech is waiting even if the running turn finishes during its quiet interval', async () => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(), second = deferred<VoiceTurnResult>();
+  s.bill.mockReturnValue('bill'); s.send.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await start(s); await ask(s, 'first'); await ask(s, 'add a dosa', 'waiting');
+  s.mic(); s.content({ inputTranscription: { text: 'yes' } }); s.call('yes', 'approval'); await flush(100);
+  expect(s.state().message).toMatch(/not sure I heard/);
+  first.resolve({ done: true }); await flush(600); second.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'add a dosa']);
+  expect(s.socket.sent.filter(value => JSON.stringify(value).includes('"id":"approval"'))).toEqual([
+    { toolResponse: { functionResponses: [{ id: 'approval', name: 'ask_genie', response: { reply: '' } }] } },
+  ]); s.live.end();
+});
+it.each([{ text: 'typed change', via: 'typed' as const }, { choose_dish_id: 'dosa', via: 'typed' as const }])('does not join queued speech with turn(input): %j', async input => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first');
+  await ask(s, 'add a dosa', 'waiting'); s.live.turn(input); await flush(); first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([value]) => value)).toEqual([{ text: 'first', via: 'voice' }, input]); s.live.end();
+});
+it('does not join new speech to a queued typed message', async () => {
+  const s = setup(); const first = deferred<VoiceTurnResult>(); s.send.mockReturnValueOnce(first.promise); await start(s); await ask(s, 'first');
+  s.live.turn({ text: 'typed change', via: 'typed' }); await ask(s, 'make it spicy', 'last'); first.resolve({ done: true }); await flush();
+  expect(s.send.mock.calls.map(([input]) => input.text)).toEqual(['first', 'make it spicy']); s.live.end();
+});
 it('sends ordinary messages immediately, before completion and quiet time', async () => {
   const s = setup(); s.bill.mockReturnValue('bill'); await start(s);
   s.content({ inputTranscription: { text: 'find dosa' } }); s.call('find dosa', 'c1', 'ask_genie', false); await flush();
@@ -720,7 +817,7 @@ it.each([{ done: true }, { done: true, orderPlaced: true }, { done: true, second
   const s = await readingReply('Added paneer. Total 108 rupaye. Confirm karein?', result);
   s.content({ outputTranscription: { text: 'Added paneer. Total' }, ...sound }); s.content({ turnComplete: true }); await flush();
   expect(s.audio.play).toHaveBeenCalledOnce(); expect(s.state().message).toBe('');
-  expect(s.socket.sent.filter(value => 'realtimeInput' in (value as object))).toHaveLength(0);
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(0);
   s.drain.resolve(); await flush();
   expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Total 108 rupaye. Confirm karein?' } });
   expect(s.socket.close).not.toHaveBeenCalled(); expect(s.state().state).toBe('speaking');
@@ -735,7 +832,7 @@ it('falls back only after the one recovery also ends early', async () => {
   expect(s.socket.sent.at(-1)).toEqual({ realtimeInput: { text: '[GENIE REPLY] Total 108 rupaye. Confirm karein?' } });
   s.content({ outputTranscription: { text: 'Total one hundredeight rupaye.' }, ...sound }); s.content({ turnComplete: true }); await flush();
   expect(s.state().message).toBe('Please read the reply on screen.');
-  expect(s.socket.sent.filter(value => 'realtimeInput' in (value as object))).toHaveLength(1); s.live.end();
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(1); s.live.end();
 });
 it('gives the recovery its own eight-second no-output timer', async () => {
   const s = await readingReply('Added paneer. Total 108 rupaye.');
@@ -761,6 +858,6 @@ it.each(['before drain', 'during recovery'])('cancels recovery on interruption %
   s.content({ outputTranscription: { text: 'Added paneer.' }, ...sound }); s.content({ turnComplete: true }); await flush();
   if (when === 'during recovery') { s.drain.resolve(); await flush(); }
   s.content({ interrupted: true }); await flush(); s.drain.resolve(); await flush(8000);
-  expect(s.socket.sent.filter(value => 'realtimeInput' in (value as object))).toHaveLength(when === 'before drain' ? 0 : 1);
+  expect(s.socket.sent.filter(value => 'text' in ((value as { realtimeInput?: object }).realtimeInput ?? {}))).toHaveLength(when === 'before drain' ? 0 : 1);
   expect(s.state().state).toBe('listening'); expect(s.state().message).toBe(''); s.live.end();
 });

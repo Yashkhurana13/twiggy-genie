@@ -164,6 +164,41 @@ it('keeps an approval running when the panel closes and leaves its finished orde
   await reply('Order placed.', { type: 'order', order }); expect(signal?.aborted).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Open' })); expect(screen.getByText(/Order O1/)).toBeTruthy(); expect(audio.play).toHaveBeenCalledOnce();
 });
+it.each(['nine-minute cap', 'sixty-second turn'])('releases voice at the %s while the sent result still reaches Chat', async limit => {
+  await mount(); await start();
+  if (limit === 'nine-minute cap') {
+    for (let i = 0; i < 12; i++) { await flush(44_000); await content({ inputTranscription: { text: ' ' } }); }
+    await flush(11_000);
+  }
+  await ask('find dosa'); audio.stop.mockClear(); audio.clear.mockClear();
+  await flush(limit === 'nine-minute cap' ? 1000 : 60_000);
+  expect(audio.stop).toHaveBeenCalledOnce(); expect(audio.clear).toHaveBeenCalled(); expect(Socket.latest.close).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button', { name: 'End' })).toBeNull(); expect(signal?.aborted).toBe(false);
+  if (limit === 'sixty-second turn') expect(screen.getByText('You can still type your message.')).toBeTruthy();
+  await reply('Here is a dosa.', { type: 'options', options: [{ dish, restaurant, eta_minutes: 25, reason: 'A good pick.' }] });
+  expect(screen.getByText('Here is a dosa.')).toBeTruthy(); expect(screen.getByRole('button', { name: /Choose Mysore Masala Dosa/ })).toBeTruthy();
+  expect(signal?.aborted).toBe(false); expect(audio.play).not.toHaveBeenCalled();
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/voice/reply')).toHaveLength(0);
+});
+it('sends waiting sentences once in spoken order through Chat and speaks the reply to the last call', async () => {
+  await mount(); await start(); await ask('find dosa'); await ask('add a dosa.', 'add a dosa.', 'add'); await ask('make it spicy', 'make it spicy', 'spicy');
+  expect(sent()).toEqual([{ text: 'find dosa', via: 'voice' }]);
+  expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'add', name: 'ask_genie', response: { reply: '' } }] } });
+  await reply('Here is a dosa.');
+  expect(sent()).toEqual([{ text: 'find dosa', via: 'voice' }, { text: 'add a dosa. make it spicy', via: 'voice' }]);
+  await reply('Added spicy dosa.', { type: 'cart', cart });
+  expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'spicy', name: 'ask_genie', response: { reply: 'Added spicy dosa.' } }] } });
+  await read('Added spicy dosa.'); expect(audio.play).toHaveBeenCalledOnce();
+});
+it.each(['', 'please '])('shows late transcription after a completed add without sending another Chat turn: %j', async prefix => {
+  await mount(); await start();
+  if (prefix) await content({ inputTranscription: { text: prefix } });
+  await call('add one more', 'add'); await reply('Added dosa.', { type: 'cart', cart });
+  await content({ inputTranscription: { text: 'add one more' }, turnComplete: true }); await call('add one more', 'repeat');
+  expect(screen.getByText('Heard: “' + prefix + 'add one more”')).toBeTruthy();
+  expect(sent()).toEqual([{ text: 'add one more', via: 'voice' }]);
+  expect(Socket.latest.sent.at(-1)).toEqual({ toolResponse: { functionResponses: [{ id: 'repeat', name: 'ask_genie', response: { reply: 'Added dosa.' } }] } });
+});
 it('shows the new privacy note again for old consent and remembers only v2 acceptance', async () => {
   localStorage.setItem('twiggy:voice-consent', 'accepted'); await mount(); fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }));
   expect(within(screen.getByRole('region', { name: 'Talk to Genie' })).getByText("Talk to Genie in real time. Your voice goes to Google, with Groq as a backup, and may be used to improve their services. Twiggy doesn't save recordings.")).toBeTruthy();

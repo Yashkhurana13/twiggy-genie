@@ -1,6 +1,6 @@
 import { normaliseDigits } from '@/genie/sanitise';
 
-type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words' };
+type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'money' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words' };
 export type ReplyCheck = 'allow' | 'hold' | 'violation';
 
 const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
@@ -21,7 +21,8 @@ const hindi = [
 ];
 hindi.forEach((aliases, value) => aliases.split('|').forEach(word => numeric.set(word, value)));
 const scales = new Map([['hundred', 100], ['sau', 100], ['सौ', 100], ['thousand', 1000], ['hazaar', 1000], ['hazar', 1000], ['हजार', 1000], ['हज़ार', 1000]]);
-const uncertain = new Set('dedh डेढ़ डेढ dhai ढाई sawa sava सवा paune pauna पौने पौना saadhe sadhe साढ़े aadha आधा half quarter lakh लाख crore करोड़'.split(' '));
+const money = new Set([...scales.keys(), ...('dedh डेढ़ डेढ dhai ढाई sawa sava सवा paune pauna पौने पौना saadhe sadhe साढ़े साढे aadha adha आधा half quarter lakh lac लाख crore करोड़ करोड million मिलियन billion बिलियन अरब '
+  + 'point दशमलव बिंदु minus माइनस ऋण percent प्रतिशत फीसदी फ़ीसदी % dollar dollars usd डॉलर euro euros eur यूरो pound pounds gbp पाउंड पाउण्ड paisa paise पैसा पैसे cent cents सेंट सेंट्स $ € £').split(' ')]);
 const currencies = new Set(['₹', 'rupee', 'rupees', 'rupaye', 'rupay', 'रुपये', 'रुपए', 'रुपया']);
 const canonical = new Map<string, string>();
 function aliases(value: string, words: string) { for (const word of words.split(' ')) canonical.set(word, value); }
@@ -146,8 +147,8 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
     .replace(/\b([a-z]+)n['’]t\b/g, (_match, stem: string) => `${stem === 'ca' ? 'can' : stem === 'wo' ? 'will' : stem} not`)
     .replace(/\bn['’]t\b/g, 'not')
     .replace(/(\p{Script=Latin})(?=\p{Script=Devanagari})|(\p{Script=Devanagari})(?=\p{Script=Latin})/gu, '$1$2 ')
-    .replace(/\p{L}[\p{L}\p{M}]*/gu, (word, at: number, text: string) => (splitNumber(word, !complete && at + word.length === text.length) ?? [word]).join(' '));
-  const raw = [...text.matchAll(/\d[\d,]*(?:\.\d+)?|\p{L}[\p{L}\p{M}]*|₹/gu)];
+    .replace(/\p{L}[\p{L}\p{M}]*/gu, (word, at: number, text: string) => (/\d/u.test(text[at - 1] ?? '') ? [word] : splitNumber(word, !complete && at + word.length === text.length) ?? [word]).join(' '));
+  const raw = [...text.matchAll(/\d[\d,]*(?:\.\d+)?|\p{L}[\p{L}\p{M}]*|[₹%$€£]/gu)];
   const result: Token[] = [];
   const numericWord = (word: string) => numeric.has(word) || scales.has(word) || word === 'a';
   const joined = (a: number, b: number) => /^[\s-]+$/.test(text.slice(raw[a].index + raw[a][0].length, raw[b].index));
@@ -155,8 +156,10 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
     const word = raw[i][0], end = raw[i].index + word.length;
     const devanagari = /\p{Script=Devanagari}/u.test(word);
     if (currencies.has(word)) continue;
-    if (uncertain.has(word)) return;
-    if (/^\d/.test(word)) {
+    const suffix = /^\p{L}/u.test(word) && i > 0 && /^\d/u.test(raw[i - 1][0]) && raw[i - 1].index + raw[i - 1][0].length === raw[i].index;
+    if (money.has(word) || suffix) {
+      result.push({ value: word, spelling: word, kind: 'money', devanagari, partial: !complete && end === text.length });
+    } else if (/^\d/.test(word)) {
       const value = word.replaceAll(',', '').replace(/^0+(?=\d)/, '');
       const tail = text.slice(end);
       const pending = !complete && (/^\s*$/.test(tail) || tail === '.' && decimals.some(n => n.startsWith(value + '.')));
@@ -226,10 +229,10 @@ function alignReply(reply: string, spoken: string, complete: boolean, prefix = f
         accept('hold', cost);
       }
       const nextExpected = expected[i + 1], nextSaid = said[j + 1];
-      if (a.spelling && b.spelling) {
-        if (nextExpected?.spelling && b.spelling === a.spelling + nextExpected.spelling) add(2, 1);
-        if (nextSaid?.spelling && a.spelling === b.spelling + nextSaid.spelling) add(1, 2);
-        if (b.partial && nextExpected?.spelling && (a.spelling + nextExpected.spelling).startsWith(b.spelling)) accept('hold', cost);
+      if (a.spelling && b.spelling && a.kind !== 'money' && b.kind !== 'money') {
+        if (nextExpected?.spelling && nextExpected.kind !== 'money' && b.spelling === a.spelling + nextExpected.spelling) add(2, 1);
+        if (nextSaid?.spelling && nextSaid.kind !== 'money' && a.spelling === b.spelling + nextSaid.spelling) add(1, 2);
+        if (b.partial && nextExpected?.spelling && nextExpected.kind !== 'money' && (a.spelling + nextExpected.spelling).startsWith(b.spelling)) accept('hold', cost);
       }
       if (a.kind === 'word' && b.kind === 'word') {
         if (nextExpected?.kind === 'word' && b.value === a.value + nextExpected.value) add(2, 1);

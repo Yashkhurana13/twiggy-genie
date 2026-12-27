@@ -1,6 +1,34 @@
 import { expect, it } from 'vitest';
 import { checkVoiceReply, remainingVoiceReply } from '@/lib/voice-reply-check';
 
+const moneyModifiers = [
+  'hundred', 'thousand', 'lakh', 'lac', 'crore', 'million', 'billion', 'sau', 'hazaar', 'hazar', 'सौ', 'हजार', 'हज़ार', 'लाख', 'करोड़', 'मिलियन', 'बिलियन',
+  'point', 'minus', 'percent', '%', 'half', 'dedh', 'dhai', 'sava', 'saadhe', 'paune', 'दशमलव', 'माइनस', 'प्रतिशत', 'आधा', 'डेढ़', 'ढाई', 'सवा', 'साढ़े', 'पौने',
+  'dollar', 'dollars', 'usd', 'euro', 'euros', 'eur', 'pound', 'pounds', 'gbp', 'paisa', 'cents', '$', '€', '£', 'डॉलर', 'यूरो', 'पाउंड', 'पैसा', 'सेंट',
+];
+it.each(moneyModifiers)('requires the money modifier %s to match exactly, never as a slip', modifier => {
+  expect(checkVoiceReply('Total 138 rupees.', `Total 138 ${modifier}.`, true)).toBe('violation');
+  expect(checkVoiceReply('Total 138 rupees.', `Total 138 ${modifier}.`)).toBe('violation');
+  expect(checkVoiceReply(`Total 138 ${modifier}.`, 'Total 138 rupees.', true)).toBe('violation');
+  expect(checkVoiceReply(`Total 138 ${modifier}.`, `Total 138 ${modifier}.`, true)).toBe('allow');
+});
+it.each(['k', 'm', 'cr', 'l', 'st', 'th', 'onehundred', 'लाख'])('protects a letter suffix attached to a number: %s', suffix => {
+  expect(checkVoiceReply('Total 138 rupees.', `Total 138${suffix} rupees.`, true)).toBe('violation');
+  expect(checkVoiceReply(`Total 138${suffix} rupees.`, 'Total 138 rupees.', true)).toBe('violation');
+  expect(checkVoiceReply(`Total 138${suffix} rupees.`, `Total 138${suffix} rupees.`, true)).toBe('allow');
+});
+it('matches an ordinal itself and rejects changes to its suffix', () => {
+  expect(checkVoiceReply('Your 1st order.', 'Your 1st order.', true)).toBe('allow');
+  expect(checkVoiceReply('Your 1st order.', 'Your 1 order.', true)).toBe('violation');
+  expect(checkVoiceReply('Your 1st order.', 'Your 1nd order.', true)).toBe('violation');
+});
+it.each([
+  ['Total 138 USD fee.', 'Total 138 USDfee.'],
+  ['Total 138k fee.', 'Total 138kfee.'],
+  ['Total 138 USDfee.', 'Total 138 USD fee.'],
+])('never merges a money token into a neighbouring word: %s → %s', (reply, spoken) => {
+  expect(checkVoiceReply(reply, spoken, true)).toBe('violation');
+});
 it.each([
   ['Your order is not placed.', 'Your order is placed.'],
   ['Your order is placed.', 'Your order is not placed.'],

@@ -27,7 +27,7 @@ type Dependencies = {
   onFallback(): void;
 };
 type Utterance = { text: string; bill?: string; started: boolean; called: boolean; complete: boolean; approval: boolean; held?: Job; quiet?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> };
-type Job = { input: Turn; utterance?: Utterance; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
+type Job = { input: Turn; utterance?: Utterance; joined?: boolean; id?: string; name: string; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; repeats?: Job[]; reply?: string; result?: VoiceTurnResult };
 type Reading = { reply: string; spoken: string; held: string[]; early: string[]; checks: number; resumed: boolean; received: boolean; allowed: boolean; complete: boolean; result: VoiceTurnResult; job: Job; timer?: ReturnType<typeof setTimeout> };
 type ServerMessage = {
   setupComplete?: object;
@@ -50,12 +50,13 @@ const screenReply = 'Please read the reply on screen.';
 export function createLiveVoice(deps: Dependencies) {
   let snapshot: VoiceSnapshot = { state: 'idle', level: 0, heard: '', message: '' };
   let status: LiveStatus = { live: false, connecting: false, muted: false };
-  let epoch = 0, active = false, ready = false, fallback = false, capped = false;
+  let epoch = 0, active = false, ready = false, fallback = false;
   let socket: LiveSocket | undefined;
   let abort: AbortController | undefined;
   let setupTimer: ReturnType<typeof setTimeout> | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let capTimer: ReturnType<typeof setTimeout> | undefined;
+  let turnTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let running: Job | undefined, pending: Job | undefined, reading: Reading | undefined;
   let previousCall: Job | undefined;
@@ -71,7 +72,7 @@ export function createLiveVoice(deps: Dependencies) {
   function clearReading() { clearTimer(reading?.timer); reading = undefined; deps.audio.clear(); deps.audio.stopWait(); }
   function release() {
     ready = false; abort?.abort();
-    clearTimer(setupTimer); clearTimer(idleTimer); clearTimer(capTimer); clearTimer(pendingTimer); pendingTimer = undefined;
+    clearTimer(setupTimer); clearTimer(idleTimer); clearTimer(capTimer); clearTimer(turnTimer); clearTimer(pendingTimer); pendingTimer = undefined;
     for (const job of calls.values()) clearTimer(job.timer);
     if (pending) clearTimer(pending.timer);
     if (running) clearTimer(running.timer);
@@ -98,7 +99,7 @@ export function createLiveVoice(deps: Dependencies) {
     if (!running) fallBack();
   }
   function write(value: object): boolean {
-    if (!active || !ready || !socket || fallback || capped) return false;
+    if (!active || !ready || !socket || fallback) return false;
     try { socket.send(JSON.stringify(value)); return true; }
     catch { failed(); return false; }
   }
@@ -138,9 +139,28 @@ export function createLiveVoice(deps: Dependencies) {
     }, 500);
   }
   function enqueue(job: Job) {
-    if (!active || fallback || capped || job.cancelled) return;
+    if (!active || fallback || job.cancelled) return;
     if (running || pendingTimer !== undefined) {
-      if (pending) { clearTimer(pending.timer); answer(pending, ''); }
+      if (pending) {
+        if (pending.utterance && job.utterance) {
+          const waiting = pending.input.text?.trim() ?? '', next = job.input.text?.trim() ?? '';
+          const waitingAnswer = pending.joined ? 'other' : readAnswer(pending.utterance.text.trim() || waiting);
+          const nextAnswer = readAnswer(job.utterance.text.trim() || next);
+          if (nextAnswer === 'yes' || readAnswer(next) === 'yes') {
+            clearTimer(job.timer); answer(job, ''); change({ message: unsure }); return;
+          }
+          if (waitingAnswer === 'other' && nextAnswer === 'other' && readAnswer(waiting) === 'other' && readAnswer(next) === 'other') {
+            let text = waiting.replace(/[.!?।]+$/, '') + '. ' + next;
+            while (text.length > 500) {
+              const boundary = /[.!?।]+(?!\d)(?:\s+|$)/u.exec(text);
+              text = boundary ? text.slice(boundary.index + boundary[0].length) : '';
+            }
+            job.input = { text, via: 'voice' }; job.joined = true;
+          }
+        }
+        clearTimer(pending.timer); answer(pending, '');
+      }
+      if (job.joined && !job.input.text) { clearTimer(job.timer); answer(job, ''); pending = undefined; change({ message: unsure }); return; }
       pending = job;
     } else void run(job);
   }
@@ -160,6 +180,9 @@ export function createLiveVoice(deps: Dependencies) {
     }, 600);
   }
   function holdApproval(job: Job, value: Utterance) {
+    if (pending?.utterance && (readAnswer(value.text.trim()) === 'yes' || readAnswer(job.input.text ?? '') === 'yes')) {
+      discardApproval(value); value.called = true; previousCall = job; enqueue(job); return;
+    }
     value.approval = true; value.held = job;
     value.deadline ??= deps.timers.setTimeout(() => {
       const held = value.held;
@@ -181,27 +204,28 @@ export function createLiveVoice(deps: Dependencies) {
   async function run(job: Job) {
     const ticket = epoch;
     running = job;
+    turnTimer = deps.timers.setTimeout(() => { if (active && ticket === epoch) end('You can still type your message.'); }, 60_000);
     clearTimer(idleTimer); clearReading(); change({ state: 'thinking', level: 0, message: '' });
     try {
       let input = job.input;
       const heard = job.utterance?.text.trim() ?? '';
-      if (job.utterance && (job.utterance.approval || (deps.bill() || job.utterance.bill)
+      if (!job.joined && job.utterance && (job.utterance.approval || (deps.bill() || job.utterance.bill)
         && (readAnswer(heard) === 'yes' || readAnswer(input.text ?? '') === 'yes'))) {
         if (heard && readAnswer(heard) !== 'yes') input = { text: heard, via: 'voice' };
         else if (readAnswer(heard) !== 'yes' || readAnswer(input.text ?? '') !== 'yes' || job.utterance.bill !== deps.bill()) {
           answer(job, ''); listen(unsure); return;
         }
       }
-      else if (job.utterance && readAnswer(heard) === 'no' && readAnswer(input.text ?? '') !== 'no') input = { text: heard, via: 'voice' };
+      else if (!job.joined && job.utterance && readAnswer(heard) === 'no' && readAnswer(input.text ?? '') !== 'no') input = { text: heard, via: 'voice' };
       // Never abort a turn already sent: an order must reach Chat even after End.
       const result = await deps.send(input, new AbortController().signal);
-      if (!active || ticket !== epoch || fallback || capped) return;
+      if (!active || ticket !== epoch || fallback) return;
       job.result = result;
       if (!result.done) { answer(job, ''); listen(result.secondConfirmation ? 'Tap the button to confirm this order.' : 'You can still type your message.'); return; }
       const response = await deps.fetch('/api/voice/reply', { method: 'POST', signal: abort?.signal });
       if (!response.ok) throw new ApiError('Voice is unavailable.', response.status);
       const value: { text?: unknown } = await response.json();
-      if (!active || ticket !== epoch || fallback || capped) return;
+      if (!active || ticket !== epoch || fallback) return;
       const reply = typeof value.text === 'string' ? value.text.trim() : '';
       deps.audio.stopWait();
       if (answer(job, reply) && reply) {
@@ -210,11 +234,10 @@ export function createLiveVoice(deps: Dependencies) {
     } catch (error) {
       if (active && ticket === epoch) failed(error);
     } finally {
-      clearTimer(job.timer); deps.audio.stopWait();
+      clearTimer(turnTimer); clearTimer(job.timer); deps.audio.stopWait();
       if (running === job) running = undefined;
       if (active && ticket === epoch) {
         if (fallback) fallBack();
-        else if (capped) end();
         else if (pending) {
           // Let Chat commit the completed turn's bill before checking a queued yes.
           pendingTimer = deps.timers.setTimeout(() => {
@@ -275,10 +298,7 @@ export function createLiveVoice(deps: Dependencies) {
     const content = message.serverContent;
     if (content?.interrupted) interrupt();
     if (content?.inputTranscription?.text && !status.muted) {
-      if (utterance.called && utterance.complete && utterance.text && !utterance.held) utterance = fresh();
       if (!utterance.called) previousCall = undefined;
-      // The first transcript after a transcript-free call still belongs to that call.
-      if (utterance.called && !utterance.text && !utterance.held) utterance.complete = false;
       startUtterance(); utterance.text += content.inputTranscription.text;
       if (!utterance.called && !utterance.held && (deps.bill() || utterance.bill) && readAnswer(utterance.text.trim()) === 'yes') {
         holdApproval({ name: 'ask_genie', input: { text: utterance.text.trim(), via: 'voice' }, utterance, cancelled: false }, utterance);
@@ -339,20 +359,20 @@ export function createLiveVoice(deps: Dependencies) {
     start() {
       if (active || running) return;
       const ticket = ++epoch;
-      active = true; fallback = capped = false; utterance = fresh(); calls.clear(); previousCall = undefined;
+      active = true; fallback = false; utterance = fresh(); calls.clear(); previousCall = undefined;
       abort = new AbortController();
       report({ live: true, connecting: true, muted: false });
       change({ state: 'listening', level: 0, heard: '', message: '' });
       setupTimer = deps.timers.setTimeout(() => failed(), 6000);
-      capTimer = deps.timers.setTimeout(() => { capped = true; pending = undefined; if (!running) end(); }, 540_000);
+      capTimer = deps.timers.setTimeout(() => end(), 540_000);
       void (async () => {
         try {
           await deps.audio.start({
             onAudio(data, level) {
               if (!active || ticket !== epoch || status.muted) return;
               if (level > .15 && utterance.held) settleApproval(utterance, true);
+              if (level > .04 && utterance.called && utterance.complete && !utterance.held) utterance = fresh();
               if (level > .02) {
-                if (utterance.called && utterance.complete && utterance.text && !utterance.held) utterance = fresh();
                 startUtterance();
               }
               change({ level });
