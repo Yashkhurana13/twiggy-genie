@@ -15,8 +15,8 @@ Genie is the assistant inside it. Open **Ask Genie** on any page and say what yo
 
 This project was built for India AI Open Round 2. Payments and deliveries are simulated: no food is delivered and no money is taken.
 
-- Live app: https://twiggy-genie-five-theta.vercel.app
-- MCP address: `https://twiggy-genie-five-theta.vercel.app/mcp`
+- Live app: https://twiggy.yashkhurana.dev
+- MCP address: `https://twiggy.yashkhurana.dev/mcp`
 - How it works: [ARCHITECTURE.md](ARCHITECTURE.md)
 - How it was tested: [evals/README.md](evals/README.md)
 - Design system: [docs/design-system.md](docs/design-system.md)
