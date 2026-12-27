@@ -57,9 +57,9 @@ export default function useChatScroll(enabled = true) {
     if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
   }, [enabled, sync]);
-  function gesture(towardsEnd = false) {
+  function gesture() {
     const element = log.current;
-    following.current = !!(towardsEnd && element && element.scrollHeight - element.clientHeight - element.scrollTop <= 1);
+    following.current = !!(element && element.scrollHeight - element.clientHeight - element.scrollTop <= 4);
     alignment.current = 'end';
     if (following.current) setHasNewMessages(false);
   }
@@ -71,19 +71,19 @@ export default function useChatScroll(enabled = true) {
     if (element.scrollTop === lastTop.current) return;
     lastTop.current = element.scrollTop;
     alignment.current = 'end';
-    following.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 1;
+    following.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 4;
     if (following.current) setHasNewMessages(false);
   }
-  function onWheel(event: WheelEvent<HTMLDivElement>) { if (event.deltaY) gesture(event.deltaY > 0); }
+  function onWheel(event: WheelEvent<HTMLDivElement>) { if (event.deltaY) gesture(); }
   function onTouchStart(event: TouchEvent<HTMLDivElement>) { touchY.current = event.touches[0]?.clientY ?? null; gesture(); }
   function onTouchMove(event: TouchEvent<HTMLDivElement>) {
     const next = event.touches[0]?.clientY;
-    if (next !== undefined && touchY.current !== null && next !== touchY.current) gesture(next < touchY.current);
+    if (next !== undefined && touchY.current !== null && next !== touchY.current) gesture();
     touchY.current = next ?? null;
   }
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (['ArrowUp', 'PageUp', 'Home', 'ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) {
-      gesture(['ArrowDown', 'PageDown', 'End'].includes(event.key) || event.key === ' ' && !event.shiftKey);
+      gesture();
     }
   }
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {

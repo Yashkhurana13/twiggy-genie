@@ -1,6 +1,6 @@
 import { normaliseDigits } from '@/genie/sanitise';
 
-type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'money' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words'; numberText?: string };
+type Token = { value: string; spelling?: string; kind: 'word' | 'protected' | 'money' | 'number'; devanagari: boolean; partial?: boolean; pending?: 'digits' | 'words'; numberText?: string; digits?: boolean };
 export type ReplyCheck = 'allow' | 'hold' | 'violation';
 
 const small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
@@ -20,7 +20,19 @@ const hindi = [
   'nabbe|नब्बे', 'ikyanve|ikyaanve|इक्यानवे', 'baanve|banve|बानवे', 'tiranve|तिरानवे', 'chauranve|चौरानवे', 'pachanve|पचानवे', 'chhiyanve|छियानवे', 'sattanve|सत्तानवे', 'atthanve|अट्ठानवे', 'ninyanve|निन्यानवे',
 ];
 hindi.forEach((aliases, value) => aliases.split('|').forEach(word => numeric.set(word, value)));
+// Google's English transcription can use Devanagari phonetic spellings.
+const englishHindi = [
+  'ज़ीरो|जीरो', 'वन|वन्', 'टू|टु', 'थ्री', 'फोर|फ़ोर', 'फाइव|फ़ाइव', 'सिक्स', 'सेवन', 'एट|एइट', 'नाइन',
+  'टेन', 'इलेवन|इलेवेन', 'ट्वेल्व', 'थर्टीन', 'फोर्टीन|फ़ोर्टीन', 'फिफ्टीन|फ़िफ़्टीन', 'सिक्सटीन', 'सेवेंटीन|सेवन्टीन', 'एटीन|एइटीन', 'नाइनटीन',
+  'ट्वेंटी|ट्वेन्टी', 'थर्टी', 'फोर्टी|फ़ोर्टी', 'फिफ्टी|फ़िफ़्टी', 'सिक्स्टी', 'सेवेंटी|सेवन्टी', 'एटी|एइटी', 'नाइंटी|नाइन्टी',
+];
+const englishNumbers = new Map<string, string>();
+englishHindi.forEach((names, i) => names.split('|').forEach(name => englishNumbers.set(name.normalize('NFC'), i < 20 ? small[i] : tens[i - 20])));
+for (const name of ['हंड्रेड', 'हन्ड्रेड', 'हंडरेड']) englishNumbers.set(name, 'hundred');
+for (const name of ['थाउज़ेंड', 'थाउजेंड', 'थाउज़न्ड', 'थाउजन्ड', 'थाउजैंड', 'थाउज़ैंड']) englishNumbers.set(name.normalize('NFC'), 'thousand');
+for (const [name, english] of englishNumbers) if (numeric.has(english)) numeric.set(name, numeric.get(english)!);
 const scales = new Map([['hundred', 100], ['sau', 100], ['सौ', 100], ['thousand', 1000], ['hazaar', 1000], ['hazar', 1000], ['हजार', 1000], ['हज़ार', 1000]]);
+for (const [name, english] of englishNumbers) if (scales.has(english)) scales.set(name, scales.get(english)!);
 const money = new Set([...scales.keys(), ...('dedh डेढ़ डेढ dhai ढाई sawa sava सवा paune pauna पौने पौना saadhe sadhe साढ़े साढे aadha adha आधा half quarter lakh lac लाख crore करोड़ करोड million मिलियन billion बिलियन अरब '
   + 'point दशमलव बिंदु minus माइनस ऋण percent प्रतिशत फीसदी फ़ीसदी % dollar dollars usd डॉलर euro euros eur यूरो pound pounds gbp पाउंड पाउण्ड paisa paise पैसा पैसे cent cents सेंट सेंट्स $ € £').split(' ')]);
 const currencies = new Set(['₹', 'rupee', 'rupees', 'rupaye', 'rupay', 'रुपये', 'रुपए', 'रुपया']);
@@ -70,11 +82,13 @@ const vowels: Record<string, string> = {
   अ: 'a', आ: 'a', इ: 'i', ई: 'i', उ: 'u', ऊ: 'u', ऋ: 'ri', ए: 'e', ऐ: 'ai', ओ: 'o', औ: 'au', ऑ: 'o',
   'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ॉ': 'o', 'ॅ': 'e', '्': '',
 };
-function skeleton(word: string) {
+function romanise(word: string) {
   return word.normalize('NFD').replace(/[\p{Script=Devanagari}\p{M}]+/gu, part => part
     .replace(/([क-हळ])़?([ािीुूृेैोौॉॅ्]?)/gu, (_match, letter: string, vowel: string) => consonants[letter] + (vowels[vowel] ?? 'a'))
-    .replace(/[\p{Script=Devanagari}\p{M}]/gu, letter => vowels[letter] ?? ''))
-    .replace(/ph/g, 'f').replace(/sh/g, 's').replace(/[vw]/g, 'v').replace(/z/g, 'j').replace(/[cq]/g, 'k').replace(/r/g, 'd')
+    .replace(/[\p{Script=Devanagari}\p{M}]/gu, letter => vowels[letter] ?? ''));
+}
+function skeleton(word: string) {
+  return romanise(word).replace(/ph/g, 'f').replace(/sh/g, 's').replace(/[vw]/g, 'v').replace(/z/g, 'j').replace(/[cq]/g, 'k').replace(/r/g, 'd')
     .replace(/([b-df-hj-np-tv-z])h+/g, '$1').replace(/(?:ein|ain)$/g, '')
     .replace(/[aeiou]/g, '').replace(/(.)\1+/g, '$1').replace(/[nm](?=[b-df-hj-np-tv-z])/g, '');
 }
@@ -97,7 +111,7 @@ function splitNumber(word: string, partial = false): string[] | undefined {
     const tail = word.slice(head.length);
     const rest = splitNumber(tail, partial);
     if (rest) return [head, ...rest];
-    if (partial && tail && (small.includes(head) || tens.includes(head) || scales.has(head))
+    if (partial && tail && (small.includes(englishNumbers.get(head) ?? head) || tens.includes(englishNumbers.get(head) ?? head) || scales.has(head))
       && numberVocabulary.some(value => value.startsWith(tail))) return [head, tail];
   }
 }
@@ -119,7 +133,7 @@ function near(a: string, b: string) {
 function under100(values: string[]): number | undefined {
   if (values.length === 1) return numeric.get(values[0]);
   const first = numeric.get(values[0]), last = numeric.get(values[1]);
-  if (values.length === 2 && tens.includes(values[0]) && small.includes(values[1]) && first !== undefined && last !== undefined && last > 0 && last < 10) return first + last;
+  if (values.length === 2 && tens.includes(englishNumbers.get(values[0]) ?? values[0]) && small.includes(englishNumbers.get(values[1]) ?? values[1]) && first !== undefined && last !== undefined && last > 0 && last < 10) return first + last;
 }
 function under1000(values: string[]): number | undefined {
   const at = values.findIndex(word => scales.get(word) === 100);
@@ -135,7 +149,7 @@ function under1000(values: string[]): number | undefined {
   if (ordinary !== undefined) return ordinary;
   // Spoken prices often use "one thirty eight" for 138.
   const count = numeric.get(values[0]), tail = under100(values.slice(1));
-  if (small.includes(values[0]) && values.slice(1).every(word => small.includes(word) || tens.includes(word))
+  if (small.includes(englishNumbers.get(values[0]) ?? values[0]) && values.slice(1).every(word => small.includes(englishNumbers.get(word) ?? word) || tens.includes(englishNumbers.get(word) ?? word))
     && count !== undefined && count > 0 && count < 10 && tail !== undefined && tail >= 20) return count * 100 + tail;
 }
 function numberWords(values: string[]): number | undefined {
@@ -147,11 +161,144 @@ function numberWords(values: string[]): number | undefined {
   const remainder = tail.length ? under1000(tail) : 0;
   if (count !== undefined && count > 0 && count < 100 && remainder !== undefined) return count * 1000 + remainder;
 }
-function tokenize(input: string, complete: boolean, decimals: string[] = []): Token[] | undefined {
+/** Match a joined word against consecutive reply tokens, so phonetic choices
+ * cannot skip or swallow a protected neighbour. */
+function splitNeighbours(word: string, expected: Token[], partial: boolean, allowWhole = false): string[] | undefined {
+  const strict = (text: string) => numeric.has(text) || canonical.has(text) || money.has(text) || currencies.has(text);
+  const protectedPrefix = (text: string) => [...numeric.keys(), ...canonical.keys()].some(name => text.startsWith(name));
+  type Split = { parts: string[]; end: number };
+  let best: Split | undefined, consumed = 0;
+  for (let start = 0; start < expected.length; start++) {
+    const memo = new Map<string, Split | undefined>();
+    const visit = (at: number, index: number): Split | undefined => {
+      if (at === word.length) return { parts: [], end: index };
+      const key = `${at}:${index}`;
+      if (memo.has(key)) return memo.get(key);
+      const token = expected[index];
+      let result: Split | undefined;
+      const append = (part: string, next: number) => {
+        const rest = visit(at + part.length, next);
+        if (rest && (!result || rest.end > result.end)) result = { parts: [part, ...rest.parts], end: rest.end };
+      };
+      for (const currency of currencies) if (word.startsWith(currency, at)) append(currency, index);
+      if (token) for (let end = word.length; end > at; end--) {
+        if (!allowWhole && at === 0 && end === word.length) continue;
+        const part = word.slice(at, end), last = partial && end === word.length;
+        let matches = token.kind === 'protected' && canonical.get(part) === token.value;
+        if (token.kind === 'word' && !strict(part)) {
+          matches = ordinaryWord(part) === token.value || !protectedPrefix(part) && (near(token.value, ordinaryWord(part)) || sounds(token.value, part));
+          if (last) matches ||= !!token.spelling?.startsWith(part) || !protectedPrefix(part) && skeleton(token.value).startsWith(skeleton(part));
+        }
+        if (token.kind === 'protected' && last) matches ||= [...canonical].some(([name, value]) => value === token.value && name.startsWith(part));
+        if (token.kind === 'number') {
+          const parsed = tokenize(part, !last);
+          matches = parsed?.length === 1 && parsed[0].kind === 'number' && (parsed[0].value === token.value
+            || last && numberOnTrack(token.value, parsed[0]));
+        }
+        if (matches) append(part, index + 1);
+      }
+      memo.set(key, result); return result;
+    };
+    const result = visit(0, start);
+    if (result && (allowWhole || result.parts.length > 1) && result.end - start > consumed) { best = result; consumed = result.end - start; }
+  }
+  return best?.parts;
+}
+
+/** Restore boundaries using the other reading's vocabulary, never correcting a
+ * number, negation, status, or non-rupee money modifier. Alignment still checks
+ * the resulting parts in order. Keep the original spelling of ordinary slips. */
+function spaceJoined(input: string, reference: string, complete: boolean, tolerant = false): string {
+  const normalise = (text: string) => normaliseDigits(text.toLowerCase().normalize('NFC'))
+    .replace(/\b([a-z]+)n['’]t/g, (_match, stem: string) => `${stem === 'ca' ? 'can' : stem === 'wo' ? 'will' : stem} not`);
+  const text = normalise(input), other = normalise(reference);
+  const neighbours = tolerant ? tokenize(other, true) : undefined;
+  const words = new Set(other.match(/\p{L}[\p{L}\p{M}]*/gu) ?? []);
+  // A boundary can move across both sides: `cart meinhai` / `cartmein hai`.
+  // Add only a shared remainder, never an arbitrary suffix like `th` or `k`.
+  const inputWords = new Set(text.match(/\p{L}[\p{L}\p{M}]*/gu) ?? []);
+  const remainders = (left: Set<string>, right: Set<string>) => {
+    const result = new Set<string>();
+    const candidates = new Set(left);
+    for (const word of candidates) for (const other of right) {
+      if (other.length < 2 || word.length - other.length < 2 || money.has(other)) continue;
+      if (word.startsWith(other)) { const rest = word.slice(other.length); result.add(rest); candidates.add(rest); }
+      if (word.endsWith(other)) { const rest = word.slice(0, -other.length); result.add(rest); candidates.add(rest); }
+    }
+    return result;
+  };
+  const boundaries = [...numeric.keys(), ...scales.keys(), ...canonical.keys(), ...currencies];
+  const fromInput = remainders(inputWords, new Set([...words, ...boundaries]));
+  const fromOther = remainders(words, new Set([...inputWords, ...boundaries]));
+  for (const part of fromInput) if (fromOther.has(part)) words.add(part);
+  const vocabulary = [...new Set([...words, ...numeric.keys(), ...scales.keys(), ...canonical.keys(), ...currencies, ...transliterations.values(), ...minutes, 'a', 'and'])]
+    .filter(word => !money.has(word) || scales.has(word)).sort((a, b) => b.length - a.length);
+  const strict = (word: string) => numeric.has(word) || scales.has(word) || canonical.has(word) || currencies.has(word) || money.has(word);
+  const split = (word: string, partial: boolean, articleAfter: boolean): string[] | undefined => {
+    const memo = new Map<number, string[] | undefined>();
+    const visit = (at: number): string[] | undefined => {
+      if (at === word.length) return [];
+      if (memo.has(at)) return memo.get(at);
+      const tail = word.slice(at);
+      for (const name of vocabulary) if (tail.startsWith(name)) {
+        if (name === 'a' && !(at + 1 === word.length && articleAfter) && ![...scales.keys()].some(scale => word.slice(at + 1).startsWith(scale))) continue;
+        const rest = visit(at + name.length);
+        if (rest) return [name, ...rest];
+      }
+      if (partial && vocabulary.some(name => name.startsWith(tail))) return [tail];
+      memo.set(at, undefined); return;
+    };
+    return visit(0);
+  };
+  return text.replace(/\p{L}[\p{L}\p{M}]*/gu, (word, at: number) => {
+    const partial = !complete && at + word.length === text.length;
+    const pronunciation = (value: string) => romanise(value).replace(/(.)\1+/gu, '$1').replace(/a$/, '');
+    if ([...words].some(name => !strict(name) && /\p{Script=Devanagari}/u.test(name) !== /\p{Script=Devanagari}/u.test(word) && pronunciation(name) === pronunciation(word))) return word;
+    if (strict(word) || words.has(word) || partial && vocabulary.some(name => name.startsWith(word))) return word;
+    const ordinary = [...words].filter(name => !strict(name));
+    const whole = ordinary.some(name => sounds(name, word));
+    if (ordinary.some(name => ordinaryWord(name) === ordinaryWord(word))) return word;
+    const next = text.slice(at + word.length).match(/^\s+(\p{L}[\p{L}\p{M}]*)/u)?.[1] ?? '';
+    const articleAfter = [...scales.keys()].some(scale => next.startsWith(scale));
+    const exact = split(word, partial, articleAfter);
+    if (!exact && partial && ordinary.some(name => skeleton(name).startsWith(skeleton(word)))
+      && !vocabulary.some(name => name.length >= 2 && word.length > name.length && word.endsWith(name))) return word;
+    let parts = exact ?? (neighbours && splitNeighbours(word, neighbours, partial));
+    // A number can start outside this joined word (`ninety-tworupayedene`).
+    // Restore its lexical boundary first; the numeric parser validates the full
+    // amount together with the preceding words during alignment.
+    if (!parts && neighbours) for (let end = word.length - 1; end > 0; end--) {
+      const head = word.slice(0, end);
+      if (!splitNumber(head)) continue;
+      const rest = splitNeighbours(word.slice(end), neighbours, partial, true);
+      if (rest) { parts = [head, ...rest]; break; }
+    }
+    if (!parts || parts.length < 2) return word;
+    // A whole ordinary pronunciation (e.g. नान / naan) must not turn into
+    // several protected fragments. A genuine join retains an ordinary part.
+    if (whole && parts.every(strict)) return word;
+    return parts.join(' ');
+  }).replace(/(\d)(?=\p{L})/gu, (digit, _digit: string, at: number, spaced: string) => {
+    const suffix = spaced.slice(at + 1).match(/^\p{L}[\p{L}\p{M}]*/u)?.[0];
+    if (!suffix || numeric.has(suffix) || money.has(suffix)) return digit;
+    if (words.has(suffix) && !strict(suffix) || canonical.has(suffix) && words.has(suffix) || currencies.has(suffix)
+      || !complete && at + 1 + suffix.length === spaced.length && vocabulary.some(name => !numeric.has(name) && !money.has(name) && name.startsWith(suffix))) return digit + ' ';
+    return digit;
+  }).replace(/(\p{L})(?=\d)/gu, '$1 ');
+}
+
+function readingTokens(reply: string, spoken: string, complete: boolean) {
+  const spacedReply = spaceJoined(reply, spoken, true);
+  const spacedSpoken = spaceJoined(spoken, spacedReply, complete, true);
+  const expected = tokenize(spacedReply, true);
+  return { expected, said: tokenize(spacedSpoken, complete, expected?.filter(token => token.kind === 'number').map(token => token.value), expected) };
+}
+
+function tokenize(input: string, complete: boolean, decimals: string[] = [], expected: Token[] = []): Token[] | undefined {
   const normalised = normaliseDigits(input.toLowerCase().normalize('NFC'));
   if (/[^0-9]/u.test(normalised.replace(/[^\p{N}]/gu, ''))) return;
   const text = normalised
-    .replace(/\b([a-z]+)n['’]t\b/g, (_match, stem: string) => `${stem === 'ca' ? 'can' : stem === 'wo' ? 'will' : stem} not`)
+    .replace(/\b([a-z]+)n['’]t/g, (_match, stem: string) => `${stem === 'ca' ? 'can' : stem === 'wo' ? 'will' : stem} not`)
     .replace(/\bn['’]t\b/g, 'not')
     .replace(/(\p{Script=Latin})(?=\p{Script=Devanagari})|(\p{Script=Devanagari})(?=\p{Script=Latin})/gu, '$1$2 ')
     .replace(/\p{L}[\p{L}\p{M}]*/gu, (word, at: number, text: string) => (/\d/u.test(text[at - 1] ?? '') ? [word] : splitNumber(word, !complete && at + word.length === text.length) ?? [word]).join(' '));
@@ -170,15 +317,18 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
       const value = word.replaceAll(',', '').replace(/^0+(?=\d)/, '');
       const tail = text.slice(end);
       const pending = !complete && (/^\s*$/.test(tail) || tail === '.' && decimals.some(n => n.startsWith(value + '.')));
-      result.push({ value, kind: 'number', devanagari, pending: pending ? 'digits' : undefined });
+      result.push({ value, kind: 'number', devanagari, digits: true, pending: pending ? 'digits' : undefined });
     } else if (numeric.has(word) || scales.has(word) || word === 'a' && scales.has(raw[i + 1]?.[0])) {
       let last = i;
       while (last + 1 < raw.length && joined(last, last + 1)
         && (numericWord(raw[last + 1][0]) || raw[last + 1][0] === 'and' && numericWord(raw[last + 2]?.[0]))) last++;
       const next = raw[last + 1];
       const danglingAnd = !complete && next?.[0] === 'and' && last + 1 === raw.length - 1 && joined(last, last + 1) && /^\s*$/.test(text.slice(next.index + 3));
-      const fragment = !complete && next && last + 1 === raw.length - 1 && joined(last, last + 1)
-        && /^\p{L}+$/u.test(text.slice(next.index))
+      const nextWord = next && expected.some((token, at) => token.kind === 'number'
+        && token.value === String(numberWords(raw.slice(i, last + 1).map(match => match[0])))
+        && expected[at + 1]?.spelling?.startsWith(next[0]));
+      const fragment = !nextWord && !complete && next && last + 1 === raw.length - 1 && joined(last, last + 1)
+        && /^[\p{L}\p{M}]+$/u.test(text.slice(next.index))
         && [...numeric.keys(), ...scales.keys()].some(value => value.startsWith(next[0]));
       if (!complete && (last === raw.length - 1 && /^[\s-]*$/.test(text.slice(raw[last].index + raw[last][0].length)) || fragment || danglingAnd)) {
         result.push({ value: '', spelling: word, kind: 'number', devanagari, pending: 'words', partial: last === i && end === text.length, numberText: text.slice(raw[i].index) });
@@ -196,10 +346,17 @@ function tokenize(input: string, complete: boolean, decimals: string[] = []): To
   return result;
 }
 
+function joinedDigits(tokens: Token[], at: number) {
+  return [2, 3].flatMap(count => {
+    const parts = tokens.slice(at, at + count);
+    return parts.length === count && parts.every(token => token.digits && /^\d+$/.test(token.value))
+      ? [{ count, value: parts.map(token => token.value).join('') }] : [];
+  });
+}
+
 function alignReply(reply: string, spoken: string, complete: boolean, prefix = false): { check: ReplyCheck; matched: number } {
-  const expected = tokenize(reply, true);
+  const { expected, said } = readingTokens(reply, spoken, complete);
   if (!expected) return { check: 'violation', matched: 0 };
-  const said = tokenize(spoken, complete, expected.filter(token => token.kind === 'number').map(token => token.value));
   if (!said || !said.length) return { check: complete || !said ? 'violation' : 'hold', matched: 0 };
   const length = (tokens: Token[]) => tokens.reduce((sum, token) => sum + token.value.length + 1, 0);
   if (length(said) > length(expected) * 1.5 + 40) return { check: 'violation', matched: 0 };
@@ -217,7 +374,7 @@ function alignReply(reply: string, spoken: string, complete: boolean, prefix = f
     if (cost > limit) continue;
     if (j === said.length && (prefix || !complete || i === expected.length)) {
       const pending = said.some(token => token.pending);
-      accept(pending ? 'hold' : 'allow', cost, i);
+      accept(pending || !complete && cost > 0 && expected[i]?.kind === 'protected' ? 'hold' : 'allow', cost, i);
     }
     const a = expected[i], b = said[j];
     const add = (di: number, dj: number, extra = 0) => {
@@ -236,9 +393,21 @@ function alignReply(reply: string, spoken: string, complete: boolean, prefix = f
         accept('hold', cost);
       }
       const nextExpected = expected[i + 1], nextSaid = said[j + 1];
+      if (a.digits && b.digits) {
+        for (const run of joinedDigits(expected, i)) {
+          if (b.value === run.value) add(run.count, 1);
+          if (b.pending === 'digits' && run.value.startsWith(b.value)) accept('hold', cost);
+        }
+        for (const run of joinedDigits(said, j)) {
+          if (a.value === run.value) add(1, run.count);
+          if (!complete && j + run.count === said.length && said.at(-1)?.pending === 'digits' && a.value.startsWith(run.value)) accept('hold', cost);
+        }
+      }
+      if (a.kind === 'word' && a.spelling && b.pending === 'words' && b.numberText && a.spelling.startsWith(b.numberText.trim().replaceAll(' ', ''))) accept('hold', cost);
       if (a.spelling && b.spelling && a.kind !== 'money' && b.kind !== 'money') {
         if (nextExpected?.spelling && nextExpected.kind !== 'money' && b.spelling === a.spelling + nextExpected.spelling) add(2, 1);
         if (nextSaid?.spelling && nextSaid.kind !== 'money' && a.spelling === b.spelling + nextSaid.spelling) add(1, 2);
+        if (nextSaid?.partial && nextSaid.spelling && a.spelling.startsWith(b.spelling + nextSaid.spelling)) accept('hold', cost);
         if (b.partial && nextExpected?.spelling && nextExpected.kind !== 'money' && (a.spelling + nextExpected.spelling).startsWith(b.spelling)) accept('hold', cost);
       }
       if (a.kind === 'word' && b.kind === 'word') {
@@ -263,10 +432,11 @@ export function checkVoiceReply(reply: string, spoken: string, complete = false)
 // to that parser: e.g. it deliberately cannot produce "eleven hundred" for 1184.
 function numberForms(value: number): string[][][] {
   const names = (n: number) => [...numeric].filter(([, value]) => value === n).map(([word]) => word);
+  const english = (word: string) => [word, ...[...englishNumbers].filter(([, value]) => value === word).map(([name]) => name)];
   const scale = (n: number) => [...scales].filter(([, value]) => value === n).map(([word]) => word);
   if (value < 100) {
     const forms = [[names(value)]];
-    if (value > 20 && value % 10) forms.push([[tens[Math.floor(value / 10) - 2]], [small[value % 10]]]);
+    if (value > 20 && value % 10) forms.push([english(tens[Math.floor(value / 10) - 2]), english(small[value % 10])]);
     return forms.filter(form => form.every(slot => slot.length));
   }
   const unit = value < 1000 ? 100 : 1000;
@@ -281,8 +451,8 @@ function numberForms(value: number): string[][][] {
   if (unit === 100 && rest >= 20) {
     // The price shorthand accepts only English small/tens words.
     for (const tail of numberForms(rest)) {
-      const english = tail.map(slot => slot.filter(word => small.includes(word) || tens.includes(word)));
-      if (english.every(slot => slot.length)) forms.push([[small[count]], ...english]);
+      const slots = tail.map(slot => slot.filter(word => small.includes(englishNumbers.get(word) ?? word) || tens.includes(englishNumbers.get(word) ?? word)));
+      if (slots.every(slot => slot.length)) forms.push([english(small[count]), ...slots]);
     }
   }
   return forms;
@@ -300,7 +470,7 @@ function numberOnTrack(expected: string, said: Token) {
 export function voiceReplyOnTrack(reply: string, spoken: string): boolean {
   const check = checkVoiceReply(reply, spoken);
   if (check !== 'hold') return check === 'allow';
-  const expected = tokenize(reply, true), said = tokenize(spoken, false);
+  const { expected, said } = readingTokens(reply, spoken, false);
   if (!expected || !said?.length) return false;
   // Unlike the tolerant checker, a hold needs an alignment with no slips/edits.
   const visit = (i: number, j: number): boolean => {
@@ -308,7 +478,9 @@ export function voiceReplyOnTrack(reply: string, spoken: string): boolean {
     const a = expected[i], b = said[j];
     if (!a) return false;
     const last = j === said.length - 1;
-    if (b.pending) return last && a.kind === 'number' && numberOnTrack(a.value, b);
+    if (b.pending) return last && (a.kind === 'number' && (numberOnTrack(a.value, b)
+      || b.pending === 'digits' && joinedDigits(expected, i).some(run => run.value.startsWith(b.value)))
+      || a.kind === 'word' && !!a.spelling && !!b.numberText && a.spelling.startsWith(b.numberText.trim().replaceAll(' ', '')));
     if (last && a.kind === 'number' && b.partial && b.spelling && numberOnTrack(a.value, { ...b, numberText: b.spelling })) return true;
     if (a.kind === b.kind && (a.value === b.value || a.kind === 'word' && skeleton(a.value) === skeleton(b.value)) && visit(i + 1, j + 1)) return true;
     if (last && b.partial && a.spelling && b.spelling) {
@@ -317,12 +489,20 @@ export function voiceReplyOnTrack(reply: string, spoken: string): boolean {
       if (a.kind === 'word' && b.kind === 'word' && skeleton(b.value).length > 0 && skeleton(a.value).startsWith(skeleton(b.value))) return true;
     }
     const nextExpected = expected[i + 1], nextSaid = said[j + 1];
+    if (a.digits && b.digits) {
+      for (const run of joinedDigits(expected, i)) if (b.value === run.value && visit(i + run.count, j + 1)) return true;
+      for (const run of joinedDigits(said, j)) {
+        if (a.value === run.value && visit(i + 1, j + run.count)) return true;
+        if (j + run.count === said.length && said.at(-1)?.pending === 'digits' && a.value.startsWith(run.value)) return true;
+      }
+    }
     if (a.spelling && b.spelling && a.kind !== 'money' && b.kind !== 'money') {
       if (nextExpected?.spelling && nextExpected.kind !== 'money') {
         const joined = a.spelling + nextExpected.spelling;
         if (joined === b.spelling && visit(i + 2, j + 1) || last && b.partial && joined.startsWith(b.spelling)) return true;
       }
       if (nextSaid?.spelling && nextSaid.kind !== 'money' && a.spelling === b.spelling + nextSaid.spelling && visit(i + 1, j + 2)) return true;
+      if (j + 2 === said.length && nextSaid?.partial && nextSaid.spelling && a.spelling.startsWith(b.spelling + nextSaid.spelling)) return true;
     }
     return false;
   };
@@ -332,11 +512,11 @@ export function voiceReplyOnTrack(reply: string, spoken: string): boolean {
 /** Resume a valid short reading at the start of its unfinished sentence. */
 export function remainingVoiceReply(reply: string, spoken: string): string | undefined {
   const { check, matched } = alignReply(reply, spoken, true, true);
-  if (check !== 'allow' || !matched || matched === tokenize(reply, true)?.length) return;
+  if (check !== 'allow' || !matched || matched === readingTokens(reply, spoken, true).expected?.length) return;
   let start = 0;
   for (const boundary of reply.matchAll(/[.!?।]+(?!\d)\s*/g)) {
     const end = boundary.index + boundary[0].length;
-    if ((tokenize(reply.slice(0, end), true)?.length ?? Infinity) > matched) break;
+    if ((readingTokens(reply.slice(0, end), spoken, true).expected?.length ?? Infinity) > matched) break;
     start = end;
   }
   return reply.slice(start).trim() || undefined;

@@ -102,3 +102,37 @@ it('aligns a new tall turn while following, but gestures cancel that turn alignm
   fireEvent.wheel(s.log, { deltaY: 100 }); s.scroll(800); s.resize(2200);
   expect(s.log.scrollTop).toBe(800);
 });
+
+it.each(['touch', 'pointer', 'focus'])('keeps following after a plain %s at the end', interaction => {
+  const s = setup({ tall: false });
+  if (interaction === 'touch') { fireEvent.touchStart(s.log, { touches: [{ clientY: 300 }] }); fireEvent.touchEnd(s.log); }
+  if (interaction === 'pointer') { fireEvent.pointerDown(s.log); fireEvent.pointerUp(s.log); }
+  if (interaction === 'focus') fireEvent.focus(s.log.querySelector('button')!);
+  expect(s.api().isFollowing()).toBe(true);
+  s.rerender(1); expect(s.writes).not.toHaveBeenCalled();
+  s.resize(1900); expect(s.log.scrollTop).toBe(1500);
+  act(() => s.api().arrival()); expect(s.api().hasNewMessages).toBe(false);
+  s.scroll(900); s.resize(2100);
+  expect(s.log.scrollTop).toBe(900); expect(s.writes).not.toHaveBeenCalled();
+});
+it.each([0.25, 3.99, 4, 4.01])('uses a four pixel end tolerance: %s', gap => {
+  const s = setup({ tall: false }); s.scroll(1200 - gap);
+  fireEvent.touchStart(s.log, { touches: [{ clientY: 300 }] });
+  expect(s.api().isFollowing()).toBe(gap <= 4);
+  s.resize(1900);
+  expect(s.log.scrollTop).toBe(gap <= 4 ? 1500 : 1200 - gap);
+});
+
+it.each(['wheel', 'keyboard', 'touch move'])('waits for actual scrolling before leaving the end after %s', interaction => {
+  const s = setup({ tall: false });
+  if (interaction === 'wheel') fireEvent.wheel(s.log, { deltaY: -100 });
+  if (interaction === 'keyboard') fireEvent.keyDown(s.log, { key: 'ArrowUp' });
+  if (interaction === 'touch move') {
+    fireEvent.touchStart(s.log, { touches: [{ clientY: 300 }] });
+    fireEvent.touchMove(s.log, { touches: [{ clientY: 400 }] });
+  }
+  expect(s.api().isFollowing()).toBe(true);
+  s.resize(1900); expect(s.log.scrollTop).toBe(1500);
+  s.scroll(900); s.resize(2100);
+  expect(s.log.scrollTop).toBe(900); expect(s.writes).not.toHaveBeenCalled();
+});
