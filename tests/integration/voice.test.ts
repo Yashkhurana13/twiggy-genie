@@ -11,6 +11,8 @@ import { freshConversation, readConversation, releaseConversation, saveConversat
 import { GET as chat, DELETE as clearChat } from '@/app/api/chat/route';
 import { POST as transcribe } from '@/app/api/voice/transcribe/route';
 import { POST as speak } from '@/app/api/voice/speak/route';
+import { POST as live } from '@/app/api/voice/live/route';
+import { POST as reply } from '@/app/api/voice/reply/route';
 import { resetDb } from '../helpers/db';
 
 const origin = 'https://twiggy.test';
@@ -37,11 +39,102 @@ beforeEach(async () => {
   vi.stubEnv('GROQ_API_KEY', 'test-groq-key');
   vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
   // The only replaced boundary is the external voice service. Auth, quotas and storage are real.
-  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+  vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    if (url === 'https://generativelanguage.googleapis.com/v1alpha/auth_tokens') return Response.json({ name: 'auth_tokens/private-live-token' });
     if (init?.body instanceof FormData) return Response.json({ text: 'Masala dosa please', segments: [{ no_speech_prob: 0.1, avg_logprob: -0.2 }] });
     const chunk = { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/l16; rate=24000; channels=1', data: 'AQIDBA==' } }] } }] };
     return new Response(`data: ${JSON.stringify(chunk)}\r\n\r\n`);
   }));
+});
+
+describe('live voice routes with real authentication, quotas and storage', () => {
+  it.each(['session', 'eval'] as const)('issues a constrained token and reads only the saved speech for a %s caller', async kind => {
+    const { token, profile } = await caller(kind);
+    const response = await live(request('voice/live?language=hi-IN', token), context);
+    expect(response.status).toBe(200); expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ token: 'auth_tokens/private-live-token', model: 'models/gemini-4-live', url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained', expires_in: 600 });
+    const text = '  आपका डोसा तैयार है।\n272 रुपये।  ';
+    await savedReply(profile.userId, text, 'hindi');
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+    const speech = await speak(request('voice/speak', token), context);
+    const saved = await reply(request('voice/reply', token), context);
+    expect(await saved.json()).toEqual(await speech.json());
+    expect(saved.headers.get('cache-control')).toBe('no-store');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['mcp', 'internal'] as const)('refuses %s tokens on both new endpoints before charging voice quotas', async kind => {
+    const { token } = await caller(kind);
+    expect((await live(request('voice/live', token), context)).status).toBe(403);
+    expect((await reply(request('voice/reply', token), context)).status).toBe(403);
+    expect(await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:%'))).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([{ name: 'live', handler: live }, { name: 'reply', handler: reply }])('requires sign-in and rejects cross-site cookie POSTs to $name', async ({ name, handler }) => {
+    expect((await handler(request(`voice/${name}`, 'invalid'), context)).status).toBe(401);
+    const { token } = await caller('session');
+    const headers = { cookie: `twg_session=${token}`, host: 'twiggy.test', origin: 'https://evil.test' };
+    const crossSite = new Request(`${origin}/api/voice/${name}`, { method: 'POST', headers });
+    expect((await handler(crossSite, context)).status).toBe(403);
+    expect(await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:%'))).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('never returns another user’s speech and returns empty text after a silent turn', async () => {
+    const a = await caller(); const b = await caller();
+    await savedReply(a.profile.userId, 'Only caller A.', 'hinglish');
+    await savedReply(b.profile.userId, 'Only caller B.', 'hindi');
+    expect(await (await reply(request(`voice/reply?user_id=${b.profile.userId}&text=injected`, a.token), context)).json()).toEqual({ text: 'Only caller A.', language: 'en-IN' });
+    expect(await (await reply(request('voice/reply', b.token), context)).json()).toEqual({ text: 'Only caller B.', language: 'hi-IN' });
+    await savedReply(a.profile.userId, '');
+    expect(await (await reply(request('voice/reply', a.token), context)).json()).toEqual({ text: '', language: 'en-IN' });
+    expect((await readConversation(b.profile.userId)).speech).toBe('Only caller B.');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects bodies and unknown live query parameters without charging or calling Google', async () => {
+    const { token } = await caller();
+    for (const path of ['voice/live', 'voice/reply']) {
+      expect((await (path.endsWith('live') ? live : reply)(request(path, token, 'injected'), context)).status).toBe(400);
+    }
+    expect((await live(request('voice/live?model=other', token), context)).status).toBe(400);
+    expect(await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:%'))).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([{ name: 'live', handler: live, max: 4 }, { name: 'reply', handler: reply, max: 60 }])('admits only $max simultaneous $name requests per minute and refunds rejections', async ({ name, handler, max }) => {
+    const { token, profile } = await caller();
+    vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / 60_000) * 60_000 + 1);
+    const responses = await Promise.all(Array.from({ length: max + 1 }, () => handler(request(`voice/${name}`, token), context)));
+    expect(responses.filter(response => response.status === 200)).toHaveLength(max);
+    const rejected = responses.filter(response => response.status === 429);
+    expect(rejected).toHaveLength(1); expect(rejected[0].headers.get('retry-after')).toBe('60');
+    const [counter] = await db.select().from(usageCounters).where(eq(usageCounters.key, `voice:${name}:user:${profile.userId}:minute`));
+    expect(counter.count).toBe(max);
+    if (name === 'live') expect(fetch).toHaveBeenCalledTimes(4);
+    else expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([{ kind: 'user', max: 20 }, { kind: 'ip', max: 60 }])('enforces the live daily $kind quota across requests and refunds all charges on refusal', async ({ kind, max }) => {
+    const { token, profile } = await caller();
+    const now = Math.floor(Date.now() / day) * day + 1;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const suffix = kind === 'user' ? profile.userId : createHash('sha256').update('192.0.2.10').digest('hex');
+    const key = `voice:live:${kind}:${suffix}:day`;
+    await db.insert(usageCounters).values({ key, window_start: new Date(now - 1), count: max - 1 });
+    expect((await live(request('voice/live', token), context)).status).toBe(200);
+    const response = await live(request('voice/live', token), context);
+    expect(response.status).toBe(429); expect(response.headers.get('retry-after')).toBe('86400');
+    const rows = await db.select().from(usageCounters).where(like(usageCounters.key, 'voice:live:%'));
+    expect(rows).toHaveLength(3);
+    expect(Object.fromEntries(rows.map(row => [row.key, row.count]))).toEqual({
+      [`voice:live:user:${profile.userId}:day`]: kind === 'user' ? 20 : 1,
+      [`voice:live:ip:${createHash('sha256').update('192.0.2.10').digest('hex')}:day`]: kind === 'ip' ? 60 : 1,
+      [`voice:live:user:${profile.userId}:minute`]: 1,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 afterAll(async () => { await pool.end(); });

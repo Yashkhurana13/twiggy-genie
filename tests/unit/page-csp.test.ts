@@ -15,7 +15,7 @@ describe('page CSP', () => {
     expect(response.headers.get('content-security-policy')).toBe([
       "default-src 'self'", `script-src 'self' 'nonce-${value}' 'strict-dynamic'`,
       "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self'",
-      "connect-src 'self'", "media-src 'self' blob:", "worker-src 'self' blob:",
+      "connect-src 'self' wss://generativelanguage.googleapis.com", "media-src 'self' blob:", "worker-src 'self' blob:",
       "frame-ancestors 'none'", "base-uri 'self'", "object-src 'none'", "form-action 'self'",
     ].join('; '));
     expect(response.headers.get('x-middleware-request-content-security-policy')).toBe(response.headers.get('content-security-policy'));

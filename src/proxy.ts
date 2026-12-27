@@ -11,7 +11,7 @@ export function proxy(request: NextRequest) {
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''}`,
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self'",
-    "connect-src 'self'", "media-src 'self' blob:", "worker-src 'self' blob:",
+    "connect-src 'self' wss://generativelanguage.googleapis.com", "media-src 'self' blob:", "worker-src 'self' blob:",
     "frame-ancestors 'none'", "base-uri 'self'", "object-src 'none'", "form-action 'self'",
   ].join('; ');
   // Overwrite client-supplied values before Next extracts the rendering nonce.
