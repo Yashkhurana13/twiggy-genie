@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import useVoice from '@/components/use-voice';
 import type { Recording } from '@/lib/voice-recorder';
+import * as liveAudio from '@/lib/voice-live-audio';
 
 const recorder = vi.hoisted(() => ({ record: vi.fn(), finish: vi.fn(), stop: vi.fn() }));
 const player = vi.hoisted(() => ({ unlock: vi.fn(), play: vi.fn(async () => {}), stop: vi.fn() }));
@@ -17,7 +18,32 @@ beforeEach(() => {
   recorder.record.mockImplementation(() => new Promise<Recording>(resolve => { recorded = resolve; }));
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: 'yes', confident: false })));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  try { cleanup(); } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
+});
+
+it('can mount, start, stop and unmount with browser timer receiver checks', () => {
+  const originalSetTimeout = window.setTimeout;
+  const originalClearTimeout = window.clearTimeout;
+  vi.stubGlobal('setTimeout', function (this: unknown, ...args: Parameters<Window['setTimeout']>) {
+    if (this !== undefined && this !== window) throw new TypeError('Illegal invocation');
+    return originalSetTimeout(...args);
+  });
+  vi.stubGlobal('clearTimeout', function (this: unknown, ...args: Parameters<Window['clearTimeout']>) {
+    if (this !== undefined && this !== window) throw new TypeError('Illegal invocation');
+    return originalClearTimeout(...args);
+  });
+  vi.spyOn(liveAudio, 'liveAudioAvailable').mockReturnValue(true);
+
+  const { result, unmount } = renderHook(() => useVoice({ enabled: true,
+    send: vi.fn(async () => ({ done: true })), onDraft: vi.fn(), onSignIn: vi.fn(),
+  }));
+  act(() => result.current.accept());
+  expect(result.current.live).toBe(true);
+  act(() => result.current.stop());
+  expect(result.current.active).toBe(false);
+  unmount();
+});
 
 it.each([undefined, '', 'bill-code'])('uses the optional bill code (value: %s)', async bill => {
   const send = vi.fn(async () => ({ done: true, orderPlaced: true }));

@@ -69,7 +69,11 @@ export default function useVoice(options: Options) {
       if (recordingAvailable()) loop.start(); else dictate();
     }
     const live = createLiveVoice({ audio: createLiveVoiceAudio(audio),
-      fetch: (...args) => fetch(...args), connect: url => new WebSocket(url), timers: { setTimeout, clearTimeout },
+      fetch: (...args) => fetch(...args), connect: url => new WebSocket(url),
+      timers: {
+        setTimeout: ((...args: Parameters<typeof setTimeout>) => setTimeout(...args)) as typeof setTimeout,
+        clearTimeout: (...args) => clearTimeout(...args),
+      },
       language: () => languageRef.current, bill: () => latest.current.bill,
       send: (input, signal) => latest.current.send(input, signal), onChange: setSnapshot,
       onStatus: value => { liveActive = value.live; setLiveStatus(value); },
