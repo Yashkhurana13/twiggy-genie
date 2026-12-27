@@ -1,6 +1,6 @@
 import type { SearchOut } from '@/core/catalogue';
 import type { ReplyLanguage } from './prompt';
-import { knownSearchName, normalName } from './food-names';
+import { knownSearchName, normalName, readFoodQuery } from './food-names';
 
 type Feedback = Pick<SearchOut, 'reason' | 'relax_filter'>;
 function unknownName(feedback: Feedback | null): string | null {
@@ -54,29 +54,32 @@ export function saysUnavailable(text: string): boolean {
 /** Preserve the spelling the customer used; trailing preferences are not part of a name. */
 export function requestedSearchName(text: string): string | null {
   const named = /\b(?:from|(?:restaurant|dish)(?: named| called)?)\s+["“]?([^,;.!?"”]+)|["“]([^"”]+)["”]/iu.exec(text);
-  const raw = named?.[1] ?? named?.[2] ?? text.replace(/^(?:(?:order|get me|i want|find|search for|show me|mujhe)|मुझे)\s+/iu, '');
-  const name = raw.split(/\b(?:whatever|under|within|please|in|chahiye|se)\b|चाहिए|से|[,;.!?।]/iu)[0].trim();
-  return name || null;
+  return readFoodQuery(named?.[1] ?? named?.[2] ?? text) ?? null;
 }
 export function safeSearchFeedback(feedback: Feedback | null, city: string): Feedback | null {
   if (!feedback || !unknownName(feedback)) return feedback;
   return { ...feedback, reason: notFound(city, 'english', unknownName(feedback)) };
 }
-export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage, request = ''): string {
+function claimsUnavailableName(text: string, name: string): boolean {
+  return text.split(/[.!?।]/u).some(sentence => saysUnavailable(sentence) && normalName(sentence).includes(normalName(name)));
+}
+
+export function withoutSearchEcho(text: string, feedback: Feedback | null, city: string, language: ReplyLanguage, request = '', searched = false): string {
   if (text === alternativeSearchReply(feedback, city, language, request)) return text;
-  if (/^.+ is sold in [^.]+, but /.test(feedback?.reason ?? '') && saysUnavailable(text)) return alternativeSearchReply(feedback, city, language, request, false) ?? text;
+  const blocked = /^(.+) is sold in [^.]+, but /.exec(feedback?.reason ?? '')?.[1];
+  if (blocked && saysUnavailable(text) && (searched || claimsUnavailableName(text, blocked))) return alternativeSearchReply(feedback, city, language, request, false) ?? text;
   const requested = requestedSearchName(request);
   if (requested && ordinaryName(requested) && saysUnavailable(text)) {
     text = text.replace(new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${requested}(?![\\p{L}\\p{M}\\p{N}])`, 'giu'), requested);
   }
   const name = unknownName(feedback);
   const displayName = requested && name && normalName(requested) === normalName(name) ? requested : name;
-  return name && (normalName(text).includes(normalName(name)) || saysUnavailable(text)) ? notFound(city, language, displayName) : text;
+  return name && ((searched && saysUnavailable(text)) || claimsUnavailableName(text, name)) ? notFound(city, language, displayName) : text;
 }
 export function alreadySaidUnavailable(feedback: Feedback | null, replies: string[]): boolean {
   const unknown = unknownName(feedback);
-  if (unknown) return replies.some(text => saysUnavailable(text) && (ordinaryName(unknown)
-    ? normalName(text).includes(normalName(unknown)) : /that one|woh|वह/iu.test(text)));
+  if (unknown) return replies.some(text => ordinaryName(unknown)
+    ? claimsUnavailableName(text, unknown) : ['that one', 'woh', 'वह'].some(name => claimsUnavailableName(text, name)));
   const query = /^No (.+) is sold in [^.]+\./.exec(feedback?.reason ?? '')?.[1];
   if (!query && !/^No matching dishes are available\b/.test(feedback?.reason ?? '')) return false;
   const words: string[] = query?.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];

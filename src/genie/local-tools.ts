@@ -76,6 +76,7 @@ export class TurnTools {
   private userMessages: Conversation['messages'];
   private request: ReturnType<typeof requestedFood>;
   private requestFeedback: Conversation['searchFeedback'] | undefined;
+  private turnSearchFeedback: Conversation['searchFeedback'] | undefined;
   private lane: Promise<unknown> = Promise.resolve();
   private modelLane: Promise<unknown> = Promise.resolve();
   constructor(readonly settings: Settings) {
@@ -154,7 +155,10 @@ export class TurnTools {
   checked(text: string, fallback: string, block?: string, optionReason = false): string {
     text = plainReply(text);
     if (inventedLimit(text, this.userMessages, this.settings.profile.defaultBudget)) return fallback;
-    text = withoutSearchEcho(text, this.state.searchFeedback, this.settings.profile.city, this.state.language, this.settings.text);
+    const missed = !!(this.requestFeedback?.reason || this.turnSearchFeedback?.reason);
+    if ((this.cartChanged || this.previewFresh) && !missed && saysUnavailable(text)) return fallback;
+    const feedback = this.turnSearchFeedback ?? (this.cartChanged || this.previewFresh ? null : this.state.searchFeedback);
+    text = withoutSearchEcho(text, feedback, this.settings.profile.city, this.state.language, this.request?.cuisine ?? this.settings.text, missed);
     const check = checkSentence(text, { ...this.facts(), replyBlock: block, optionReason });
     if (check.ok) {
       if (!liveOrder(this.state.latestOrder) && /\b(?:enjoy (?:your |the )?(?:meal|food|dinner|lunch)|bon app[ée]tit|khane ka ma[sz]a (?:lo|lein|lijiye))\b|खाने का मज़?ा (?:लें|लो|लीजिए)/iu.test(text)) return fallback;
@@ -366,6 +370,7 @@ export class TurnTools {
         if (found) {
           const search = found.result;
           this.state.searchFeedback = { reason: search.reason, relax_filter: search.relax_filter };
+          this.turnSearchFeedback = this.state.searchFeedback;
           rows = found.dishes;
           if (found.dishes.length) this.lastAlternatives = [];
           else if (found.alternatives.length) this.lastAlternatives = found.alternatives;
@@ -520,7 +525,7 @@ export class TurnTools {
     }
     this.state.options = rows;
     trimDishes(this.state, this.cart);
-    const feedback = this.requestFeedback ?? this.state.searchFeedback;
+    const feedback = this.requestFeedback ?? this.turnSearchFeedback ?? null;
     const missing = request && !rows.some(row => matchesRequestedFood(row, request)) && !alreadySaidUnavailable(feedback, this.replies);
     this.say((missing ? partialSearchReply(feedback, this.settings.profile.city, this.state.language)
       ?? alternativeSearchReply(feedback, this.settings.profile.city, this.state.language, request.name)

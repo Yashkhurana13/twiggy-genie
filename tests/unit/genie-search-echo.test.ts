@@ -1,5 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { alternativeSearchReply, emptySearchReply, withoutSearchEcho } from '@/genie/search-reply';
+import { alreadySaidUnavailable, alternativeSearchReply, emptySearchReply, withoutSearchEcho } from '@/genie/search-reply';
+
+it.each([
+  ['hai', 'Doosra wala add ho gaya hai.'],
+  ['sushi', 'Your sushimi is ready.'],
+  ['sushi', "Pizza isn't available."],
+  ['सुशी', 'सुशीवाला नहीं मिला।'],
+])('does not revive a missing %s from unrelated prose: %s', (name, text) => {
+  const feedback = { reason: `No ${name} is sold in Bengaluru.`, relax_filter: 'query' as const };
+  expect(withoutSearchEcho(text, feedback, 'Bengaluru', 'hinglish', '')).toBe(text);
+  expect(alreadySaidUnavailable(feedback, [text])).toBe(false);
+});
+
+it('only rewrites an unavailable claim about the complete missing name', () => {
+  const feedback = { reason: 'No sushi is sold in Bengaluru.', relax_filter: 'query' as const };
+  expect(withoutSearchEcho("Sushi isn't available.", feedback, 'Bengaluru', 'english'))
+    .toBe("I couldn't find sushi in Bengaluru. Try another dish or restaurant.");
+  expect(alreadySaidUnavailable(feedback, ["Sushi isn't available."])).toBe(true);
+  expect(withoutSearchEcho("Sushimi isn't available.", feedback, 'Bengaluru', 'english'))
+    .toBe("Sushimi isn't available.");
+});
+
+it('matches complete generic references when an unsafe missing name cannot be repeated', () => {
+  const feedback = { reason: 'No Quantum secret restaurant is sold in Bengaluru.', relax_filter: 'query' as const };
+  expect(alreadySaidUnavailable(feedback, ["Wohfoo isn't available."])).toBe(false);
+  expect(alreadySaidUnavailable(feedback, ['वहाँ नहीं है।'])).toBe(false);
+  expect(alreadySaidUnavailable(feedback, ["That one isn't available."])).toBe(true);
+});
 
 describe('unknown search names are not repeated to customers', () => {
   it.each(['english', 'hinglish', 'hindi'] as const)('uses a generic reply in %s for instruction-shaped names', language => {

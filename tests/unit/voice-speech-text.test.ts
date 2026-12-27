@@ -8,6 +8,40 @@ const preview = { ...cart, total: 272, address: 'Private Home 123', confirmation
 
 describe('speech for one Genie turn', () => {
   it.each([
+    ['₹92,', '92 rupees,'], ['₹1,250,', '1250 rupees,'], ['₹92.50,', '92.50 rupees,'],
+  ])('preserves punctuation after the currency amount %s', (amount, spoken) => {
+    expect(speechText([{ type: 'text', text: `Total ${amount} delivery in 22 minutes` }], 'english'))
+      .toBe(`Total ${spoken} delivery in 22 minutes`);
+  });
+
+  it.each([
+    ['english', 'This is a complete description of the food and its preparation', '.', 'Total to pay is 272 rupees.', 'Please tap the Confirm button.'],
+    ['hinglish', 'Yeh khana aur uski taiyari ke baare mein poori jaankari hai', '.', 'Total 272 rupaye dene hain.', 'Confirm button tap karein.'],
+    ['hindi', 'यह खाने और उसकी तैयारी के बारे में पूरी जानकारी वाला वाक्य है', '।', 'कुल 272 रुपये देने हैं।', 'पुष्टि के लिए बटन दबाएँ।'],
+  ] as const)('reserves required bill endings before cutting three long sentences in %s', (language, phrase, mark, total, tap) => {
+    const first = `${phrase} ${phrase}${mark}`;
+    const second = `${Array.from({ length: 9 }, () => phrase).join(' ')}${mark}`;
+    for (const [stage, ending] of [['first', total], ['second', tap]] as const) {
+      for (const alreadyInText of [false, true]) {
+        const third = alreadyInText ? ending : `${phrase} ${phrase} ${phrase}${mark}`;
+        const spoken = speechText([
+          { type: 'text', text: `${first} ${second} ${third}` },
+          { type: 'preview', preview, stage, bill: 'bill-secret' },
+        ], language);
+        expect(spoken.length).toBeLessThanOrEqual(600);
+        expect(spoken).toBe(`${first} ${ending}`);
+      }
+    }
+  });
+  it('does not mistake a decimal point for a sentence end while reserving the total', () => {
+    const first = 'Here is the food you chose.';
+    const second = `${'More details '.repeat(25)}₹92.50 ${'other details '.repeat(40)}.`;
+    expect(speechText([
+      { type: 'text', text: `${first} ${second} Please review your bill.` },
+      { type: 'preview', preview, stage: 'first', bill: 'bill-secret' },
+    ], 'english')).toBe(`${first} Total to pay is 272 rupees.`);
+  });
+  it.each([
     ['english', 'One', 'Two', 'Three', 'rupees'],
     ['hinglish', 'Ek', 'Do', 'Teen', 'rupaye'],
     ['hindi', 'एक', 'दो', 'तीन', 'रुपये'],

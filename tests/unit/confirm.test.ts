@@ -1,6 +1,28 @@
 import { expect, it } from 'vitest';
 import { readAnswer } from '@/genie/confirm';
 
+it.each([
+  'Yes, confirm the order.', 'confirm order', 'confirm the order', 'confirm it',
+  'yes, place my order', 'place order', 'yes please order', 'yes go ahead and order',
+  'haan order karo', 'haan confirm karo', 'order place kar do', 'order confirm kar do',
+  'book it', 'हाँ ऑर्डर करो', 'हाँ कन्फर्म करो', 'कन्फर्म कर दो',
+])('accepts a complete spoken order approval: %s', text => {
+  expect(readAnswer(text)).toBe('yes');
+});
+
+it.each(['wait', 'no wait', 'hold on', 'ruko', 'nahi chahiye', "no, don't order it", 'रुको'])(
+  'recognises a complete spoken refusal: %s', text => { expect(readAnswer(text)).toBe('no'); },
+);
+
+it.each([
+  'looks good', 'sounds good', 'haan lekin do kar do', 'yes but make it 3',
+  "yes if it's free", 'confirm the order and add a coke', 'should I confirm the order',
+  "don't confirm the order yet", 'order', "don't confirm", 'do not confirm the order',
+  'yes go ahead and order 2', 'confirm it?', 'हाँ ऑर्डर करो २',
+])('keeps ambiguous, modified or negated spoken approvals strict: %s', text => {
+  expect(readAnswer(text)).toBe('other');
+});
+
 const affirmations = [
   'yes', 'Yes please', 'haan', 'haan ji', 'ok', 'go ahead', 'kar do', 'order kar do',
   'theek hai', 'confirm', 'place it', '  YES!  ', 'yes, please.', 'okay', 'sure',
