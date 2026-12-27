@@ -275,7 +275,7 @@ pnpm check           # types, lint, tests and build
 pnpm test:contract   # full orders through the real MCP server
 ```
 
-@@TESTS@@
+On 27 December 2026, all **6,426** unit, component and database tests passed, and so did all **125** full-order tests. Every push runs them again on GitHub.
 
 We also tested with the real free AI models on 25 December 2026, before live voice and memory were added:
 
